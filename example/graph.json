@@ -1,0 +1,14 @@
+{
+ "version": 11,
+ "graph": {
+  "viewport": {
+   "xmin": -10,
+   "ymin": -7.5,
+   "xmax": 10,
+   "ymax": 7.5
+  },
+  "showGrid": false,
+  "showXAxis": false,
+  "showYAxis": false
+ }
+}

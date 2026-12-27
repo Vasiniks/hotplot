@@ -1,0 +1,209 @@
+"""What a Desmos graph (its JSON) is made of: which fields hold formulas, what a definition draws, the normal form."""
+import copy
+import json
+import re
+from pathlib import Path
+
+from .formula import normal, read, show, split_define
+from .fragile import FRAGILE
+from .tree import children, names_in
+
+# fields of an item that hold a formula
+FORMULAS = ("center", "width", "height", "angle", "opacity", "mask", "colorLatex", "fillOpacity", "lineOpacity", "lineWidth",
+            "pointOpacity", "pointSize", "movablePointSize", "labelSize", "labelAngle")
+# formulas one level further down
+INSIDE = {"clickableInfo": ("latex",), "slider": ("min", "max", "step", "animationPeriod"), "domain": ("min", "max"),
+          "parametricDomain": ("min", "max"), "polarDomain": ("min", "max"), "cdf": ("min", "max"),
+          "vizProps": ("binAlignment", "breadth", "axisOffset")}
+IN_LABEL = re.compile(r"\$\{([A-Za-z])_(?:\{([A-Za-z0-9]+)\}|([A-Za-z0-9]+))\}|\$\{([A-Za-z])\}")
+PICTURE = re.compile(r"data:image/([a-z+]+);base64,")
+
+
+def load(path):
+    """a graph file: its JSON, or that JSON as a quoted string (what copying Calc.getState() out of a console gives)"""
+    text = Path(path).read_text("utf-8").strip()
+    if text[:1] in "'\"" and text[:1] == text[-1:]:
+        try:
+            text = json.loads(text)
+        except ValueError:
+            text = re.sub(r"\\(['\"\\])", r"\1", text[1:-1]) if "\\\\" in text else text[1:-1]
+    return json.loads(text)
+
+
+def save(state, path):
+    """one item per line, so that a diff shows what changed"""
+    dump = lambda v: json.dumps(v, ensure_ascii=False, separators=(", ", ": "))
+    rows = []
+    for k, v in state.items():
+        if k == "expressions":
+            inner = [f"    {dump(a)}: " + ("[\n" + ",\n".join("      " + dump(e) for e in b) + "\n    ]" if a == "list" else dump(b))
+                     for a, b in v.items()]
+            rows.append('  "expressions": {\n' + ",\n".join(inner) + "\n  }")
+        else:
+            rows.append(f"  {dump(k)}: {dump(v)}")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("{\n" + ",\n".join(rows) + "\n}\n")
+
+
+def spots(e):
+    """[(where, key)]: every place of an item that holds a formula: where[key]"""
+    out = [(e, k) for k in ("latex", *FORMULAS) if isinstance(e.get(k), str)]
+    out += [(e[a], b) for a, bs in INSIDE.items() if isinstance(e.get(a), dict) for b in bs if isinstance(e[a].get(b), str)]
+    for c in e.get("columns", []):
+        out += spots(c) + [(c["values"], i) for i in range(len(c.get("values", [])))]
+    return out
+
+
+def ticker_spots(state):
+    t = state["expressions"].get("ticker") or {}
+    return [(t, k) for k in ("handlerLatex", "minStepLatex") if isinstance(t.get(k), str)]
+
+
+def functions(state, prefix=None):
+    """the names defined with parameters (prefix: how notes that keep a definition start)"""
+    out = set()
+    for e in state["expressions"]["list"]:
+        name, params, _ = split_define(formula_of(e, prefix))
+        if params is not None:
+            out.add(name)
+    return out
+
+
+def formula_of(e, prefix=None):
+    if prefix and e["type"] == "text" and e.get("text", "").startswith(prefix):
+        return e["text"][len(prefix):]
+    return e.get("latex", "") if e["type"] == "expression" else ""
+
+
+def normal_state(state, prefix=None):
+    """the same graph with every formula in its normal form; nothing else changes"""
+    state = copy.deepcopy(state)
+    fns = functions(state, prefix)
+    for e in state["expressions"]["list"]:
+        for d, k in spots(e):
+            d[k] = normal(d[k], fns) if k == "latex" and d is e else show(read(d[k], fns))
+        if isinstance(e.get("label"), str):
+            e["label"] = labels(e["label"], lambda n, braces: "${" + n.replace("{", "").replace("}", "") + "}")
+        if prefix and formula_of(e, prefix) and e["type"] == "text":
+            e["text"] = prefix + normal(formula_of(e, prefix), fns)
+    for d, k in ticker_spots(state):
+        d[k] = show(read(d[k], fns))
+    return state
+
+
+def labels(text, f):
+    """a label with every ${R_ound} or ${R_{ound}} replaced by f(name, had braces)"""
+    def g(m):
+        if m.group(4):
+            return f(m.group(4), False) or m.group()
+        return f(f"{m.group(1)}_{{{m.group(2) or m.group(3)}}}", m.group(2) is not None) or m.group()
+    return IN_LABEL.sub(g, text)
+
+
+class Kinds:
+    """what the definitions are: "number", "point", "shape", "color", "action", "equation" (or lists of them)"""
+    FIRST = {"join", "sort", "shuffle", "unique", "random", "mean", "total", "repeat", "max", "min", "median"}
+    MADE = {"polygon": "shape", "segment": "shape", "line": "shape", "ray": "shape", "vector": "shape", "circle": "shape",
+            "arc": "shape", "triangle": "shape", "rgb": "color", "hsv": "color", "okhsv": "color", "oklab": "color",
+            "oklch": "color", "lab": "color", "midpoint": "point", "histogram": "shape", "dotplot": "shape",
+            "boxplot": "shape", "rotate": "shape", "dilate": "shape", "translate": "shape", "reflect": "shape"}
+
+    def __init__(self, trees, params):
+        self.trees, self.params, self.known = trees, params, {}
+        self.asked = {}
+
+    def of(self, name):
+        if name not in self.known:
+            self.known[name] = "number"                      # a name that needs itself
+            if name in self.trees:
+                self.known[name] = self.kind(self.trees[name], set(self.params.get(name) or ()))
+        return self.known[name]
+
+    def kind(self, x, own=frozenset()):
+        k = x[0]
+        if k == "set":
+            return "action"
+        if k == "name":
+            return "number" if x[1] in own else self.of(x[1])
+        if k == "call":
+            f = x[1]
+            if f[0] != "\\":
+                return self.of(f)
+            if f[1:] in self.MADE:
+                return self.MADE[f[1:]]
+            return self.kind(x[2][0], own) if f[1:] in self.FIRST and x[2] else "number"
+        if k == "op":
+            return next((s for s in (self.kind(x[2], own), self.kind(x[3], own)) if s != "number"), "number")
+        if k in ("neg", "at"):
+            return self.kind(x[1], own)
+        if k == "list":
+            return self.kind(x[1][0], own) if x[1] else "number"
+        if k == "range":
+            return "number"
+        if k == "group":
+            return "action" if any(self.kind(y, own) == "action" for y in x[1]) else "point" if len(x[1]) == 2 else "number"
+        if k == "when":
+            vs = [v for _, v in x[1]] + ([x[2]] if x[2] else [])
+            return next((s for s in (self.kind(v, own) for v in vs) if s != "number"), "number")
+        if k in ("for", "with"):
+            return self.kind(x[1], own)
+        if k == "compare" or k == "latex" and any(n[1] in ("x", "y") for n in children(x)):
+            return "equation"
+        return "number"
+
+    LISTS = {"join", "sort", "shuffle", "unique", "repeat"}
+    ONE = {"total", "length", "count", "mean", "median", "max", "min", "stdev", "stdevp", "var", "varp", "mad", "quantile", "quartile", "polygon"}
+
+    def many(self, x, own=(), seen=()):
+        """is this a list? What a parameter is isn't known: it counts as one value"""
+        k, go = x[0], lambda y: self.many(y, own, seen)
+        if k in ("list", "for", "range"):
+            return True
+        if k in ("name", "call", "slope") and x[1][0] != "\\":
+            if k == "name" and x[1] in own:
+                return own[x[1]] if isinstance(own, dict) else False
+            params = self.params.get(x[1])
+            if k == "call" and x[1] in self.trees and x[1] not in seen and params and len(params) == len(x[2]):      # with what it is given here
+                given = tuple(go(y) for y in x[2])
+                if (x[1], given) not in self.asked:
+                    self.asked[x[1], given] = self.many(self.trees[x[1]], dict(zip(params, given)), (*seen, x[1]))
+                return self.asked[x[1], given]
+            if x[1] in self.trees and x[1] not in seen and self.many(self.trees[x[1]], dict.fromkeys(self.params.get(x[1]) or (), False), (*seen, x[1])):
+                return True
+            return k != "name" and any(go(y) for y in x[2])
+        if k == "call":
+            f = x[1][1:]
+            if f in ("sum", "prod", "int"):                   # one sum, unless what is added is a list
+                return go(x[2][0][1])
+            if f in ("max", "min") and len(x[2]) > 1:         # max(1, list) compares each with 1
+                return any(go(y) for y in x[2])
+            return f in self.LISTS or f == "random" and bool(x[2]) or f not in self.ONE and any(go(y) for y in x[2])
+        if k == "with":
+            return self.many(x[1], {**(own if isinstance(own, dict) else dict.fromkeys(own, False)), **{n: go(v) for n, v in x[2]}}, seen)
+        if k == "at":
+            return any(go(y) for y in x[2])
+        if k == "member":
+            return x[2] not in self.ONE and go(x[1])
+        if k == "when":
+            return any(go(c) or go(v) for c, v in x[1]) or bool(x[2]) and go(x[2])
+        return any(go(y) for y in children(x))
+
+    def unsure(self, x):
+        """does this need something whose type isn't known: a hidden function, or a formula left as latex?"""
+        if x[0] == "latex" or x[0] == "call" and x[1][0] == "\\" and x[1][1:] in FRAGILE:
+            return True
+        n = x[1] if x[0] in ("name", "call", "slope") else None
+        if n in self.trees:
+            if n not in self.asked:
+                self.asked[n] = False                         # a name that needs itself
+                self.asked[n] = self.unsure(self.trees[n])
+            if self.asked[n]:
+                return True
+        return any(self.unsure(y) for y in children(x))
+
+    def draws(self, x, params):
+        """does Desmos draw this when it isn't hidden?"""
+        kind = self.kind(x, set(params or ()))
+        if params is not None:
+            return params == ["x"] and kind in ("number", "point")
+        return kind in ("point", "shape", "equation") or any(n in ("x", "y") for n in names_in(x))

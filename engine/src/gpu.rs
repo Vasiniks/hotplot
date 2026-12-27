@@ -1,0 +1,256 @@
+//! Draws a `Sheet` with the graphics card, into a window or into a file.
+use crate::pictures::Picture;
+use crate::scene::{Paint, Sheet, Vertex};
+use wgpu::util::DeviceExt;
+
+/// as many places in each pixel are looked at for the edges of shapes
+const SAMPLES: u32 = 4;
+/// colours are mixed as they are written, as browsers do
+pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+
+pub struct Gpu {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub name: String,
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    how: wgpu::Sampler,
+    screen: wgpu::Buffer,
+    screen_group: wgpu::BindGroup,
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    white: wgpu::BindGroup,
+    pictures: Vec<wgpu::BindGroup>,
+    words: Vec<Option<wgpu::BindGroup>>,
+    smooth: Option<(u32, u32, wgpu::TextureView)>,
+}
+
+impl Gpu {
+    pub fn new(instance: &wgpu::Instance, surface: Option<&wgpu::Surface>) -> Result<(Gpu, wgpu::Adapter), String> {
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: surface, ..Default::default() }))
+            .map_err(|e| format!("no graphics card to draw with: {e}"))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: wgpu::Limits::default().using_resolution(adapter.limits()), ..Default::default() })).map_err(|e| e.to_string())?;
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()) });
+        let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
+        let screen_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[entry(0, wgpu::ShaderStages::VERTEX, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None })],
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[
+                entry(0, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
+                entry(1, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            ],
+        });
+        let groups = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&screen_layout), Some(&layout)], immediate_size: 0 });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: Some(&groups),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("corner"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x3, 3 => Float32x4],
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("pixel"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format: FORMAT, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
+            multiview_mask: None,
+            cache: None,
+        });
+        let how = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+        let screen = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let screen_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &screen_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: screen.as_entire_binding() }] });
+        let (vertices, indices) = (room(&device, 1 << 20, wgpu::BufferUsages::VERTEX), room(&device, 1 << 18, wgpu::BufferUsages::INDEX));
+        let info = adapter.get_info();
+        let mut g = Gpu {
+            white: Gpu::texture(&device, &queue, &layout, &how, &Picture { width: 1, height: 1, pixels: vec![255; 4] }, false),
+            name: format!("{} ({})", info.name, info.backend),
+            device, queue, pipeline, layout, how, screen, screen_group, vertices, indices, pictures: vec![], words: vec![], smooth: None,
+        };
+        g.device.on_uncaptured_error(std::sync::Arc::new(|e| {
+            eprintln!("hotplot-engine: the graphics card: {e}");
+            std::process::exit(1);
+        }));
+        g.words.clear();
+        Ok((g, adapter))
+    }
+
+    fn texture(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout, how: &wgpu::Sampler, p: &Picture, smaller: bool) -> wgpu::BindGroup {
+        let (mut data, mut levels) = (std::borrow::Cow::Borrowed(&p.pixels), 1);
+        if smaller {
+            levels = halves(data.to_mut(), p.width as usize, p.height as usize);
+        }
+        let t = device.create_texture_with_data(queue, &wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: p.width, height: p.height, depth_or_array_layers: 1 },
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        }, wgpu::util::TextureDataOrder::LayerMajor, &data);
+        let view = t.create_view(&Default::default());
+        device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(how) }] })
+    }
+
+    pub fn add_picture(&mut self, p: &Picture) -> Result<(), String> {
+        let most = self.device.limits().max_texture_dimension_2d;
+        if p.width > most || p.height > most {
+            return Err(format!("{} x {} pixels are more than this graphics card takes ({most})", p.width, p.height));
+        }
+        self.pictures.push(Gpu::texture(&self.device, &self.queue, &self.layout, &self.how, p, true));
+        Ok(())
+    }
+
+    /// hand a sheet to the card; `clear` is the colour of the paper
+    pub fn draw(&mut self, sheet: &mut Sheet, target: &wgpu::TextureView, width: u32, height: u32) {
+        for (i, p) in sheet.new_words.drain(..) {
+            if self.words.len() <= i {
+                self.words.resize_with(i + 1, || None);
+            }
+            self.words[i] = Some(Gpu::texture(&self.device, &self.queue, &self.layout, &self.how, &p, false));
+        }
+        self.queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&[width as f32, height as f32, 0.0, 0.0]));
+        let (v, i): (&[u8], &[u8]) = (bytemuck::cast_slice(&sheet.vertices), bytemuck::cast_slice(&sheet.indices));
+        if v.len() as u64 > self.vertices.size() {
+            self.vertices = room(&self.device, v.len() * 2, wgpu::BufferUsages::VERTEX);
+        }
+        if i.len() as u64 > self.indices.size() {
+            self.indices = room(&self.device, i.len() * 2, wgpu::BufferUsages::INDEX);
+        }
+        if !i.is_empty() {
+            self.queue.write_buffer(&self.vertices, 0, v);
+            self.queue.write_buffer(&self.indices, 0, i);
+        }
+        if self.smooth.as_ref().is_none_or(|s| (s.0, s.1) != (width, height)) {
+            let t = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: SAMPLES,
+                dimension: wgpu::TextureDimension::D2,
+                format: FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            texture_binding_view_dimension: None,
+            });
+            self.smooth = Some((width, height, t.create_view(&Default::default())));
+        }
+        let mut e = self.device.create_command_encoder(&Default::default());
+        let [r, g, b] = sheet.paper;
+        let mut pass = e.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.smooth.as_ref().unwrap().2,
+                depth_slice: None,
+                resolve_target: Some(target),
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }), store: wgpu::StoreOp::Discard },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.screen_group, &[]);
+        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+        let mut from = 0;
+        for &(paint, to) in &sheet.parts {
+            let group = match paint {
+                Paint::Plain => &self.white,
+                Paint::Picture(i) => &self.pictures[i],
+                Paint::Words(i) => self.words[i].as_ref().unwrap(),
+            };
+            pass.set_bind_group(1, group, &[]);
+            pass.draw_indexed(from..to, 0, 0..1);
+            from = to;
+        }
+        drop(pass);
+        self.queue.submit([e.finish()]);
+    }
+
+    /// until the card has done everything it was given
+    pub fn wait(&self) {
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
+    /// draw it so many times without a window; milliseconds until the card was done, sorted
+    pub fn times(&mut self, sheet: &mut Sheet, width: u32, height: u32, runs: usize) -> Vec<f64> {
+        let view = self.canvas(width, height).create_view(&Default::default());
+        let mut all: Vec<f64> = (0..runs).map(|_| {
+            let start = std::time::Instant::now();
+            self.draw(sheet, &view, width, height);
+            self.wait();
+            start.elapsed().as_secs_f64() * 1e3
+        }).collect();
+        all.sort_by(f64::total_cmp);
+        all
+    }
+    fn canvas(&self, width: u32, height: u32) -> wgpu::Texture {
+        self.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+    }
+
+    /// what the sheet looks like: red, green, blue, opacity
+    pub fn picture_of(&mut self, sheet: &mut Sheet, width: u32, height: u32) -> Vec<u8> {
+        let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+        let t = self.canvas(width, height);
+        self.draw(sheet, &t.create_view(&Default::default()), width, height);
+        let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let b = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * height) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut e = self.device.create_command_encoder(&Default::default());
+        e.copy_texture_to_buffer(t.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &b, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } }, size);
+        self.queue.submit([e.finish()]);
+        b.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        self.wait();
+        let data = b.slice(..).get_mapped_range().unwrap();
+        data.chunks(row as usize).flat_map(|r| r[..width as usize * 4].chunks(4).flat_map(|p| [p[2], p[1], p[0], p[3]])).collect()
+    }
+}
+
+fn room(device: &wgpu::Device, size: usize, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor { label: None, size: size.next_multiple_of(4) as u64, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
+}
+
+/// smaller and smaller copies of a picture behind it: each half as wide and high as the last; how many there are with it
+fn halves(data: &mut Vec<u8>, mut w: usize, mut h: usize) -> u32 {
+    let (mut from, mut levels) = (0, 1);
+    while w > 1 || h > 1 {
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        let to = data.len();
+        data.reserve(nw * nh * 4);
+        for y in 0..nh {
+            for x in 0..nw {
+                let at = |x: usize, y: usize| from + (y.min(h - 1) * w + x.min(w - 1)) * 4;
+                let all = [at(2 * x, 2 * y), at(2 * x + 1, 2 * y), at(2 * x, 2 * y + 1), at(2 * x + 1, 2 * y + 1)];
+                for c in 0..4 {
+                    let sum: u32 = all.iter().map(|a| data[a + c] as u32).sum();
+                    data.push(((sum + 2) / 4) as u8);
+                }
+            }
+        }
+        (w, h, from, levels) = (nw, nh, to, levels + 1);
+    }
+    levels
+}

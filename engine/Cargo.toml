@@ -1,0 +1,26 @@
+[package]
+name = "hotplot-engine"
+version = "0.1.0"
+edition = "2021"
+description = "Runs a Desmos graph (the JSON of Calc.getState) without Desmos"
+
+[dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
+libm = "0.2"
+# the window
+wgpu = "31"
+winit = "0.30"
+pollster = "1"
+bytemuck = { version = "1", features = ["derive"] }
+# shapes, words and pictures
+lyon_tessellation = "1"
+tiny-skia = "0.11"
+ab_glyph = "0.2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+
+[profile.release]
+debug = 1
+lto = "thin"
+codegen-units = 4
+panic = "abort"

@@ -1,0 +1,1118 @@
+//! Working out values. A definition is only computed when something needs it, and again only when something it READ last time
+//! has a new value (`Graph::fresh`): a picture that is hidden never asks for its size, so nothing behind the size runs.
+use crate::code::{Bin, Code, Draw, Fold, Id, Map, Node, Run, Un};
+use crate::graph::Graph;
+use crate::num::{self, float, Num, NAN, ONE, ZERO};
+use crate::parse::{Big, Cmp};
+use crate::value::{Point, Ty, Val, NO_POINT};
+use std::rc::Rc;
+
+pub const LONGEST: usize = 10_000;
+
+pub fn un(op: Un, a: Num) -> Num {
+    match op {
+        Un::Neg => a.neg(),
+        Un::Floor => a.floor(),
+        Un::Ceil => a.ceil(),
+        Un::Round => a.round(),
+        Un::Abs => a.abs(),
+        Un::Sign => a.sign(),
+        Un::Sqrt => a.sqrt(),
+        _ => {
+            let x = a.v();
+            float(match op {
+                Un::Exp => libm::exp(x),
+                Un::Ln => libm::log(x),
+                Un::Log => num::log10(x),
+                Un::Sin => num::sin(x),
+                Un::Cos => num::cos(x),
+                Un::Tan => num::tan(x),
+                Un::Arcsin => libm::asin(x),
+                Un::Arccos => libm::acos(x),
+                Un::Arctan => libm::atan(x),
+                Un::Sinh => libm::sinh(x),
+                Un::Cosh => libm::cosh(x),
+                Un::Tanh => libm::tanh(x),
+                Un::Csc => 1.0 / num::sin(x),
+                Un::Sec => 1.0 / num::cos(x),
+                Un::Cot => 1.0 / num::tan(x),
+                _ => num::factorial(x),
+            })
+        }
+    }
+}
+
+pub fn bin(op: Bin, a: Num, b: Num) -> Num {
+    match op {
+        Bin::Add => a.add(b),
+        Bin::Sub => a.sub(b),
+        Bin::Mul => a.mul(b),
+        Bin::Div => a.div(b),
+        Bin::Pow => a.pow(b),
+        Bin::Mod => a.modulo(b),
+        Bin::Min | Bin::Max => {
+            let (x, y) = (a.v(), b.v());
+            float(if x.is_nan() || y.is_nan() { f64::NAN } else if (x < y) == (op == Bin::Min) { x } else { y })
+        }
+        Bin::RoundTo => a.round_to(b),
+        Bin::LogBase => {
+            let r = libm::log(a.v()) / libm::log(b.v());
+            float(if (r - r.round()).abs() < 1e-12 && b.v().powi(r.round() as i32) == a.v() { r.round() } else { r })
+        }
+        Bin::Arctan2 => float(libm::atan2(a.v(), b.v())),
+        Bin::Gcd | Bin::Lcm => {
+            let (x, y) = (a.v().round().abs(), b.v().round().abs());
+            if !(x + y < num::MAX) {
+                return NAN;
+            }
+            let (mut p, mut q) = (x, y);
+            while q != 0.0 {
+                (p, q) = (q, p % q);
+            }
+            float(if op == Bin::Gcd { p } else if p == 0.0 { 0.0 } else { x / p * y })
+        }
+    }
+}
+
+fn place_in(i: Num) -> usize {
+    let k = i.floor().n;
+    if k >= 1.0 && k < 1e9 { k as usize - 1 } else { usize::MAX }
+}
+
+/// what an action sets
+pub struct Write {
+    pub name: u32,
+    pub value: Val,
+    /// random numbers were drawn for it
+    pub drawn: bool,
+}
+
+/// a list where it already lies, or one just made
+enum Held {
+    Slot(usize),
+    Global(u32),
+    Own(Val),
+}
+
+/// a generator of our own: Desmos doesn't say how it draws
+struct Dice(u64);
+impl Dice {
+    fn mix(&mut self, x: u64) {
+        self.0 = (self.0 ^ x).wrapping_mul(0x9E3779B97F4A7C15);
+        self.0 ^= self.0 >> 29;
+    }
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9E3779B97F4A7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+    }
+    fn mix_value(&mut self, v: &Val) {
+        match v {
+            Val::Num(n) => self.mix(n.v().to_bits()),
+            Val::Point(p) => p.iter().for_each(|n| self.mix(n.v().to_bits())),
+            Val::Nums(l) => l.iter().for_each(|n| self.mix(n.v().to_bits())),
+            Val::Points(l) => l.iter().flatten().for_each(|n| self.mix(n.v().to_bits())),
+            v => self.mix(v.len() as u64),
+        }
+    }
+}
+
+impl Graph {
+    // ---------------------------------------------------------------- definitions
+
+    /// bring definition d up to date
+    pub fn fresh(&mut self, d: u32) {
+        let k = d as usize;
+        if self.defs[k].checked == self.now {
+            return;
+        }
+        if self.defs[k].fixed {
+            self.defs[k].checked = self.now;
+            return;
+        }
+        self.ready(d);
+        if !matches!(self.defs[k].val, Val::None) {
+            let since = self.defs[k].checked;
+            let mut i = 0;
+            let mut stale = false;
+            while i < self.defs[k].reads.len() {
+                let r = self.defs[k].reads[i];
+                self.fresh(r);
+                if self.defs[r as usize].changed > since {
+                    stale = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !stale {
+                self.defs[k].checked = self.now;
+                return;
+            }
+        }
+        let Some(code) = self.defs[k].code.clone() else {
+            // a mistake found when compiling: whoever reads it was refused too
+            self.defs[k].checked = self.now;
+            return;
+        };
+        self.count += 1;
+        let before = (self.reader, self.failed.take(), self.reading.len(), self.loop_key, std::mem::take(&mut self.acting));
+        self.reader = self.count;
+        self.loop_key = 0;
+        let start = self.watch.then(std::time::Instant::now);
+        let v = self.run(&code, &[]);
+        let failed = self.failed.take();
+        let def = &mut self.defs[k];
+        if let Some(s) = start {
+            def.spent += s.elapsed().as_nanos() as u64;
+            def.runs += 1;
+        }
+        let v = if failed.is_some() { Val::undefined(def.ty) } else { v };
+        if def.val != v || def.failed != failed {
+            def.val = v;
+            def.failed = failed;
+            def.changed = self.now;
+        }
+        def.checked = self.now;
+        def.reads.clear();
+        def.reads.extend(self.reading.drain(before.2..));
+        (self.reader, self.failed, self.loop_key, self.acting) = (before.0, before.1, before.3, before.4);
+    }
+
+    /// d is read by what is being worked out now
+    #[inline]
+    fn touch(&mut self, d: u32) {
+        let k = d as usize;
+        if self.defs[k].reader != self.reader {
+            self.fresh(d);
+            self.defs[k].reader = self.reader;
+            self.reading.push(d);
+        }
+        if let Some(f) = &self.defs[k].failed {
+            self.failed = Some(f.clone());
+        }
+    }
+
+    /// run a piece of code in a frame of its own, starting with `args`
+    fn run(&mut self, code: &Rc<Code>, args: &[Val]) -> Val {
+        let from = self.slots.len();
+        self.slots.extend_from_slice(args);
+        self.framed(code, from, |g, c| g.val(c, c.root))
+    }
+    fn framed<T>(&mut self, code: &Code, from: usize, f: impl FnOnce(&mut Self, &Code) -> T) -> T {
+        self.slots.resize(from + code.slots as usize, Val::None);
+        let before = (self.base, self.ix);
+        self.base = from;
+        let v = f(self, code);
+        (self.base, self.ix) = before;
+        self.slots.truncate(from);
+        v
+    }
+    fn call<T>(&mut self, c: &Code, code: u32, args: &[Id], f: impl FnOnce(&mut Self, &Code) -> T) -> T {
+        let from = self.slots.len();
+        for &a in args {
+            let v = self.val(c, a);
+            self.slots.push(v);
+        }
+        let code = self.codes[code as usize].clone();
+        let key = std::mem::take(&mut self.loop_key);
+        let v = self.framed(&code, from, f);
+        self.loop_key = key;
+        v
+    }
+
+    /// what an action definition or a click would set, in order
+    pub fn act_of(&mut self, d: u32) -> Result<Vec<Write>, Rc<str>> {
+        self.ready(d);
+        let Some(code) = self.defs[d as usize].code.clone() else { return Err("this action is in error".into()) };
+        self.count += 1;
+        let before = (self.reader, self.failed.take(), self.reading.len(), std::mem::replace(&mut self.acting, true));
+        self.reader = self.count;
+        self.drawn_slots.clear();
+        let mut out = vec![];
+        let from = self.slots.len();
+        self.framed(&code, from, |g, c| g.act(c, c.root, false, &mut out));
+        let failed = self.failed.take();
+        self.reading.truncate(before.2);
+        (self.reader, self.failed, self.acting) = (before.0, before.1, before.3);
+        if let Some(f) = failed {
+            return Err(f);
+        }
+        for i in 1..out.len() {
+            if out[..i].iter().any(|o| o.name == out[i].name) {
+                return Err(format!("An action cannot specify multiple update rules for '{}'.", self.names.list[out[i].name as usize]).into());
+            }
+        }
+        // an undefined value, or a list with one in it, is not written
+        out.retain(|o| o.value.is_defined());
+        Ok(out)
+    }
+
+    /// `drawn`: whether this part is reached, or called with values, by drawing random numbers
+    fn act(&mut self, c: &Code, n: Id, drawn: bool, out: &mut Vec<Write>) {
+        let draws = self.draws;
+        match &c.nodes[n as usize] {
+            Node::Set(d, v) => {
+                let value = self.val(c, *v);
+                out.push(Write { name: *d, value, drawn: drawn || self.draws != draws });
+            }
+            Node::Do(xs) => {
+                for &x in xs.iter() {
+                    self.act(c, x, drawn, out);
+                }
+            }
+            Node::If(q, a, b) => {
+                let x = if self.cond(c, *q) { *a } else { *b };
+                self.act(c, x, drawn || self.draws != draws, out);
+            }
+            Node::Call(code, args) => self.call(c, *code, args, |g, c| g.act(c, c.root, drawn || g.draws != draws, out)),
+            Node::Global(d) => {
+                self.ready(*d);
+                let Some(code) = self.defs[*d as usize].code.clone() else { return };
+                let from = self.slots.len();
+                self.framed(&code, from, |g, c| g.act(c, c.root, drawn, out));
+            }
+            _ => {}
+        }
+    }
+
+    /// Does a click do anything now? That decides whether an item can be clicked at all; what hangs on `index` counts as yes.
+    pub fn can_act(&mut self, d: u32) -> bool {
+        self.ready(d);
+        let Some(code) = self.defs[d as usize].code.clone() else { return false };
+        if !(0..code.nodes.len() as Id).any(|n| matches!(code.nodes[n as usize], Node::Global(d) if d == self.index)) {
+            return self.act_of(d).is_ok_and(|w| !w.is_empty());
+        }
+        self.count += 1;
+        let before = (self.reader, self.failed.take(), self.reading.len(), self.draws);
+        self.reader = self.count;
+        let from = self.slots.len();
+        let yes = self.framed(&code, from, |g, c| g.may_act(c, c.root, &[]));
+        self.reading.truncate(before.2);
+        (self.reader, self.failed, self.draws) = (before.0, before.1, before.3);
+        yes
+    }
+    /// `asking`: the slots whose values hang on `index`
+    fn may_act(&mut self, c: &Code, n: Id, asking: &[u32]) -> bool {
+        match &c.nodes[n as usize] {
+            Node::Set(_, v) => self.asks_index(c, *v, asking) || self.val(c, *v).is_defined(),
+            Node::Do(xs) => xs.iter().any(|&x| self.may_act(c, x, asking)),
+            Node::If(q, a, b) => match self.may_hold(c, *q, asking) {
+                None => true,
+                Some(true) => self.may_act(c, *a, asking),
+                Some(false) => self.may_act(c, *b, asking),
+            },
+            Node::Call(code, args) => {
+                let inside: Vec<u32> = (0..args.len() as u32).filter(|&i| self.asks_index(c, args[i as usize], asking)).collect();
+                self.call(c, *code, args, |g, c| g.may_act(c, c.root, &inside))
+            }
+            Node::Global(d) => {
+                self.ready(*d);
+                let Some(code) = self.defs[*d as usize].code.clone() else { return false };
+                let from = self.slots.len();
+                self.framed(&code, from, |g, c| g.may_act(c, c.root, &[]))
+            }
+            _ => false,
+        }
+    }
+    fn may_hold(&mut self, c: &Code, q: Id, asking: &[u32]) -> Option<bool> {
+        if let Node::And(a, b) = &c.nodes[q as usize] {
+            return match (self.may_hold(c, *a, asking), self.may_hold(c, *b, asking)) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            };
+        }
+        if self.asks_index(c, q, asking) { None } else { Some(self.cond(c, q)) }
+    }
+    fn asks_index(&self, c: &Code, n: Id, asking: &[u32]) -> bool {
+        match &c.nodes[n as usize] {
+            Node::Global(d) => *d == self.index,
+            Node::Slot(s) | Node::Element(s) => asking.contains(s),
+            node => {
+                let mut found = false;
+                node.parts(&mut |p| found = found || self.asks_index(c, p, asking));
+                found
+            }
+        }
+    }
+
+    /// the value of a formula that isn't in the graph
+    pub fn eval(&mut self, latex: &str) -> Result<(Val, Ty), String> {
+        let code = self.compile(latex).map_err(|e| format!("{latex}: {}", e.text))?;
+        self.count += 1;
+        let before = (self.reader, self.failed.take(), self.reading.len());
+        self.reader = self.count;
+        let v = self.run(&code.0, &[]);
+        self.reading.truncate(before.2);
+        let failed = std::mem::replace(&mut self.failed, before.1);
+        self.reader = before.0;
+        match failed {
+            Some(e) => Err(format!("{latex}: {e}")),
+            None => Ok((v, code.1)),
+        }
+    }
+
+    /// from here on it is noted what is read; to be ended with `end_reading`
+    pub fn begin_reading(&mut self) -> (u64, Option<Rc<str>>, usize) {
+        self.count += 1;
+        let before = (self.reader, self.failed.take(), self.reading.len());
+        self.reader = self.count;
+        before
+    }
+    pub fn end_reading(&mut self, before: (u64, Option<Rc<str>>, usize), used: &mut Vec<u32>) {
+        used.extend(self.reading.drain(before.2..));
+        (self.reader, self.failed) = (before.0, before.1);
+    }
+    /// the value of a function's code for plain numbers; undefined where it fails
+    pub fn run_with(&mut self, code: &Rc<Code>, args: &[f64]) -> Val {
+        let from = self.slots.len();
+        self.slots.extend(args.iter().map(|&x| Val::Num(crate::num::float(x))));
+        let v = self.framed(code, from, |g, c| g.val(c, c.root));
+        if self.failed.take().is_some() { Val::undefined(code.tys[code.root as usize]) } else { v }
+    }
+
+    // ---------------------------------------------------------------- single values
+
+    fn slot(&self, s: u32) -> &Val {
+        &self.slots[self.base + s as usize]
+    }
+    fn lazy(&mut self, c: &Code, s: u32, n: Id) -> usize {
+        let k = self.base + s as usize;
+        if matches!(self.slots[k], Val::None) {
+            let draws = self.draws;
+            let v = self.val(c, n);
+            self.slots[k] = v;
+            if self.acting {
+                self.drawn_slots.retain(|&x| x != k);
+                if self.draws != draws {
+                    self.drawn_slots.push(k);
+                }
+            }
+        } else if self.acting && self.drawn_slots.contains(&k) {
+            self.draws += 1;
+        }
+        k
+    }
+
+    fn num(&mut self, c: &Code, n: Id) -> Num {
+        match &c.nodes[n as usize] {
+            Node::Num(k) => *k,
+            Node::Bin(op, a, b) => {
+                let (a, b) = (self.num(c, *a), self.num(c, *b));
+                bin(*op, a, b)
+            }
+            Node::Un(op, a) => un(*op, self.num(c, *a)),
+            Node::Slot(s) => self.slot(*s).num(),
+            Node::Element(s) => self.slot(*s).nums().get(self.ix).copied().unwrap_or(NAN),
+            Node::Lazy(s, x) => {
+                let k = self.lazy(c, *s, *x);
+                self.slots[k].num()
+            }
+            Node::Global(d) => {
+                self.touch(*d);
+                self.defs[*d as usize].val.num()
+            }
+            Node::If(q, a, b) => {
+                let x = if self.cond(c, *q) { *a } else { *b };
+                self.num(c, x)
+            }
+            Node::X(p) => self.point(c, *p)[0],
+            Node::Y(p) => self.point(c, *p)[1],
+            Node::Dot(a, b) => {
+                let (a, b) = (self.point(c, *a), self.point(c, *b));
+                a[0].mul(b[0]).add(a[1].mul(b[1]))
+            }
+            Node::Norm(a) => {
+                let a = self.point(c, *a);
+                float(a[0].v().hypot(a[1].v()))
+            }
+            Node::At(l, i) => {
+                let i = place_in(self.num(c, *i));
+                if let Node::Map(m) = &c.nodes[*l as usize] {
+                    return self.one_of(c, m, i, |g, b| g.num(c, b)).unwrap_or(NAN);
+                }
+                let h = self.held(c, *l);
+                self.look(&h).nums().get(i).copied().unwrap_or(NAN)
+            }
+            Node::Length(l) => {
+                if let Node::Map(m) = &c.nodes[*l as usize] {
+                    let ix = self.ix;
+                    let n = self.open(c, m);
+                    self.ix = ix;
+                    return num::int(n);
+                }
+                let h = self.held(c, *l);
+                num::int(self.look(&h).len())
+            }
+            Node::Fold(f, l) => self.fold(c, *f, *l),
+            Node::Big(b) => self.big(c, b, n).num(),
+            Node::Extra(..) => self.extra(c, n).num(),
+            Node::Call(code, args) => self.call(c, *code, args, |g, c| g.num(c, c.root)),
+            Node::Random(d) => match self.random(c, d) {
+                Val::Num(n) => n,
+                _ => NAN,
+            },
+            Node::Val(v) => v.num(),
+            Node::Slider(p) => {
+                let [Some(v), least, most, step] = p.map(|x| x.map(|x| self.num(c, x))) else { return NAN };
+                if [least, most, step].iter().flatten().any(|x| x.v().is_nan()) {
+                    self.fail("Invalid slider limits. Try using any number.");
+                }
+                self.slide(v, least, most, step)
+            }
+            _ => NAN,
+        }
+    }
+
+    /// what a slider makes of a number: on its steps, between its hard ends
+    fn slide(&mut self, v: Num, least: Option<Num>, most: Option<Num>, step: Option<Num>) -> Num {
+        let mut v = v;
+        if let Some(s) = step.filter(|s| s.v() > 0.0) {
+            let from = least.unwrap_or(ZERO);
+            v = v.sub(from).div(s).round().mul(s).add(from);
+        }
+        match (least, most) {
+            (Some(a), Some(b)) if a.v() > b.v() => {
+                self.fail("Invalid slider limits. Min should be less than max.");
+                v
+            }
+            (Some(a), _) if v.v() < a.v() => a,
+            (_, Some(b)) if v.v() > b.v() => b,
+            _ => v,
+        }
+    }
+
+    fn point(&mut self, c: &Code, n: Id) -> Point {
+        match &c.nodes[n as usize] {
+            Node::MakePoint(a, b) => [self.num(c, *a), self.num(c, *b)],
+            Node::PointAdd(a, b) => {
+                let (a, b) = (self.point(c, *a), self.point(c, *b));
+                [a[0].add(b[0]), a[1].add(b[1])]
+            }
+            Node::PointSub(a, b) => {
+                let (a, b) = (self.point(c, *a), self.point(c, *b));
+                [a[0].sub(b[0]), a[1].sub(b[1])]
+            }
+            Node::PointMul(a, k) => {
+                let (a, k) = (self.point(c, *a), self.num(c, *k));
+                [a[0].mul(k), a[1].mul(k)]
+            }
+            Node::PointDiv(a, k) => {
+                let (a, k) = (self.point(c, *a), self.num(c, *k));
+                [a[0].div(k), a[1].div(k)]
+            }
+            Node::Slot(s) => self.slot(*s).point(),
+            Node::Element(s) => match self.slot(*s) {
+                Val::Points(l) => l.get(self.ix).copied().unwrap_or(NO_POINT),
+                _ => NO_POINT,
+            },
+            Node::Lazy(s, x) => {
+                let k = self.lazy(c, *s, *x);
+                self.slots[k].point()
+            }
+            Node::Global(d) => {
+                self.touch(*d);
+                self.defs[*d as usize].val.point()
+            }
+            Node::If(q, a, b) => {
+                let x = if self.cond(c, *q) { *a } else { *b };
+                self.point(c, x)
+            }
+            Node::At(l, i) => {
+                let i = place_in(self.num(c, *i));
+                if let Node::Map(m) = &c.nodes[*l as usize] {
+                    return self.one_of(c, m, i, |g, b| g.point(c, b)).unwrap_or(NO_POINT);
+                }
+                let h = self.held(c, *l);
+                match self.look(&h) {
+                    Val::Points(l) => l.get(i).copied().unwrap_or(NO_POINT),
+                    _ => NO_POINT,
+                }
+            }
+            Node::Fold(f, l) => {
+                let l = self.val(c, *l);
+                let Val::Points(l) = l else { return NO_POINT };
+                let mut s = [ZERO, ZERO];
+                for p in l.iter() {
+                    s = [s[0].add(p[0]), s[1].add(p[1])];
+                }
+                if *f == Fold::Mean {
+                    let n = num::int(l.len());
+                    s = [s[0].div(n), s[1].div(n)];
+                }
+                s
+            }
+            Node::Call(code, args) => self.call(c, *code, args, |g, c| g.point(c, c.root)),
+            Node::Big(b) => self.big(c, b, n).point(),
+            Node::Extra(..) => self.extra(c, n).point(),
+            Node::Random(d) => self.random(c, d).point(),
+            Node::Val(v) => v.point(),
+            _ => NO_POINT,
+        }
+    }
+
+    fn cond(&mut self, c: &Code, n: Id) -> bool {
+        match &c.nodes[n as usize] {
+            Node::Compare(op, a, b) => {
+                let (a, b) = (self.num(c, *a).v(), self.num(c, *b).v());
+                match op {
+                    Cmp::Eq => a == b,
+                    Cmp::Lt => a < b,
+                    Cmp::Gt => a > b,
+                    Cmp::Le => a <= b,
+                    Cmp::Ge => a >= b,
+                }
+            }
+            Node::And(a, b) => self.cond(c, *a) && self.cond(c, *b),
+            _ => false,
+        }
+    }
+
+    // ---------------------------------------------------------------- lists
+
+    fn held(&mut self, c: &Code, l: Id) -> Held {
+        match &c.nodes[l as usize] {
+            Node::Global(d) => {
+                self.touch(*d);
+                Held::Global(*d)
+            }
+            Node::Slot(s) => Held::Slot(self.base + *s as usize),
+            Node::Lazy(s, x) => Held::Slot(self.lazy(c, *s, *x)),
+            _ => Held::Own(self.val(c, l)),
+        }
+    }
+    fn look<'a>(&'a self, h: &'a Held) -> &'a Val {
+        match h {
+            Held::Slot(k) => &self.slots[*k],
+            Held::Global(d) => &self.defs[*d as usize].val,
+            Held::Own(v) => v,
+        }
+    }
+
+    /// lay out the lists of a loop; how many rounds it has
+    fn open(&mut self, c: &Code, m: &Map) -> usize {
+        let mut n = usize::MAX;
+        for &(s, l) in &m.sources {
+            let v = self.val(c, l);
+            n = n.min(v.len());
+            let k = self.base + s as usize;
+            self.slots[k] = v;
+        }
+        n
+    }
+    fn one_of<T>(&mut self, c: &Code, m: &Map, i: usize, f: impl FnOnce(&mut Self, Id) -> T) -> Option<T> {
+        let ix = self.ix;
+        let n = self.open(c, m);
+        let y = if i < n {
+            self.ix = i;
+            Some(f(self, m.body))
+        } else {
+            None
+        };
+        self.ix = ix;
+        y
+    }
+
+    fn fold(&mut self, c: &Code, f: Fold, l: Id) -> Num {
+        if f != Fold::Median {
+            if let Node::Map(m) = &c.nodes[l as usize] {
+                let ix = self.ix;
+                let n = self.open(c, m);
+                let mut s = Folding::new(f);
+                for i in 0..n {
+                    self.ix = i;
+                    let x = self.num(c, m.body);
+                    s.take(x);
+                }
+                self.ix = ix;
+                return s.done(n);
+            }
+        }
+        let h = self.held(c, l);
+        let l = self.look(&h).nums();
+        if f == Fold::Median {
+            let mut v: Vec<f64> = l.iter().map(|x| x.v()).collect();
+            if v.is_empty() || v.iter().any(|x| x.is_nan()) {
+                return NAN;
+            }
+            v.sort_by(f64::total_cmp);
+            let k = v.len() / 2;
+            return float(if v.len() % 2 == 1 { v[k] } else { (v[k - 1] + v[k]) / 2.0 });
+        }
+        let mut s = Folding::new(f);
+        for &x in l {
+            s.take(x);
+        }
+        s.done(l.len())
+    }
+
+    fn fail(&mut self, text: &str) -> Val {
+        self.failed = Some(text.into());
+        Val::Nums(Rc::default())
+    }
+
+    pub(crate) fn val(&mut self, c: &Code, n: Id) -> Val {
+        let ty = c.tys[n as usize];
+        match ty {
+            Ty::Num => return Val::Num(self.num(c, n)),
+            Ty::Point => return Val::Point(self.point(c, n)),
+            _ => {}
+        }
+        match &c.nodes[n as usize] {
+            Node::Val(v) => v.clone(),
+            Node::Undefined => Val::undefined(ty),
+            Node::Slot(s) => self.slot(*s).clone(),
+            Node::Lazy(s, x) => {
+                let k = self.lazy(c, *s, *x);
+                self.slots[k].clone()
+            }
+            Node::Global(d) => {
+                self.touch(*d);
+                self.defs[*d as usize].val.clone()
+            }
+            Node::Element(s) => self.slot(*s).at(self.ix),
+            Node::If(q, a, b) => {
+                let x = if self.cond(c, *q) { *a } else { *b };
+                self.val(c, x)
+            }
+            Node::Call(code, args) => self.call(c, *code, args, |g, c| g.val(c, c.root)),
+            Node::At(l, i) => {
+                let i = place_in(self.num(c, *i));
+                if let Node::Map(m) = &c.nodes[*l as usize] {
+                    return self.one_of(c, m, i, |g, b| g.val(c, b)).unwrap_or(Val::undefined(ty));
+                }
+                let h = self.held(c, *l);
+                self.look(&h).at(i)
+            }
+            Node::MakePolygon(ps) => {
+                let mut v = Vec::with_capacity(ps.len());
+                for &p in ps.iter() {
+                    v.push(self.point(c, p));
+                }
+                Val::Polygon(Rc::new(v))
+            }
+            Node::PolygonOf(l) => match self.val(c, *l) {
+                Val::Points(p) => Val::Polygon(p),
+                _ => Val::undefined(ty),
+            },
+            Node::PolygonMove(q, p) => {
+                let (q, p) = (self.val(c, *q), self.point(c, *p));
+                let Val::Polygon(q) = q else { return Val::undefined(ty) };
+                Val::Polygon(Rc::new(q.iter().map(|a| [a[0].add(p[0]), a[1].add(p[1])]).collect()))
+            }
+            Node::PolygonScale(q, k) => {
+                let (q, k) = (self.val(c, *q), self.num(c, *k));
+                let Val::Polygon(q) = q else { return Val::undefined(ty) };
+                Val::Polygon(Rc::new(q.iter().map(|a| [a[0].mul(k), a[1].mul(k)]).collect()))
+            }
+            Node::Rgb(p) => {
+                let p = [self.num(c, p[0]), self.num(c, p[1]), self.num(c, p[2])];
+                Val::Color(Rc::new(p.map(|x| if x.v() > 255.0 { num::int(255) } else if x.v() < 0.0 { ZERO } else { x })))
+            }
+            Node::Hsv(p) => {
+                let p = [self.num(c, p[0]), self.num(c, p[1]), self.num(c, p[2])];
+                Val::Color(Rc::new(num::hsv(p[0].v(), p[1].v(), p[2].v()).map(float)))
+            }
+            Node::MakeList(xs) => match ty {
+                Ty::Nums => {
+                    let mut v = Vec::with_capacity(xs.len());
+                    for &x in xs.iter() {
+                        v.push(self.num(c, x));
+                    }
+                    Val::Nums(Rc::new(v))
+                }
+                _ => {
+                    let v: Vec<Val> = xs.iter().map(|&x| self.val(c, x)).collect();
+                    Val::collect(ty.element(), v.into_iter())
+                }
+            },
+            Node::Range(a, second, b) => {
+                let (a, b) = (self.num(c, *a), self.num(c, *b));
+                let step = match second {
+                    Some(s) => self.num(c, *s).sub(a),
+                    None => if b.v() < a.v() { ONE.neg() } else { ONE },
+                };
+                let count = b.sub(a).div(step).round().v() + 1.0;
+                if !count.is_finite() || count < 1.0 || second.is_some() && b.sub(a).div(step).v() <= 0.0 {
+                    return self.fail("Ranges must be arithmetic sequences.");
+                }
+                if count > LONGEST as f64 {
+                    return self.fail("Lists may not have more than 10,000 elements.");
+                }
+                Val::Nums(Rc::new((0..count as usize).map(|i| a.add(step.mul(num::int(i)))).collect()))
+            }
+            Node::Map(m) => {
+                let ix = self.ix;
+                let n = self.open(c, m);
+                let v = self.gather(c, ty.element(), n, m.body, |g, i| g.ix = i);
+                self.ix = ix;
+                v
+            }
+            Node::For(f) => {
+                let lists: Vec<Val> = f.vars.iter().map(|v| self.val(c, v.1)).collect();
+                let n: usize = lists.iter().map(|l| l.len()).product();
+                if n > LONGEST {
+                    return self.fail("Lists may not have more than 10,000 elements.");
+                }
+                let key = self.loop_key;
+                let v = self.gather(c, ty.element(), n, f.body, |g, i| {
+                    let mut rest = i;
+                    for (k, l) in lists.iter().enumerate() {
+                        if k == 0 || rest > 0 || i % lists[..k].iter().map(|l| l.len()).product::<usize>() == 0 {
+                            let s = g.base + f.vars[k].0 as usize;
+                            g.slots[s] = l.at(rest % l.len());
+                        }
+                        rest /= l.len();
+                    }
+                    for &s in &f.lazy {
+                        let s = g.base + s as usize;
+                        g.slots[s] = Val::None;
+                    }
+                    g.loop_key = key.wrapping_mul(0x100000001B3) ^ (i as u64 + 1);
+                });
+                self.loop_key = key;
+                v
+            }
+            Node::Filter(m, slot) => {
+                let ix = self.ix;
+                let n = self.open(c, m);
+                let mut keep = vec![];
+                for i in 0..n {
+                    self.ix = i;
+                    if self.cond(c, m.body) {
+                        keep.push(i);
+                    }
+                }
+                self.ix = ix;
+                let l = self.slot(*slot);
+                if keep.len() == l.len() { l.clone() } else { choose(l, &keep) }
+            }
+            Node::Slice(l, from, to) => {
+                let l = self.val(c, *l);
+                let from = self.num(c, *from);
+                let to = to.map(|t| self.num(c, t));
+                self.slice(l, from, to)
+            }
+            Node::Fill(v, l) => {
+                let v = self.val(c, *v);
+                let h = self.held(c, *l);
+                let n = self.look(&h).len();
+                Val::collect(ty.element(), std::iter::repeat_n(v, n))
+            }
+            Node::Join(parts) => {
+                let mut nums = vec![];
+                let mut other = vec![];
+                for &p in parts.iter() {
+                    if ty == Ty::Nums {
+                        if c.tys[p as usize] == Ty::Num {
+                            let x = self.num(c, p);
+                            nums.push(x);
+                        } else {
+                            let h = self.held(c, p);
+                            nums.extend_from_slice(self.look(&h).nums());
+                        }
+                    } else {
+                        let v = self.val(c, p);
+                        if !c.tys[p as usize].is_list() && c.tys[p as usize] != Ty::Empty {
+                            other.push(v);
+                        } else {
+                            other.extend((0..v.len()).map(|i| v.at(i)));
+                        }
+                    }
+                }
+                if nums.len().max(other.len()) > LONGEST {
+                    return self.fail("Lists may not have more than 10,000 elements.");
+                }
+                if ty == Ty::Nums { Val::Nums(Rc::new(nums)) } else { Val::collect(ty.element(), other.into_iter()) }
+            }
+            Node::Sort(l) => {
+                let h = self.held(c, *l);
+                let mut v = self.look(&h).nums().to_vec();
+                v.sort_by(|a, b| order(a.v(), b.v()));
+                Val::Nums(Rc::new(v))
+            }
+            Node::SortBy(l, k) => {
+                let l = self.val(c, *l);
+                let h = self.held(c, *k);
+                let k: Vec<f64> = self.look(&h).nums().iter().map(|x| x.v()).collect();
+                let mut by: Vec<usize> = (0..l.len().min(k.len())).collect();
+                by.sort_by(|&a, &b| order(k[a], k[b]));
+                choose(&l, &by)
+            }
+            Node::Unique(l) => {
+                let l = self.val(c, *l);
+                let mut keep: Vec<usize> = vec![];
+                for i in 0..l.len() {
+                    let x = l.at(i);
+                    if !keep.iter().any(|&j| l.at(j) == x) {
+                        keep.push(i);
+                    }
+                }
+                choose(&l, &keep)
+            }
+            Node::Repeat(v, n) => {
+                let v = self.val(c, *v);
+                let n = self.num(c, *n).round().v();
+                if !(0.0..=LONGEST as f64).contains(&n) {
+                    return self.fail("Lists may not have more than 10,000 elements.");
+                }
+                Val::collect(ty.element(), std::iter::repeat_n(v, n as usize))
+            }
+            Node::Random(d) => self.random(c, d),
+            Node::Shuffle(d) => {
+                let l = self.val(c, d.from.unwrap());
+                let mut dice = self.dice(c, d);
+                let mut by: Vec<usize> = (0..l.len()).collect();
+                for i in (1..by.len()).rev() {
+                    by.swap(i, (dice.next() * (i + 1) as f64) as usize);
+                }
+                choose(&l, &by)
+            }
+            Node::Big(b) => self.big(c, b, n),
+            Node::Extra(..) => self.extra(c, n),
+            _ => Val::undefined(ty),
+        }
+    }
+
+    /// \sum, \prod, \int
+    fn big(&mut self, c: &Code, b: &Run, n: Id) -> Val {
+        let ty = c.tys[n as usize];
+        let (from, to) = (self.num(c, b.from).v(), self.num(c, b.to).v());
+        let key = self.loop_key;
+        let set = |g: &mut Self, x: Num, i: u64| {
+            let k = g.base + b.slot as usize;
+            g.slots[k] = Val::Num(x);
+            for &s in &b.lazy {
+                let k = g.base + s as usize;
+                g.slots[k] = Val::None;
+            }
+            g.loop_key = key.wrapping_mul(0x100000001B3) ^ (i + 1);
+        };
+        let y = if b.kind == Big::Integral {
+            // every coordinate, every element on its own
+            let one = |g: &mut Self, pick: &dyn Fn(&Val) -> f64| {
+                float(crate::extra::integral(from, to, &mut |x| {
+                    set(g, float(x), 0);
+                    pick(&g.val(c, b.body))
+                }))
+            };
+            match ty {
+                Ty::Num => Val::Num(one(self, &|v| v.num().v())),
+                Ty::Point => Val::Point([0, 1].map(|k| one(self, &|v| v.point()[k].v()))),
+                _ => {
+                    set(self, float((from + to) / 2.0), 0);
+                    let n = self.val(c, b.body).len();
+                    if ty == Ty::Nums {
+                        Val::Nums(Rc::new((0..n).map(|i| one(self, &|v| v.at(i).num().v())).collect()))
+                    } else {
+                        Val::Points(Rc::new((0..n).map(|i| [0, 1].map(|k| one(self, &|v| v.at(i).point()[k].v()))).collect()))
+                    }
+                }
+            }
+        } else if !from.is_finite() || !to.is_finite() {
+            self.fail("Summation bounds must be finite numbers.")
+        } else {
+            let (from, to) = ((from + 0.5).floor(), (to + 0.5).floor());
+            let count = if to < from { 0 } else { (to - from) as u64 + 1 };
+            let product = b.kind == Big::Product;
+            let join = |a: Num, b: Num| if product { a.mul(b) } else { a.add(b) };
+            if ty == Ty::Num {
+                let mut y = if product { ONE } else { ZERO };
+                for i in 0..count {
+                    set(self, float(from + i as f64), i);
+                    let x = self.num(c, b.body);
+                    y = join(y, x);
+                }
+                Val::Num(y)
+            } else {
+                let mut y: Option<Val> = None;
+                if count == 0 {
+                    // nothing to add, but as many of it as the body has
+                    set(self, float(from), 0);
+                    let n = self.val(c, b.body).len();
+                    let one = if product { ONE } else { ZERO };
+                    y = Some(match ty {
+                        Ty::Nums => Val::Nums(Rc::new(vec![one; n])),
+                        Ty::Points => Val::Points(Rc::new(vec![[ZERO, ZERO]; n])),
+                        _ => Val::Point([ZERO, ZERO]),
+                    });
+                }
+                for i in 0..count {
+                    set(self, float(from + i as f64), i);
+                    let x = self.val(c, b.body);
+                    if y.as_ref().is_some_and(|y| y.len() != x.len()) {
+                        self.loop_key = key;
+                        return self.fail("Can't sum a list whose length depends on the summation index.");
+                    }
+                    y = Some(match (y, x) {
+                        (None, x) => x,
+                        (Some(Val::Point(a)), Val::Point(b)) => Val::Point([a[0].add(b[0]), a[1].add(b[1])]),
+                        (Some(Val::Nums(a)), Val::Nums(b)) => Val::Nums(Rc::new(a.iter().zip(b.iter()).map(|(&a, &b)| join(a, b)).collect())),
+                        (Some(Val::Points(a)), Val::Points(b)) => Val::Points(Rc::new(a.iter().zip(b.iter()).map(|(a, b)| [a[0].add(b[0]), a[1].add(b[1])]).collect())),
+                        (_, x) => x,
+                    });
+                }
+                y.unwrap_or(Val::undefined(ty))
+            }
+        };
+        self.loop_key = key;
+        y
+    }
+
+    /// a function of extra.rs
+    fn extra(&mut self, c: &Code, n: Id) -> Val {
+        let Node::Extra(k, args) = &c.nodes[n as usize] else { return Val::None };
+        let values: Vec<Val> = args.iter().map(|&a| self.val(c, a)).collect();
+        match (crate::extra::ALL[*k].work)(&values) {
+            Ok(v) => v,
+            Err(text) => {
+                self.fail(text);
+                Val::undefined(c.tys[n as usize])
+            }
+        }
+    }
+
+    /// the body n times as a list
+    fn gather(&mut self, c: &Code, ty: Ty, n: usize, body: Id, mut step: impl FnMut(&mut Self, usize)) -> Val {
+        match ty {
+            Ty::Num => {
+                let mut v = Vec::with_capacity(n);
+                for i in 0..n {
+                    step(self, i);
+                    v.push(self.num(c, body));
+                }
+                Val::Nums(Rc::new(v))
+            }
+            Ty::Point => {
+                let mut v = Vec::with_capacity(n);
+                for i in 0..n {
+                    step(self, i);
+                    v.push(self.point(c, body));
+                }
+                Val::Points(Rc::new(v))
+            }
+            _ => {
+                let mut v = Vec::with_capacity(n);
+                for i in 0..n {
+                    step(self, i);
+                    v.push(self.val(c, body));
+                }
+                Val::collect(ty, v.into_iter())
+            }
+        }
+    }
+
+    fn slice(&mut self, l: Val, from: Num, to: Option<Num>) -> Val {
+        // L[a...b] is L at a, a+1 ... b: places outside the list are undefined, but L[a...] ends with the list
+        let n = l.len() as f64;
+        let b = to.map_or(n, |t| t.v());
+        let a = from.v();
+        if to.is_none() && a > n {
+            return choose(&l, &[]);
+        }
+        let step = if b < a { -1.0 } else { 1.0 };
+        let count = ((b - a) / step + 0.5).floor() + 1.0;
+        if !count.is_finite() {
+            return self.fail("Ranges must be arithmetic sequences.");
+        }
+        if count > LONGEST as f64 {
+            return self.fail("Lists may not have more than 10,000 elements.");
+        }
+        let at: Vec<usize> = (0..count as usize).map(|i| place_in(from.add(num::int(i).mul(float(step))))).collect();
+        choose(&l, &at)
+    }
+
+    // ---------------------------------------------------------------- random
+
+    fn dice(&mut self, c: &Code, d: &Draw) -> Dice {
+        let mut dice = Dice(self.seed ^ (d.place as u64) << 32);
+        dice.mix(self.loop_key);
+        if self.acting {
+            self.draws += 1;
+            if d.seed.is_none() {
+                dice.mix(self.draws);
+            }
+        }
+        for &p in &d.params {
+            let v = self.val(c, p);
+            dice.mix_value(&v);
+        }
+        if let Some(s) = d.seed {
+            let s = self.num(c, s);
+            dice.mix_value(&Val::Num(s));
+        }
+        dice
+    }
+
+    fn random(&mut self, c: &Code, d: &Draw) -> Val {
+        let count = d.count.map(|n| self.num(c, n).round().v());
+        if count.is_some_and(|n| !(n >= 0.0 && n.is_finite())) {
+            return self.fail("Sample size must be a finite, non-negative number.");
+        }
+        if count.is_some_and(|n| n > LONGEST as f64) {
+            return self.fail("Lists may not have more than 10,000 elements.");
+        }
+        let mut dice = self.dice(c, d);
+        let Some(from) = d.from else {
+            return match count {
+                None => Val::Num(float(dice.next())),
+                Some(n) => Val::Nums(Rc::new((0..n as usize).map(|_| float(dice.next())).collect())),
+            };
+        };
+        let l = self.val(c, from);
+        let n = l.len();
+        match count {
+            None => l.at(if n == 0 { usize::MAX } else { (dice.next() * n as f64) as usize }),
+            Some(k) => {
+                let at: Vec<usize> = (0..k as usize).map(|_| if n == 0 { usize::MAX } else { (dice.next() * n as f64) as usize }).collect();
+                choose(&l, &at)
+            }
+        }
+    }
+}
+
+struct Folding(Fold, Num, f64);
+impl Folding {
+    fn new(f: Fold) -> Folding {
+        Folding(f, ZERO, if f == Fold::Min { f64::INFINITY } else { f64::NEG_INFINITY })
+    }
+    #[inline]
+    fn take(&mut self, x: Num) {
+        match self.0 {
+            Fold::Min | Fold::Max => {
+                let x = x.v();
+                if x.is_nan() || self.2.is_nan() {
+                    self.2 = f64::NAN;
+                } else if (x < self.2) == (self.0 == Fold::Min) {
+                    self.2 = x;
+                }
+            }
+            _ => self.1 = self.1.add(x),
+        }
+    }
+    fn done(self, n: usize) -> Num {
+        match self.0 {
+            Fold::Total => self.1,
+            Fold::Mean => self.1.div(num::int(n)),
+            _ => if n == 0 { NAN } else { float(self.2) },
+        }
+    }
+}
+
+/// undefined goes last
+fn order(a: f64, b: f64) -> std::cmp::Ordering {
+    a.partial_cmp(&b).unwrap_or_else(|| a.is_nan().cmp(&b.is_nan()))
+}
+
+/// the elements at these places; undefined outside the list
+pub fn choose(l: &Val, at: &[usize]) -> Val {
+    match l {
+        Val::Nums(l) => Val::Nums(Rc::new(at.iter().map(|&i| l.get(i).copied().unwrap_or(NAN)).collect())),
+        Val::Points(l) => Val::Points(Rc::new(at.iter().map(|&i| l.get(i).copied().unwrap_or(NO_POINT)).collect())),
+        Val::Polygons(l) => Val::Polygons(Rc::new(at.iter().map(|&i| l.get(i).cloned().unwrap_or_default()).collect())),
+        Val::Colors(_) => Val::collect(Ty::Color, at.iter().map(|&i| l.at(i))),
+        v => v.clone(),
+    }
+}

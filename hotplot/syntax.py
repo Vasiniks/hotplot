@@ -1,0 +1,1677 @@
+"""The text of a .plot file <-> declarations. Formulas are the trees of formula.py, with the names of the source in them.
+
+read(text, file) -> [declaration]      write([declaration]) -> text      read(write(d)) == d
+A declaration is a dict: kind, name, params, body, fields, slider, shown, items (of a folder), line, file.
+Kinds: "define" (with "var", "params"), "draw", "action", "image", "folder", "note", "every", "include", "raw", and those that
+stand for several (groups.py): "enum", "table" (with "rows"), "record", "when" (with "cond").
+The language itself: docs/language.md.
+"""
+import json
+import difflib
+import re
+
+from .fragile import FRAGILE
+from .signs import ALONE, GREEK, LETTER, SIGNS, TYPED
+
+BUILTINS = set("""max min sin cos tan csc sec cot arctan arcsin arccos arccsc arcsec arccot sinh cosh tanh csch sech coth
+arcsinh arccosh arctanh log ln exp floor ceil round mod sign abs sqrt nCr nPr lcm gcd join sort shuffle unique random
+total length count mean median quantile quartile stdev stdevp var varp cov covp mad corr spearman stats polygon rgb hsv
+okhsv oklab oklch lab distance midpoint repeat normaldist tdist poissondist binomialdist uniformdist pdf cdf inversecdf
+histogram dotplot boxplot segment line ray vector circle arc angle directedangle triangle center radius area perimeter
+vertices segments dilate rotate translate reflect start end unit intersection coterminal tone real imag conj arg
+erf""".split())
+WORDS = {"pi", "tau", "theta", "infinity", "dt", "index", "width", "height"}
+SYNTAX = set("if then else for in with and or not match when enum table record layers sequence test var fcn draw action image "
+             "folder include every raw latex json yes no to".split())
+RESERVED = BUILTINS | WORDS | SYNTAX | {"sum", "product", "integral"}
+COLORS = {"red": "#c74440", "blue": "#2d70b3", "green": "#388c46", "purple": "#6042a6", "orange": "#fa7e19", "black": "#000000"}
+CURVE = ("x", "y", "r")                                       # y = x^2 is a curve, not a definition of y
+WIDE = 116
+TYPES = {"number", "numbers", "list", "point", "points", "color", "colors", "shape", "shapes", "action"}      # may stand in front of a name
+STEP = 4
+LOGIC = 1.2                                                   # how tightly a condition must hold together: see level()
+
+TOKEN = re.compile(rf"""
+    (?P<space>[ \t]+) | (?P<comment>\#.*) | (?P<goes_on>\\[ \t]*(?:\#.*)?$)
+  | (?P<text>"(?:[^"\\]|\\.)*")
+  | (?P<num>\d+\.\d+|\d+\.(?!\.)|\d+|\.\d+)
+  | (?P<name>[{LETTER}]_[A-Za-z0-9]+|[{LETTER}][A-Za-z0-9]*)
+  | (?P<latex>\\[A-Za-z]+) | (?P<typed>[{"".join(TYPED)}])
+  | (?P<sign>\.\.\.?|->|==|!=|<=|>=|[-+*/^=<>(),.:\[\]'])
+""", re.X)
+NOT_HERE = {"&&": "write `and` instead of &&", "||": "write `or` instead of ||", "!": "write `not` instead of !", ";": "no ; is needed: one statement a line",
+            "{": "blocks have no { }: indent the lines under it by four spaces", "}": "blocks have no { }: indentation shows where they end",
+            "_": "a name has no _ (only one after its first letter, as in U_All): write moneyLeft for money_left",
+            "%": "write mod(a, b) instead of a % b"}         # how other languages say it
+OPEN_TEXT = re.compile(r'"(?:[^"\\]|\\.)*')               # a text without its closing quote
+SIGNS_ON = {"+", "-", "*", "/", "^", ",", "==", "!=", "<", ">", "<=", ">=", ".", "...", "->", "=", ")", "]"}
+WORDS_ON = {"then", "else", "for", "with", "in", "and", "or"}
+ENDS_ON = {"and", "or", "not", "+", "-", "*", "/", "^", ",", "==", "!=", "<", ">", "<=", ">=", "=", "->", "then", "else", "in", "with", "for", "if"}
+
+
+def token(m):
+    r"""(kind, text) of a match of TOKEN; None for what says nothing; a text: what is wrong with it"""
+    k, v = m.lastgroup, m.group()
+    if k in ("space", "comment") or v in (r"\left", r"\right"):
+        return None
+    if k == "typed":
+        v = TYPED[v]
+    elif k == "latex":
+        w = v[1:]
+        v = SIGNS.get(w) or GREEK.get(w) or (w if w in BUILTINS or w in WORDS else None)
+        if v is None:
+            near = difflib.get_close_matches(w, [*GREEK, *SIGNS, *BUILTINS], 1, 0.7)
+            return f"there is no \\{w} here" + (f" (did you mean \\{near[0]}?)" if near else ": \\ writes a Greek letter such as \\phi, or goes on in the next line")
+    if v == "..":                                             # [1..5] is [1...5], as Desmos writes it
+        v = "..."
+    if k == "name":
+        v = v.replace("_", "")                                # U_All is UAll
+    return ("name" if v[0].isalpha() else "sign" if k != "num" and k != "text" else k), ALONE.get(v, v)
+
+
+class SourceError(Exception):
+    def __init__(self, message, file=None, line=None):
+        super().__init__(f"{file}:{line}: {message}" if file else message)
+        self.message, self.file, self.line = message, file, line
+
+
+# ------------------------------------------------------------------------------------------------ lines
+class Line:
+    def __init__(self, indent, number, tokens=None, note=None):
+        self.indent, self.number, self.tokens, self.note, self.under = indent, number, tokens, note, []
+        self.does = False                                     # name =  with actions under it
+        self.said = None                                      # the type written in front of the name: point P = ...
+
+
+def typed(tokens):
+    """does a type stand in front of a definition? point P = ..., action go = ..."""
+    return len(tokens) > 2 and tokens[0][0] == tokens[1][0] == "name" and tokens[0][1] in TYPES and looks_defined(tokens[1:])
+
+
+def lines_of(text, file):
+    """the lines of a file as a tree (line.under: the lines indented below it), lines that go on joined"""
+    opened = []                                               # [(line, "random(")] the brackets that are open
+    out, depth, blank, more = [], 0, True, False              # more: the line above ended with \ (it goes on here)
+    rows = list(enumerate(text.split("\n"), 1))[::-1]
+    while rows:
+        number, row = rows.pop()
+        bare = row.strip()
+        if more and (not bare or bare.startswith("#")):
+            raise SourceError("the line above ends with \\, so it must go on here", file, number)
+        if not bare:
+            blank = True
+            continue
+        indent = len(row) - len(row.lstrip(" "))
+        if depth == 0 and row.lstrip(" ").startswith("\t"):
+            raise SourceError("a tab: indent with spaces", file, number)
+        if depth == 0 and bare.startswith("##"):
+            note = row.lstrip(" ")[2:]
+            if out and out[-1].note is not None and not blank and out[-1].indent == indent:
+                out[-1].note.append(note)
+            else:
+                out.append(Line(indent, number, note=[note]))
+            blank = False
+            continue
+        tokens, at, first_row = [], indent, number
+        while at < len(row):
+            m = TOKEN.match(row, at)
+            if not m and row[at] == '"':
+                end = OPEN_TEXT.match(row, at).end()
+                if row[end:].strip() != "\\" or not rows:      # "a text \  goes on in the next line, without its indentation
+                    raise SourceError('this text has no closing " (end the line with \\ to go on in the next one)', file, number)
+                number, after_it = rows.pop()
+                row = row[:end] + after_it.lstrip(" ")
+                continue
+            if not m:
+                raise SourceError(next((say for sign, say in NOT_HERE.items() if row.startswith(sign, at)), f"cannot read {row[at:at + 20]!r}"), file, number)
+            if m.lastgroup == "goes_on":
+                break
+            t = token(m)
+            if isinstance(t, str):
+                raise SourceError(t, file, number)
+            if t:
+                tokens.append((*t, number))
+            at = m.end()
+        goes_on = at < len(row)
+        if not tokens and not goes_on:
+            continue
+        blank, said = False, None
+        if depth == 0 and not more and typed(tokens):         # everything below reads the line as if it weren't there
+            said = tokens.pop(0)[1]
+        last = out[-1] if out else None
+        on = depth > 0 or more
+        more = goes_on
+        if not on and last and last.tokens and tokens:
+            first, end = tokens[0], last.tokens[-1]
+            block, words = heads_block(last.tokens) and not (last.tokens[0][1] == "if" and (declares(out) or among_steps(out))), outside(last.tokens)
+            case = "match" in words or len(tokens) > 1 and first[1] == "else" and tokens[1][1] == ":"
+            on = not case and indent > last.indent and (first[0] == "sign" and first[1] in SIGNS_ON or
+                                                        first[0] == "name" and first[1] in WORDS_ON and not block)
+            on = on or not case and indent == last.indent and first[1] == "else" and words[:1] == ["if"] and not block
+            on = on or indent == last.indent and first[:2] == ("name", "for")      # no line can start with it: the loop of the value above
+            step = end[1] == "=" and [k for k, _, _ in tokens[:2]] == ["name", "sign"] and tokens[1][1] == "="
+            step = step or end[1] == "=" and len(tokens) == 1 and first[1] in SUMS      # sum by itself: its parts and loops stand around it
+            if end[1] == "=" and indent > last.indent and writes_below([(number, row), *rows[::-1]], last.indent):
+                step = last.does = True
+            on = on or end[0] in ("sign", "name") and end[1] in ENDS_ON and not (block and end[1] in ("else", ":")) and not step
+        if on:
+            last.tokens += tokens
+        else:
+            out.append(Line(indent, first_row, tokens))
+            out[-1].said = said
+        for n, (k, v, line) in enumerate(tokens):
+            if k == "sign":
+                depth += (v in "([") - (v in ")]")
+                if v in "([":
+                    opened.append((line, (tokens[n - 1][1] if n and tokens[n - 1][0] == "name" else "") + v))
+                elif v in ")]" and opened:
+                    opened.pop()
+        if depth < 0:
+            raise SourceError("a bracket closes that was never opened", file, number)
+    if more:
+        raise SourceError("the last line ends with \\, but nothing follows", file, number)
+    if depth:
+        line, what = opened[0]
+        raise SourceError(f"{what} is never closed: there is a {')' if what[-1] == '(' else ']'} missing", file, line)
+    top, stack = [], []
+    for x in out:
+        while stack and stack[-1].indent >= x.indent:
+            stack.pop()
+        level = stack[-1].under if stack else top
+        if level and level[0].indent != x.indent:
+            raise SourceError("this line is indented differently from the lines it belongs to", file, x.number)
+        if not stack and x.indent:
+            raise SourceError("this line is indented, but nothing stands above it", file, x.number)
+        level.append(x)
+        stack.append(x)
+    return top
+
+
+def writes_below(rows, indent):
+    """does a -> stand in the lines that belong to a line indented by `indent`? (a click under a drawing is its option)"""
+    for _, row in rows:
+        bare = row.strip()
+        if not bare or bare[0] == "#":
+            continue
+        if len(row) - len(row.lstrip(" ")) <= indent or re.match(r"click\s*:", bare):
+            return False
+        if "->" in re.sub(r'"(?:[^"\\]|\\.)*"?|#.*', "", bare):
+            return True
+    return False
+
+
+def outside(tokens):
+    """the words of a line that stand outside of brackets"""
+    depth, words = 0, []
+    for k, v, _ in tokens:
+        depth += k == "sign" and (v in "([") - (v in ")]")
+        if k == "name" and not depth:
+            words.append(v)
+    return words
+
+
+def declares(out):
+    """does the last line stand where definitions stand (so its `if` is a value, not a step of an action)?"""
+    at = out[-1].indent
+    for x in reversed(out):
+        if x.indent < at and x.tokens:
+            if x.tokens[0][1] not in ("folder", "when") and not is_title(x.tokens):
+                return False
+            at = x.indent
+    return True
+
+
+def among_steps(out):
+    """does the last line stand under `name =`, with names for parts above it? Then its `if` is the value, not a step of an action"""
+    head = next((x for x in reversed(out) if x.indent < out[-1].indent and x.tokens), None)
+    return head is not None and head.tokens[-1][1] == "=" and not head.does
+
+
+def is_title(tokens):
+    """a line of words alone, or one text: with things under it, it is a folder"""
+    return bool(tokens) and (len(tokens) == 1 and tokens[0][0] == "text" or all(t[0] == "name" and t[1] not in SYNTAX | {"ticker"} for t in tokens))
+
+
+def heads_block(tokens):
+    """does this line open a block of statements?"""
+    words = outside(tokens)
+    k, v, _ = tokens[0]
+    if "match" in words:
+        return True
+    if tokens[-1][1] == ":" and tokens[-1][0] == "sign" or v == "else" and len(tokens) == 1:
+        return True
+    if k == "name" and v in ("enum", "table", "record") and tokens[1:] and tokens[1][0] == "name":
+        return len(tokens) == 2
+    return k == "name" and (v == "ticker" and len(tokens) == 1 or v in ("action", "every", "with", "folder", "when") or v in ("if", "else") and "then" not in words)
+
+
+SUMS = {"sum": r"\sum", "product": r"\prod", "integral": r"\int"}
+SUM_OF = {v: k for k, v in SUMS.items()}
+
+
+def summed(word, n, low, high, body):
+    """a sum is a call of \\sum with a loop in it, so everything that knows loops knows its name. A sum of a list is the list of the sums"""
+    if body[0] == "for":
+        return ("for", summed(word, n, low, high, body[1]), body[2])
+    return ("call", SUMS[word], [("for", body, [(n, ("list", [("range", low, high)]))])])
+
+
+# ------------------------------------------------------------------------------------------------ reading
+class Reader:
+    """one line's tokens"""
+
+    def __init__(self, tokens, file, number):
+        self.file, self.asked = file, False
+        self.t = tokens + [("end", "", tokens[-1][2] if tokens else number)]
+        self.i = 0
+
+    def fail(self, message):
+        raise SourceError(message, self.file, self.t[self.i][2])
+
+    def kind(self, ahead=0):
+        return self.t[min(self.i + ahead, len(self.t) - 1)][0]
+
+    def peek(self, ahead=0):
+        k, v, _ = self.t[min(self.i + ahead, len(self.t) - 1)]
+        return v if k in ("sign", "name") else None
+
+    def here(self):
+        return self.t[self.i][1] or "the end of the line"
+
+    def take(self, v):
+        if self.peek() == v:
+            self.i += 1
+            return True
+        return False
+
+    def need(self, v):
+        if not self.take(v):
+            self.fail(f"expected '{v}', found '{self.here()}'")
+
+    def end(self):
+        if self.kind() != "end":
+            (_, v, _), (k, w, _) = self.t[self.i], self.t[self.i - 1]
+            if v == "elif":
+                self.fail("write `else if` instead of elif")
+            if v in ("+", "-", "*", "/") and self.peek(1) == "=":
+                self.fail(f"write `{w} -> {w} {v} ...` instead of {v}=")
+            self.fail(f"did not expect '{self.here()}' here")
+
+    def ident(self, what="a name"):
+        k, v, _ = self.t[self.i]
+        if k != "name":
+            self.fail(f"expected {what}, found '{self.here()}'")
+        if v in RESERVED:
+            self.fail(f"'{v}' is a word of the language, not {what}")
+        self.i += 1
+        return v
+
+    def string(self):
+        if self.kind() != "text":
+            self.fail("expected a text in quotes")
+        self.i += 1
+        return re.sub(r"\\(.)", lambda m: "\n" if m.group(1) == "n" else m.group(1), self.t[self.i - 1][1][1:-1])
+
+    def properties_next(self):
+        return self.peek() == "(" and self.kind(1) == "name" and self.peek(2) == ":"
+
+    # ---- values
+    def value(self):
+        """a value with any `for` / `with` behind it"""
+        x = self.choice()
+        while self.peek() in ("for", "with"):
+            word, binds = self.bindings()
+            x = (word, x, binds)
+        return x
+
+    def bindings(self):
+        """for a in [1, 2], b in [3, 4]   with a = 1, b = 2: (word, [(name, value)])"""
+        word = self.peek()
+        self.i += 1
+        binds = [self.binding(word)]
+        while self.peek() == "," and self.kind(1) == "name" and self.peek(2) in ("=", "in" if word == "for" else "="):
+            self.i += 1
+            binds.append(self.binding(word))
+        return word, binds
+
+    def binding(self, word):
+        n = self.ident()
+        if not (word == "for" and self.take("=")):            # for k = [1, 2], as Desmos writes it
+            self.need("in" if word == "for" else "=")
+        return (n, self.choice())
+
+    def logic(self, word="or"):
+        """a or b and not c > d"""
+        if word == "not":
+            return ("not", self.logic("not")) if self.take("not") else self.compare()
+        under = {"or": "and", "and": "not"}[word]
+        xs = [self.logic(under)]
+        while self.take(word):
+            xs.append(self.logic(under))
+        return xs[0] if len(xs) == 1 else (word, xs)
+
+    def condition(self):
+        """after `if`: a = b compares, too, and names may follow it: if a = b with a = 1 for b in [1, 2] then ..."""
+        self.asked, before = True, self.asked
+        c = self.logic()
+        self.asked = before
+        return c
+
+    def choice(self):
+        if not self.take("if"):
+            return self.logic()
+        cases, other, names = [], None, []
+        while True:
+            c = self.condition()
+            while self.peek() in ("for", "with"):
+                names.append(self.bindings())
+            self.need("then")
+            cases.append((c, self.logic()))
+            if not self.take("else"):
+                break
+            if self.take("if"):
+                continue
+            other = self.logic()
+            break
+        x = ("when", cases, other)
+        for word, binds in names:                             # they count for the whole choice
+            x = (word, x, binds)
+        return x
+
+    SIGNS = {"==": "=", "<": "<", ">": ">", "<=": "<=", ">=": ">="}
+
+    def compare(self, equation=False):
+        a = self.sum()
+        signs = {**self.SIGNS, "=": "="} if equation or self.asked else self.SIGNS
+        if self.peek() in signs:
+            parts = [a]
+            while self.peek() in signs:
+                parts.append(signs[self.peek()])
+                self.i += 1
+                parts.append(self.sum())
+            return ("compare", parts)
+        if self.take("!="):
+            return ("differs", a, self.sum())
+        if self.peek() == "=":
+            self.fail("use == to compare")
+        return a
+
+    def signed(self):
+        return ("neg", self.product()) if self.take("-") else self.product()
+
+    def sum(self):
+        a = self.signed()
+        while self.peek() in ("+", "-"):
+            op = self.peek()
+            self.i += 1
+            a = ("op", op, a, self.signed())
+        return a
+
+    def product(self):
+        a = self.beside(self.power())
+        while self.peek() in ("*", "/"):
+            op = self.peek()
+            self.i += 1
+            b = ("neg", self.power()) if self.take("-") else self.power()
+            if op == "/" and self.touches():
+                self.fail("1 / 2x can be read in two ways: write 1 / (2 * x) or 1 / 2 * x")
+            a = self.beside(("op", op, a, b))
+        return a
+
+    def touches(self):
+        """2(a + b), 2x, a b, (a + b)(c + d): a product without its sign"""
+        k, v, _ = self.t[self.i - 1]
+        if self.kind() == "name":                             # also: Scale f(x)
+            return (k in ("num", "name") or k == "sign" and v in (")", "]")) and self.peek() not in SYNTAX and self.peek() != "elif"
+        return (k == "num" or k == "sign" and v in (")", "]")) and self.peek() == "(" and not self.properties_next()
+
+    def beside(self, a):
+        while self.touches():
+            if self.t[self.i - 1][0] == "num" and self.i > 1 and self.t[self.i - 2][1] in ("^", "-") and a[0] == "op" and "^" in (a[1], a[3][1]):
+                self.fail("a^2b can be read in two ways: write a^2 * b or a^(2 * b)")
+            a = ("op", "*", a, self.power())
+        return a
+
+    def power(self):
+        a = self.part()
+        while self.take("^"):
+            a = ("op", "^", a, ("neg", self.part()) if self.take("-") else self.part())
+        return a
+
+    def part(self):
+        """a value with its [ ] and .x: they hold tighter than ^"""
+        a = self.atom()
+        while True:
+            if self.take("["):
+                a = ("at", a, self.items("]"))
+            elif self.take("."):
+                k, v, _ = self.t[self.i]
+                if k == "text" and a[0] == "name":            # jokers."Mime"
+                    a = ("row", a[1], self.string())
+                    continue
+                if k != "name":
+                    self.fail("expected x, y, length, total ... after the point")
+                self.i += 1
+                a = ("member", a, v)
+            else:
+                return a
+
+    def items(self, end):
+        out = []
+        if self.take(end):
+            return out
+        while True:
+            x = self.value()
+            if self.take("..."):
+                x = ("range", x, None if self.peek() == end else self.sum())
+            out.append(x)
+            if self.take(end):
+                return out
+            self.need(",")
+
+    def atom(self):
+        k, v, _ = self.t[self.i]
+        if k == "num":
+            self.i += 1
+            return ("num", v)
+        if self.take("("):
+            xs = self.items(")")
+            return xs[0] if len(xs) == 1 else ("group", xs)
+        if self.take("["):
+            return ("list", self.items("]"))
+        if k == "name":
+            if v == "latex":                                  # a formula in Desmos's own writing
+                self.i += 1
+                return ("latex", marked(self.string()))
+            if v in WORDS or v in ("yes", "no"):
+                self.i += 1
+                return ("word", v)
+            if v in BUILTINS:
+                self.i += 1
+                self.need("(")
+                xs = self.items(")")
+                if v == "abs":
+                    if len(xs) != 1:
+                        self.fail("abs takes one value")
+                    return ("abs", xs[0])
+                return ("call", "\\" + v, xs)
+            if v in SUMS and self.peek(1) == "(" and self.kind(2) == "name" and self.peek(3) == "=":      # sum(k = 1, 10, k^2)
+                self.i += 2
+                n, low = self.first()
+                self.need(",")
+                high = self.value()
+                self.need(",")
+                body = self.value()
+                self.need(")")
+                return summed(v, n, low, high, body)
+            n = self.ident("a value")
+            if self.take("'"):                                # the slope of a function: curve'(t)
+                self.need("(")
+                return ("slope", n, self.items(")"))
+            if self.peek() == "(" and not self.properties_next():
+                self.i += 1
+                return ("call", "\\" * (n in FRAGILE) + n, self.items(")"))        # build.py gives it back to a definition of that name
+            return ("name", n)
+        two = (self.t[self.i - 1][1] if self.i else "") + self.here()
+        if self.here() == "'":
+            self.fail('a text stands in double quotes: "like this"')
+        if two in ("**", "//"):
+            self.fail("write ^ for a power" if two == "**" else "a comment starts with #")
+        self.fail(f"expected a value, found '{self.here()}'")
+
+    def first(self):
+        """k = 1, where a sum starts"""
+        n = self.ident()
+        self.need("=")
+        return n, self.sum()
+
+    # ---- properties
+    def property(self, d, seen):
+        """word: value"""
+        k, name, line = self.t[self.i]
+        if k != "name" or self.peek(1) != ":":
+            self.fail("expected a property, like `color: red`")
+        if name in seen:
+            self.fail(f"{name} is written twice")
+        seen.add(name)
+        d.setdefault("lines", {})[name] = line
+        self.i += 2
+        if name == "slider":
+            a = self.sum()
+            self.need("to")
+            d["slider"] = [a, self.sum()] + d.get("slider", [])
+        elif name == "step":
+            d["slider"] = d.get("slider", []) + [self.sum()]
+        elif name == "click":
+            if self.kind() != "end":                          # else: a block under it
+                d["fields"]["click"] = self.actions()
+        else:
+            d["fields"][name] = self.string() if self.kind() == "text" else self.literal() or self.value()
+
+    def match(self):
+        """`match x` where a value may start: x, else None"""
+        return self.sum() if self.take("match") else None
+
+    def literal(self):
+        """yes, no, json "...": what isn't a formula"""
+        if self.take("json"):
+            try:
+                return ("json", json.loads(self.string()))
+            except ValueError as e:
+                self.fail(f"not json: {e}")
+        word = self.peek()
+        return ("json", word == "yes") if word in ("yes", "no") and self.take(word) else None
+
+    # ---- actions in one line: a -> 1, go, if c then b -> 2, c -> 3 else d
+    def actions(self):
+        out = [self.one_action()]
+        while self.take(","):
+            if self.kind() == "end" or self.peek() in ("else", ")"):
+                break
+            out.append(self.one_action())
+        return flat_group(out)
+
+    def one_action(self):
+        if self.peek() == "(":
+            self.i += 1
+            x = self.actions()
+            self.need(")")
+            return x
+        if not self.take("if"):
+            return self.statement()
+        cases, other = [], None
+        while True:
+            c = self.condition()
+            self.need("then")
+            cases.append((c, self.actions()))
+            if not self.take("else"):
+                break
+            if not self.take("if"):
+                other = self.actions()
+                break
+        return ("when", cases, other)
+
+    # ---- one statement of an action that needs no block
+    def statement(self):
+        if self.take("latex"):
+            return ("latex", marked(self.string()))
+        n = self.ident("an action or `name -> value`")
+        if self.take("."):
+            return self.dotted(n)
+        if self.take("->"):
+            return ("set", n, self.value())
+        if self.peek() == "(" and not self.properties_next():
+            self.i += 1
+            return ("call", n, self.items(")"))
+        return ("name", n)
+
+    def dotted(self, n):
+        """held.price -> 5, held.add(price: 5), held.keep(held.price > 3)"""
+        kind, part, _ = self.t[self.i]
+        if kind != "name":
+            self.fail(f"expected a name after the point, found '{self.here()}'")
+        self.i += 1
+        if self.take("->"):
+            return ("set", f"{n}.{part}", self.value())
+        if part == "keep" and self.take("("):
+            c = self.value()
+            self.need(")")
+            return ("keep", n, c)
+        if part == "add" and self.take("("):
+            given = []
+            while not self.take(")"):
+                name = self.t[self.i][1]
+                if self.kind() != "name" or self.peek(1) != ":":
+                    self.fail(f"expected a list of the record and its new value, like `{n}.add(price: 5)`")
+                self.i += 2
+                given.append((name, self.value()))
+                if self.peek() != ")":
+                    self.need(",")
+            return ("add", n, given)
+        self.fail(f"expected `{n}.{part} -> value`, `{n}.add(...)` or `{n}.keep(...)`")
+
+
+class File:
+    def __init__(self, text, file):
+        self.file = file
+        self.top = lines_of(text, file)
+
+    def reader(self, line):
+        return Reader(line.tokens, self.file, line.number)
+
+    def fail(self, line, message):
+        raise SourceError(message, self.file, line.number)
+
+    def declarations(self, lines):
+        return [self.declaration(x) for x in lines]
+
+    def declaration(self, x):
+        d = {"line": x.number, "file": self.file}
+        if x.said:
+            d["typeWord"] = x.said
+        if x.note is not None:
+            if x.under:
+                self.fail(x.under[0], "nothing can stand indented under a note")
+            return {**d, "kind": "note", "text": unwrap(x.note)}
+        if is_title(x.tokens) and any(y.note is not None or [t[0] for t in y.tokens[:1]] != ["name"] or [t[1] for t in y.tokens[1:2]] != [":"] for y in x.under):
+            said = x.tokens[0] if x.tokens[0][0] == "text" else (*token(TOKEN.match('"' + " ".join(t[1] for t in x.tokens) + '"')), x.number)
+            x.tokens = [("name", "folder", x.number), said]   # a title with things under it: folder "title"
+        r = self.reader(x)
+        if r.kind() == "text" and r.kind(1) == "end":         # "a text by itself" is a note, as in Desmos
+            if x.under:
+                self.fail(x.under[0], "nothing can stand indented under a note")
+            return {**d, "kind": "note", "text": r.string()}
+        word = r.peek()
+        if word in ("enum", "table", "record", "when") and r.peek(1) != "=":
+            r.i += 1
+            return getattr(self, word)({**d, "kind": word}, r, x)
+        d["fields"] = {}
+        if word in ("folder", "image", "include", "raw"):
+            r.i += 1
+            d.update(kind=word, name=r.string())
+            if word == "raw":
+                if r.take("("):
+                    d["defines"] = []
+                    while not r.take(")"):
+                        d["defines"].append(r.ident())
+                        if r.peek() != ")":
+                            r.need(",")
+                r.need("=")
+                v = r.literal()
+                if v is None or not isinstance(v[1], dict):
+                    r.fail('expected json "{...}"')
+                d["json"] = v[1]
+        elif word == "every" or word == "ticker" and r.kind(1) == "end":
+            r.i += 1
+            if word == "every":                               # `every tick`: how it was written before; tidy writes it anew
+                r.need("tick")
+            d["kind"] = "every"
+        elif word == "action":
+            r.i += 1
+            d["kind"] = "action"
+            if r.kind() == "text":
+                d["name"], d["nameless"] = r.string(), True
+            else:
+                d["name"] = r.ident("the name of the action")
+                if r.peek() == "(" and not r.properties_next():
+                    d["params"] = self.params(r)
+        elif r.kind() == "text" and r.peek(1) == ":":         # "flower": ...   a drawing with a title, which no formula can read
+            d.update(kind="draw", name=r.string() or None)
+            r.need(":")
+            d["body"] = self.drawn(r)
+        elif word == "draw":                                  # how it was written before `show: yes`; tidy writes it anew
+            r.i += 1
+            d.update(kind="draw", name=None, old="draw")
+            var, fcn = r.take("var"), r.take("fcn")
+            if r.kind() == "text":
+                d["name"] = r.string()
+                r.need(":")
+                d["body"] = self.drawn(r)
+            elif r.kind() == "name" and r.peek() not in CURVE and self.defines(r):
+                d.update(shown=True, var=var, fcn=fcn)
+                self.definition(d, r)
+            else:
+                d["body"] = self.drawn(r)
+            if (var or fcn) and d["kind"] != "define":
+                r.fail("var and fcn need a name: draw var place = (0, 0)")
+        else:
+            d.update(var=r.take("var"), fcn=r.take("fcn"))    # both may be left out: they only help the reader
+            if d["var"] or d["fcn"] or self.defines(r) and not is_curve(r.t):
+                if not (x.said or d["var"] or d["fcn"]):
+                    d["bare"] = True                          # no type in front
+                self.definition(d, r)
+            else:                                             # y = sin(x)   x^2 + y^2 = 4   (1, 2): there to be seen
+                if any(t[:2] == ("sign", "->") for t in r.t):
+                    r.fail("something that happens needs a name: go = money -> 1")
+                if r.kind() == "name" and r.peek(1) == ":":
+                    r.fail(f"{word}: ... is an option: it stands indented under what it belongs to")
+                if r.kind() not in ("name", "num") and r.peek() not in ("(", "[", "-") or word in SYNTAX and word not in ("if", "yes", "no", "not", "latex"):
+                    r.fail(f"expected a definition (name = value), something to show, image, action, folder ..., found '{r.here()}'")
+                for k in ("var", "fcn"):
+                    del d[k]
+                d.update(kind="draw", name=None, body=self.drawn(r))
+        if d["kind"] in ("note", "include", "raw"):
+            r.end()
+        elif r.properties_next():
+            r.fail(f"write options on lines of their own underneath, without brackets: {r.t[r.i + 1][1]}: ...")
+        seen = set()
+        r.end()
+        rest, under = [], x.under
+        if x.does:
+            if d["kind"] != "define" or d.get("shown"):
+                self.fail(x, "a drawing can't do something: give it `click: name -> value` instead")
+            d["kind"] = "action"
+            d.pop("steps", None)
+        if d.pop("steps", False):                             # name(k) = and the steps to the value under it
+            d["body"], under = self.steps(under, x)
+        if "sum" in d:
+            d["body"], under = self.sum_under(d.pop("sum"), under, x)
+        if "of" in d:                                         # name = match ...: the cases stand under it
+            d["body"], under = self.cases(d.pop("of"), under, x), []
+        if d["kind"] in ("include", "raw") and x.under:
+            self.fail(x.under[0], "nothing can stand indented here")
+        for y in under:
+            if y.tokens and len(y.tokens) > 1 and y.tokens[0][0] == "name" and y.tokens[1][1] == ":" and y.tokens[1][0] == "sign" and not rest:
+                r = self.reader(y)
+                name = r.peek()
+                if name != "click" and r.peek(2) == "match":
+                    r.i += 2
+                    of = r.match()
+                    r.end()
+                    if name in seen:
+                        self.fail(y, f"{name} is written twice")
+                    seen.add(name)
+                    d["fields"][name] = self.cases(of, y.under, y)
+                    continue
+                if d["kind"] == "every" and name == "period":
+                    r.t = self.period(r.t)
+                r.property(d, seen)
+                r.end()
+                if name == "click" and "click" not in d["fields"]:
+                    d["fields"]["click"] = self.block(y.under, y)
+                elif y.under:
+                    self.fail(y.under[0], "nothing can stand indented here")
+            else:
+                rest.append(y)
+        show = d["fields"].pop("show", None) if d["kind"] != "folder" else None
+        if show is not None:
+            line = next(y for y in under if y.tokens and y.tokens[0][1] == "show")
+            if show not in (("json", True), ("json", False)):
+                self.fail(line, "show is yes or no")
+            if d["kind"] in ("action", "every"):
+                self.fail(line, "something that happens can't be shown: give what is seen `click: name -> value` instead")
+            if show[1] and d["kind"] == "define":
+                d["shown"] = True
+            elif not show[1]:
+                d["fields"]["hidden"] = ("json", True)
+        if d["kind"] == "define":                             # a label by itself: the text is seen, the point isn't
+            text = "label" in d["fields"] and d["fields"].get("showLabel") != ("json", False)
+            if text and not d.get("shown"):
+                d["shown"], d["fields"]["hidden"] = True, ("json", True)
+            elif not text and d["fields"].get("hidden") == ("json", True):
+                d.pop("shown", None)
+                d["fields"].pop("hidden")
+        if d["kind"] == "folder":
+            d["items"] = self.declarations(rest)
+        elif d["kind"] == "action" and d.get("body") or d["kind"] == "define" and rest and not d.get("shown") and "slider" not in d:
+            d["kind"] = "action"                              # name = go   and more actions in the lines under it
+            d["body"] = flat_group([d["body"], self.block(rest, x)] if rest else [d["body"]])
+        elif d["kind"] in ("action", "every"):
+            d["body"] = self.block(rest, x)
+        elif rest:
+            self.fail(rest[0], "expected a property here, like `color: red`")
+        return d
+
+    @staticmethod
+    def period(tokens):
+        """`period: 20` of the ticker, in milliseconds; also `20 ms` and `0.5 s`. Desmos calls it minStep"""
+        t = list(tokens)
+        t[0] = (t[0][0], "minStep", *t[0][2:])
+        if len(t) > 3 and t[2][0] == "num" and t[3][:2] in (("name", "ms"), ("name", "s")) and (len(t) == 4 or t[4][0] == "end"):
+            if t.pop(3)[1] == "s":
+                t[2] = ("num", f"{float(t[2][1]) * 1000:.10g}", *t[2][2:])
+        return t
+
+    def when(self, d, r, x):
+        d["cond"] = r.logic()
+        r.end()
+        if not x.under:
+            self.fail(x, "this needs something indented under it")
+        d["items"] = self.declarations(x.under)
+        for y, line in zip(d["items"], x.under):
+            if y["kind"] in ("every", "include", "folder", "raw"):
+                self.fail(line, f"{y['kind']} can't stand in a when")
+            if y["kind"] == "draw" and y["body"][0] == "compare":
+                self.fail(line, "a drawn equation or inequality can't stand in a when")
+        return d
+
+    def enum(self, d, r, x):
+        return self.listed(d, r, x, False)
+
+    def record(self, d, r, x):
+        return self.listed(d, r, x, True)
+
+    def listed(self, d, r, x, record):
+        """enum screen: start, shop = 5   record held: id, price = [3]   or one to a line under it, with notes"""
+        d["name"] = r.ident(f"the name of the {d['kind']}")
+        d["items"] = []
+
+        def parts(r, line):
+            while True:
+                if r.kind() != "name":
+                    r.fail(f"expected a name, found '{r.here()}'")
+                n = r.t[r.i][1]
+                if any(y.get("name") == n for y in d["items"]):
+                    r.fail(f"{n} stands twice in this {d['kind']}")
+                r.i += 1
+                v = r.value() if r.take("=") else None
+                if not record and v and (v[0] != "num" or not v[1].isdigit()):
+                    r.fail("a name in an enum stands for a whole number")
+                if v is None:
+                    before = [y for y in d["items"] if y["kind"] == "define"]
+                    v = ("list", []) if record else ("num", str(int(before[-1]["body"][1]) + 1 if before else 1))
+                d["items"].append({"kind": "define", "name": n, "var": record, "body": v, "fields": {}, "line": line, "file": self.file})
+                if not r.take(","):
+                    return r.end()
+
+        if r.take(":"):
+            parts(r, x.number)
+        r.end()
+        for y in x.under:
+            if y.note is not None:
+                d["items"].append(self.declaration(y))
+                continue
+            parts(self.reader(y), y.number)
+            if y.under:
+                self.fail(y.under[0], "nothing can stand indented here")
+        if not any(y["kind"] == "define" for y in d["items"]):
+            self.fail(x, f"this {d['kind']} is empty")
+        return d
+
+    def table(self, d, r, x):
+        d["name"] = r.ident("the name of the table")
+        r.end()
+        for y in x.under:
+            if y.note is not None or y.under:
+                self.fail(y, "only rows stand in a table, all indented alike (use # for a comment)")
+        if len(x.under) < 2:
+            self.fail(x, "a table needs a line with the names of its columns and rows under it")
+        head, rows = x.under[0], []
+        columns = [v for _, v, _ in head.tokens]
+        if any(k != "name" for k, _, _ in head.tokens):
+            self.fail(head, "the first line of a table names its columns")
+        for n in columns:
+            if columns.count(n) > 1:
+                self.fail(head, f"two columns are called {n}")
+        for y in x.under[1:]:
+            r, cells = self.reader(y), []
+            while r.kind() != "end":
+                minus = r.take("-")
+                if r.kind() == "text" and not minus:
+                    cells.append(("text", r.string()))
+                elif r.kind() == "num" or not minus and r.peek() in ("(", "yes", "no"):
+                    cells.append(("neg", r.atom()) if minus else r.atom())
+                else:
+                    r.fail(f"a cell is a number, yes, no, a text or a formula in brackets, not '{r.here()}'")
+            if len(cells) != len(columns):
+                self.fail(y, f"this row has {len(cells)} cells, but the table has {len(columns)} columns")
+            rows.append((y, cells))
+        named = rows[0][1][0][0] == "text"
+        for y, cells in rows:
+            if any((c[0] == "text") != (named and n == 0) for n, c in enumerate(cells)):
+                self.fail(y, "a text names the row: it stands in the first column, in every row or in none (Desmos has no text values)")
+        if len(columns) == named:
+            self.fail(head, "a table needs a column with numbers")
+        if named:
+            d["rows"], d["title"] = [cells[0][1] for _, cells in rows], columns[0]
+            for (y, _), n in zip(rows, d["rows"]):
+                if d["rows"].count(n) > 1:
+                    self.fail(y, f'two rows are called "{n}"')
+        d["items"] = [{"kind": "define", "name": c, "var": False, "body": ("list", [cells[n] for _, cells in rows]), "fields": {},
+                       "line": head.number, "file": self.file} for n, c in enumerate(columns) if n >= named]
+        return d
+
+    def drawn(self, r):
+        x = r.choice() if r.peek() == "if" else r.compare(equation=True)
+        while r.peek() in ("for", "with"):                    # as in value()
+            word = r.peek()
+            r.i += 1
+            binds = [r.binding(word)]
+            while r.peek() == "," and r.kind(1) == "name" and r.peek(2) == ("in" if word == "for" else "="):
+                r.i += 1
+                binds.append(r.binding(word))
+            x = (word, x, binds)
+        return x
+
+    @staticmethod
+    def defines(r):
+        """does `name =` or `name(a, b) =` stand here?"""
+        if r.kind() != "name":
+            return False
+        if r.peek(1) == "=":
+            return True
+        k = 2
+        if r.peek(1) != "(":
+            return False
+        while r.kind(k) == "name" and r.peek(k + 1) == ",":
+            k += 2
+        return r.kind(k) == "name" and r.peek(k + 1) == ")" and r.peek(k + 2) == "="
+
+    def params(self, r):
+        out = []
+        r.need("(")
+        while not r.take(")"):
+            out.append(r.ident("a parameter"))
+            if r.peek() != ")":
+                r.need(",")
+        return out
+
+    def definition(self, d, r):
+        d["kind"] = "define"
+        d["name"] = r.ident()
+        if r.peek() == "(":
+            d["params"] = self.params(r)
+        if d.get("var") and "params" in d:
+            r.fail(f"{d['name']}(...) takes values, so it is a function: write fcn, or neither")
+        if d.pop("fcn", False):
+            if "params" not in d:
+                r.fail(f"{d['name']} takes no values in brackets, so it is not a function: write what it is (number, point ...)")
+            d["fcn"] = True
+        r.need("=")
+        of = r.match()
+        if r.peek() in SUMS and r.kind(1) == "end":           # name = sum   with lower, upper and of under it
+            d["sum"] = r.peek()
+            r.i += 1
+        elif r.kind() == "end" and of is None:
+            d["steps"] = True
+        elif of is None:
+            at = r.i
+            if not any(k == "sign" and v == "->" for k, v, _ in r.t[at:]):
+                d["body"] = r.value()
+            if "body" not in d or r.peek() == ",":            # name = a -> 1, b -> 2   or  name = go, stop
+                if d.get("shown"):
+                    r.fail("a drawing can't do something: give it `click: name -> value` instead")
+                r.i, d["kind"] = at, "action"
+                d["body"] = r.actions()
+        else:
+            d["of"] = of
+
+    def sum_under(self, word, lines, head):
+        """lower: k = 1, upper: 10, of: k^2, each in its line under `sum`: (the sum, the other lines)"""
+        said, rest = {}, []
+        for x in lines:
+            r = self.reader(x) if x.tokens else None
+            if not r or r.peek() not in ("lower", "upper", "of") or r.peek(1) != ":":
+                rest.append(x)
+                continue
+            part = r.peek()
+            r.i += 2
+            if part in said:
+                self.fail(x, f"{part} is written twice")
+            said[part] = r.first() if part == "lower" else r.value()
+            r.end()
+            if x.under:
+                self.fail(x.under[0], "nothing can stand indented here")
+        for part, like in (("lower", "k = 1"), ("upper", "10"), ("of", "k^2")):
+            if part not in said:
+                self.fail(head, f"this {word} needs a line `{part}: {like}` under it")
+        return summed(word, *said["lower"], said["upper"], said["of"]), rest
+
+    def loops(self, v, lines, k):
+        """v with the lines `for ...` and `with ...` that follow lines[k]; they are taken out"""
+        while k + 1 < len(lines) and lines[k + 1].tokens and lines[k + 1].tokens[0][1] in ("for", "with"):
+            r = self.reader(lines.pop(k + 1))
+            word, binds = r.bindings()
+            r.end()
+            v = (word, v, binds)
+        return v
+
+    def steps(self, lines, head):
+        """names for parts, one a line, then the value: (the value, the lines after it)"""
+        binds, lines = [], list(lines)
+        for k, x in enumerate(lines):
+            r = self.reader(x) if x.note is None else self.fail(x, "a note can't stand between steps (use # for a comment)")
+            if r.kind() == "name" and r.peek(1) == "=":
+                n = r.ident()
+                r.need("=")
+                of, word = r.match(), r.peek()
+                if word in SUMS and r.kind(1) == "end":
+                    v, more = self.sum_under(word, x.under, x)
+                    if more:
+                        self.fail(more[0], "nothing can stand indented here")
+                    binds.append((n, self.loops(v, lines, k)))
+                    continue
+                v = r.value() if of is None else self.cases(of, x.under, x)
+                r.end()
+                if x.under and of is None:
+                    self.fail(x.under[0], "nothing can stand indented here")
+                binds.append((n, v))
+                continue
+            if r.kind() == "name" and r.peek(1) == ":":
+                break
+            of, word = r.match(), r.peek()
+            if word in SUMS and r.kind(1) == "end":
+                v, more = self.sum_under(word, x.under, x)
+                if more:
+                    self.fail(more[0], "nothing can stand indented here")
+                v = self.loops(v, lines, k)
+            else:
+                v = r.value() if of is None else self.cases(of, x.under, x)
+                r.end()
+                if x.under and of is None:
+                    self.fail(x.under[0], "nothing can stand indented here")
+            for run in reversed(runs(binds)) if binds else ():
+                v = ("with", v, run)
+            return v, lines[k + 1:]
+        self.fail(lines[-1] if lines else head, "the last line of the steps must be the value itself, without a name")
+
+    def cases(self, of, lines, head, act=False):
+        """the lines under `match x`:  1, 2: value  ...  else: value"""
+        out, other, seen = [], None, []
+        for x in lines:
+            if x.note is not None:
+                self.fail(x, "a note can't stand inside a match (use # for a comment)")
+            if other is not None:
+                self.fail(x, "nothing comes after the else of a match")
+            r = self.reader(x)
+            last, keys = r.take("else"), []
+            while not last:
+                keys.append(r.sum())
+                if keys[-1] in seen:
+                    self.fail(x, f"{show(keys[-1])} stands twice in this match")
+                seen.append(keys[-1])
+                if not r.take(","):
+                    break
+            r.need(":")
+            if act:
+                if r.kind() == "end":
+                    v = self.block(x.under, x)
+                else:
+                    v = r.statement()
+            elif r.kind() == "end":
+                if len(x.under) != 1 or x.under[0].note is not None:
+                    self.fail(x, "one value stands under this")
+                x = x.under[0]
+                r = self.reader(x)
+                v = r.value()
+            else:
+                inner = r.match()
+                v = r.value() if inner is None else self.cases(inner, x.under, x)
+            r.end()
+            if x.under and v[0] != "match" and not (act and x.tokens[-1][1] == ":"):
+                self.fail(x.under[0], "nothing can stand indented here")
+            if last:
+                other = v
+            else:
+                out.append((keys, v))
+        if not out:
+            self.fail(head, "a match needs its cases under it, like `1: money`")
+        return ("match", of, out, other)
+
+    # ---- actions
+    def chosen(self, lines, k):
+        """the if ... else if ... else that starts at lines[k], each branch in its line or under it: (tree, the lines after it)"""
+        cases, other, r = [], None, self.reader(lines[k])
+        while True:
+            x = lines[k]
+            k += 1
+            if r.take("if"):
+                c = r.condition()
+                if not r.take("then"):
+                    r.end()
+                    under = x.under
+                    if under and under[0].tokens and under[0].tokens[0][:2] == ("name", "then"):      # then and else side by side under the if
+                        n = next((n for n, y in enumerate(under) if y.tokens and y.tokens[0][:2] == ("name", "else")), len(under))
+                        under, lines = under[:n], [*lines[:k], *under[n:], *lines[k:]]
+                    cases.append((c, self.block(then_on(under), x)))
+                else:
+                    cases.append((c, r.actions()))
+                    while other is None and r.take("else"):
+                        if r.take("if"):
+                            c = r.condition()
+                            r.need("then")
+                            cases.append((c, r.actions()))
+                        else:
+                            other = r.actions()
+                    r.end()
+                    if x.under:                               # more of the last branch
+                        more = self.block(x.under, x)
+                        if other is None:
+                            cases[-1] = (cases[-1][0], flat_group([cases[-1][1], more]))
+                        else:
+                            other = flat_group([other, more])
+            else:
+                first = [r.actions()] if r.kind() != "end" else []
+                r.end()
+                other = flat_group(first + ([self.block(x.under, x)] if x.under or not first else []))
+            y = lines[k] if k < len(lines) else None
+            if other is not None or not (y and y.tokens and y.tokens[0][:2] == ("name", "else")):
+                return ("when", cases, other), lines[k:]
+            r = self.reader(y)
+            r.i += 1
+
+    def block(self, lines, head):
+        """the statements under a line: one stands for itself, several are a group"""
+        if not lines:
+            self.fail(head, "this needs something indented under it")
+        out, k = [], 0
+        while k < len(lines):
+            x = lines[k]
+            k += 1
+            if x.note is not None:
+                self.fail(x, "a note can't stand inside an action (use # for a comment)")
+            r = self.reader(x)
+            if r.peek() == "if":
+                y, lines = self.chosen(lines, k - 1)
+                k = 0
+                out.append(y)
+                continue
+            if r.peek() == "else":
+                self.fail(x, "this else has no if")
+            name = r.ident() if r.kind() == "name" and r.peek(1) == "->" and r.peek(2) == "match" else None
+            if r.kind() == "name" and [r.peek(1), r.peek(3), r.peek(4)] == [".", "->", "match"]:
+                name = r.ident() + "." + r.t[r.i + 1][1]
+                r.i += 2
+            if name:
+                r.need("->")
+            of = r.match()
+            if of is not None:
+                r.end()
+                y = self.cases(of, x.under, x, act=name is None)
+                out.append(("set", name, y) if name else y)
+                continue
+            if r.take("with"):
+                binds = [r.binding("with")]
+                while r.take(","):
+                    binds.append(r.binding("with"))
+                r.end()
+                out.append(("with", self.block(x.under, x), binds))
+                continue
+            if r.kind() == "name" and r.peek(1) == "=":       # a name for the rest of the block
+                binds = []
+                k -= 1
+                while k < len(lines) and lines[k].tokens and lines[k].tokens[0][0] == "name" and len(lines[k].tokens) > 1 and lines[k].tokens[1][1] == "=":
+                    r = self.reader(lines[k])
+                    n = r.ident()
+                    r.need("=")
+                    binds.append((n, r.value()))
+                    r.end()
+                    if lines[k].under:
+                        self.fail(lines[k].under[0], "nothing can stand indented here")
+                    k += 1
+                if k == len(lines):
+                    n = binds[-1][0]
+                    self.fail(lines[-1], f"`{n} = ...` only names a part for the lines after it. To change {n}, write `{n} -> ...`")
+                body = self.block(lines[k:], lines[k - 1])
+                for run in reversed(runs(binds)):
+                    body = ("with", body, run)
+                out.append(body)
+                break
+            out.append(r.actions())
+            r.end()
+            if x.under:
+                self.fail(x.under[0], "nothing can stand indented here")
+        return flat_group(out)
+
+
+def then_on(lines):
+    """the lines under `if c`, where the first one may say `then`"""
+    x = lines[0] if lines else None
+    if x and x.tokens and x.tokens[0][:2] == ("name", "then") and len(x.tokens) > 1:
+        x.tokens = x.tokens[1:]
+        if x.tokens[0][1] != "if":                            # what stands under it is more of the same branch
+            under, x.under = x.under, []
+            return [x, *under, *lines[1:]]
+    return lines
+
+
+def flat_group(xs):
+    """actions one after another; a group inside a group is the same as its actions (formula.py, rule 6)"""
+    out = [y for x in xs for y in (x[1] if x[0] == "group" else [x])]
+    return out[0] if len(out) == 1 else ("group", out)
+
+
+def runs(binds):
+    """names given one after the other, as the `with`s they become: one for all that don't read each other"""
+    from .tree import names_in
+    out = [[]]
+    for n, v in binds:
+        if {m for m, _ in out[-1]} & ({n} | set(names_in(v))):
+            out.append([])
+        out[-1].append((n, v))
+    return out
+
+
+def read(text, file="source"):
+    f = File(text, file)
+    return f.declarations(f.top)
+
+
+def marked(text):
+    """the inside of latex "...": ${name} is a name of the source"""
+    parts = re.split(rf"\$\{{([{LETTER}]_[A-Za-z0-9]+|[{LETTER}][A-Za-z0-9]*)\}}", text)
+    return [("name", p.replace("_", "")) if n % 2 else p for n, p in enumerate(parts) if p]
+
+
+# ------------------------------------------------------------------------------------------------ writing
+def level(x):
+    k = x[0]
+    if k in ("for", "with"):
+        return 0
+    if k == "when":
+        return 1
+    if k in ("or", "and", "not"):
+        return {"or": 1.2, "and": 1.4, "not": 1.6}[k]
+    if k in ("compare", "differs"):
+        return 2
+    if k == "neg":
+        return 3
+    if k == "op":
+        return {"+": 3, "-": 3, "*": 4, "/": 4, "^": 6}[x[1]]
+    return 7
+
+
+def head_items(x):
+    """what stands before the brackets, the brackets, and the items in them"""
+    k = x[0]
+    if k == "call":
+        return x[1].lstrip("\\"), "(", x[2], ")"
+    if k == "slope":
+        return x[1] + "'", "(", x[2], ")"
+    if k == "abs":
+        return "abs", "(", [x[1]], ")"
+    if k == "list":
+        return "", "[", x[1], "]"
+    if k == "group":
+        return "", "(", x[1], ")"
+    return None
+
+
+def show(x, least=0, base=None, col=None):
+    """the text of a value that starts in column `col` of a line indented by `base`; one that is too long for the line is
+    laid out over several (base None: never)"""
+    paren = level(x) < least
+    s = flat(x)
+    if base is not None:
+        col = base if col is None else col
+        if col + len(s) + 2 * paren > WIDE:
+            s = tall(x, base, col + paren)
+    return "(" + s + ")" if paren else s
+
+
+def items(xs):
+    return [show(x, 0 if len(xs) == 1 else 1) if x[0] != "range" else flat(x) for x in xs]
+
+
+def equation(x):
+    """a drawn equation or inequality: with = in place of =="""
+    return " ".join(p if isinstance(p, str) else show(p, 3) for p in x[1]) if x[0] == "compare" else None
+
+
+def flat(x):
+    k = x[0]
+    if k in ("num", "name", "word"):
+        return x[1]
+    if k == "row":
+        return x[1] + "." + quote(x[2])
+    if k == "latex":
+        return "latex " + quote("".join(p if isinstance(p, str) else "${" + p[1] + "}" for p in x[1]))
+    if k == "json":
+        return literal(x[1])
+    if k == "call" and x[1] in SUM_OF:
+        _, body, [(n, (_, [(_, low, high)]))] = x[2][0]
+        return f"{SUM_OF[x[1]]}({n} = {show(low, 3)}, {show(high, 1)}, {show(body, 1)})"
+    b = head_items(x)
+    if b:
+        return b[0] + b[1] + ", ".join(items(b[2])) + b[3]
+    if k == "op":
+        _, op, a, b = x
+        if op == "^":
+            return show(a, 7) + "^" + show(b, 7)
+        gap = " " if op in "+-" or level(a) >= 3 else ""
+        return show(a, level(x)) + gap + op + gap + show(b, level(x) + 1)
+    if k == "neg":
+        return "-" + show(x[1], 4)
+    if k == "at":
+        return show(x[1], 7) + "[" + ", ".join(items(x[2])) + "]"
+    if k == "member":
+        return show(x[1], 8 if x[1][0] == "num" else 7) + "." + x[2]          # (10).x, for 10. is a number
+    if k == "range":
+        return show(x[1], 3) + "..." + ("" if x[2] is None else show(x[2], 3))
+    if k == "compare":
+        return " ".join({"=": "=="}.get(p, p) if isinstance(p, str) else show(p, 3) for p in x[1])
+    if k in ("and", "or"):
+        return f" {k} ".join(show(y, level(x) + 0.2) for y in x[1])
+    if k == "not":
+        return "not " + show(x[1], 1.6)
+    if k == "differs":
+        return show(x[1], 3) + " != " + show(x[2], 3)
+    if k == "when":
+        s = " else ".join(f"if {show(c, LOGIC)} then {show(v, LOGIC)}" for c, v in x[1])
+        return s if x[2] is None else s + " else " + show(x[2], LOGIC)
+    if k in ("for", "with"):
+        eq = " in " if k == "for" else " = "
+        return show(x[1], LOGIC) + f" {k} " + ", ".join(n + eq + show(v, 1) for n, v in x[2])
+    raise ValueError(f"not a value: {x!r}"[:200])
+
+
+def end(s, col):
+    """the column behind s, which started in column `col`"""
+    return col + len(s) if "\n" not in s else len(s) - s.rindex("\n") - 1
+
+
+def tall(x, base, col):
+    inner = base + STEP
+    pad = "\n" + " " * inner
+    k = x[0]
+    if k in ("latex", "json", "range"):
+        return flat(x)
+    b = head_items(x)
+    if b or k == "at":
+        name, o, xs, c = b or (show(x[1], 7, base, col), "[", x[2], "]")
+        if len(xs) == 1:                                      # one long value in brackets goes on in the line
+            return name + o + (flat(xs[0]) if xs[0][0] == "range" else show(xs[0], 0, base, end(name + o, col))) + c
+        parts = [flat(v) if v[0] == "range" else show(v, 1, inner) for v in xs]
+        short = all("\n" not in p and len(p) < 40 for p in parts)
+        return name + o + pad + (fill(parts, inner) if short else ("," + pad).join(parts)) + c
+    if k == "op" and x[1] != "^":
+        lv, chain, a = level(x), [], x
+        while a[0] == "op" and a[1] != "^" and level(a) == lv:
+            chain.append((a[1], a[3]))
+            a = a[2]
+        return show(a, lv, base, col) + "".join(f"{pad}{op} " + show(v, lv + 1, inner, inner + 2) for op, v in reversed(chain))
+    if k in ("and", "or"):
+        return show(x[1][0], level(x) + 0.2, base, col) + "".join(
+            f"{pad}{k} " + show(y, level(x) + 0.2, inner, inner + len(k) + 1) for y in x[1][1:])
+    if k == "neg":
+        return "-" + show(x[1], 4, base, col + 1)
+    if k == "member":
+        return show(x[1], 8 if x[1][0] == "num" else 7, base, col) + "." + x[2]
+    if k == "when":
+        here = base if col == base else inner                 # where its other lines start
+        gap, out = "\n" + " " * here, []
+        for n, (c, v) in enumerate(x[1] + ([(None, x[2])] if x[2] else [])):
+            s = "else " * (n > 0) + ("" if c is None else "if " + show(c, LOGIC, here + STEP, (here if n else col) + 8) + " then ")
+            one = show(v, LOGIC)
+            if end(s, here if n else col) + len(one) <= WIDE:
+                out.append(s + one)
+            else:
+                out.append(s.rstrip() + gap + "    " + show(v, LOGIC, here + STEP))
+        return gap.join(out)
+    if k in ("for", "with"):
+        eq = " in " if k == "for" else " = "
+        far = inner + len(k) + 1
+        return show(x[1], LOGIC, base, col) + pad + k + " " + (",\n" + " " * far).join(
+            n + eq + show(v, 1, far, far + len(n + eq)) for n, v in x[2])
+    return flat(x)
+
+
+def matched(x, at):
+    """the lines of a match behind its first one, in column `at`: values"""
+    out, pad = [], " " * at
+    for keys, v in x[2] + ([(None, x[3])] if x[3] else []):
+        s = pad + ("else" if keys is None else ", ".join(show(y, 3) for y in keys)) + ":"
+        if v[0] == "match":
+            out += [f"{s} match {show(v[1], 3)}"] + matched(v, at + STEP)
+            continue
+        one = show(v)
+        out += [f"{s} {one}"] if len(s) + 1 + len(one) <= WIDE else [s, pad + " " * STEP + show(v, 0, at + STEP)]
+    return out
+
+
+def fill(parts, at):
+    rows, row = [], ""
+    for n, p in enumerate(parts):
+        p += "," if n < len(parts) - 1 else ""
+        if row and at + len(row) + 1 + len(p) > WIDE:
+            rows.append(row)
+            row = ""
+        row += (" " if row else "") + p
+    return ("\n" + " " * at).join(rows + [row])
+
+
+def after(head, x, at, sign):
+    """head = value, the value on lines of its own when it's too long for this one"""
+    s = f"{head} {sign} "
+    if x[0] == "match":
+        return "\n".join([f"{s}match {show(x[1], 3)}"] + matched(x, at + STEP))
+    one = show(x)
+    return s + one if at + len(s) + len(one) <= WIDE else s.rstrip() + "\n" + " " * (at + STEP) + show(x, 0, at + STEP)
+
+
+def statements(x, at):
+    """the lines of an action, each starting in column `at`"""
+    rows, out = x[1] if x[0] == "group" else [x], []
+    pad = " " * at
+    for n, s in enumerate(rows):
+        k = s[0]
+        if k == "set":
+            out.append(pad + after(s[1], s[2], at, "->"))
+        elif k in ("name", "call", "latex"):
+            out.append(pad + show(s, 0, at))
+        elif k == "keep":
+            head = f"{pad}{s[1]}.keep("
+            out.append(head + show(s[2], 0, at, len(head)) + ")")
+        elif k == "add":
+            one = pad + show_statement(s)
+            if len(one) > WIDE:                               # one list to a line
+                inside = " " * (at + STEP)
+                one = f"{pad}{s[1]}.add(\n" + ",\n".join(
+                    f"{inside}{n}: " + show(y, 1, at + STEP, at + STEP + len(n) + 2) for n, y in s[2]) + ")"
+            out.append(one)
+        elif k == "when":
+            for m, (c, v) in enumerate(s[1]):
+                c = show(c, LOGIC, at + STEP, at + 8)
+                out.append(pad + ("else if " if m else "if ") + (f"({c})" if "\n" in c else c))
+                out += statements(v, at + STEP)
+            if s[2] is not None:
+                out.append(pad + "else")
+                out += statements(s[2], at + STEP)
+        elif k == "match":
+            out.append(f"{pad}match {show(s[1], 3)}")
+            for keys, v in s[2] + ([(None, s[3])] if s[3] else []):
+                a = pad + " " * STEP + ("else" if keys is None else ", ".join(show(y, 3) for y in keys)) + ":"
+                one = show_statement(v) if v[0] in ("name", "call", "latex", "add", "keep") or v[0] == "set" and v[2][0] != "match" else None
+                out += [f"{a} {one}"] if one and len(a) + 1 + len(one) <= WIDE else [a] + statements(v, at + 2 * STEP)
+        elif k == "with":
+            chain, body = [s[2]], s[1]
+            while body[0] == "with" and runs([b for r in chain for b in r] + body[2]) == chain + [body[2]]:
+                chain.append(body[2])
+                body = body[1]
+            short = n == len(rows) - 1 and runs([b for r in chain for b in r]) == chain and \
+                (body[1][0] if body[0] == "group" else body)[0] != "with"
+            if short:
+                out += [pad + after(a, v, at, "=") for r in chain for a, v in r]
+                out += statements(body, at)
+            else:
+                binds = ", ".join(f"{a} = {show(v, 1)}" for a, v in s[2])
+                if at + len(binds) > WIDE:
+                    binds = (",\n" + pad + "     ").join(f"{a} = " + bracketed(show(v, 1, at + STEP, at + 8 + len(a))) for a, v in s[2])
+                out.append(pad + "with " + binds)
+                out += statements(s[1], at + STEP)
+        else:
+            raise ValueError(f"not an action: {s!r}"[:200])
+    return out
+
+
+def bracketed(s):
+    return f"({s})" if "\n" in s else s
+
+
+def is_block(x):
+    """can this tree be told as the statements of an action?"""
+    try:
+        statements(x, 0)
+        return True
+    except ValueError:
+        return False
+
+
+def literal(v):
+    return ("yes" if v else "no") if isinstance(v, bool) else "json " + quote(json.dumps(v, ensure_ascii=False))
+
+
+def quote(s):
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+
+
+def unwrap(rows):
+    """note lines -> text: lines run on; a \\n at the end of one breaks the line"""
+    out = ""
+    for n, r in enumerate(rows):
+        r = r[1:] if r.startswith(" ") else r
+        if n == 0:
+            out = r
+        elif rows[n - 1].endswith("\\n"):
+            out = out[:-2] + "\n" + r
+        else:
+            out += " " + r
+    return out
+
+
+def wrap(text, at):
+    rows = []
+    paragraphs = text.split("\n")
+    for n, p in enumerate(paragraphs):
+        words, row = p.split(" "), None
+        for w in words:
+            if row is None:
+                row = w
+            elif at + len(row) + len(w) + 4 > WIDE and w and not row.endswith("\\n") and row.strip():
+                rows.append(row)
+                row = w
+            else:
+                row += " " + w
+        rows.append(row + ("\\n" if n < len(paragraphs) - 1 else ""))
+    rows = ["## " + r if r else "##" for r in rows]
+    if unwrap([r[2:] for r in rows]) != text or any("\r" in r or r != r.rstrip("\t") for r in rows):
+        raise ValueError(f"a note the source can't hold: {text[:80]!r}")
+    return "\n".join(" " * at + r for r in rows)
+
+
+def written(d):
+    """[(word, text or None for a block, tree)] the properties of a declaration"""
+    out = []
+    if "slider" in d:
+        a = [show(x) for x in d["slider"]]
+        out.append(("slider", f"{a[0]} to {a[1]}", None))
+        if len(a) > 2:
+            out.append(("step", a[2], None))
+    for k, v in d.get("fields", {}).items():
+        if k == "click":
+            one = v[0] in ("name", "call", "latex", "set", "add", "keep")
+            out.append((k, None, v) if not one or len(show_statement(v)) > 60 else (k, show_statement(v), None))
+        else:
+            k = "period" if k == "minStep" and d["kind"] == "every" else k
+            out.append((k, quote(v) if isinstance(v, str) else "" if v[0] == "match" else show(v), v))
+    return out
+
+
+def unmatched(x):
+    """a match as the if ... else if ... it stands for"""
+    if x[0] != "match":
+        return x
+    return ("when", [(("compare", [x[1], "=", y]), unmatched(v)) for ks, v in x[2] for y in ks], x[3] and unmatched(x[3]))
+
+
+def show_statement(v):
+    if v[0] == "keep":
+        return f"{v[1]}.keep({show(v[2])})"
+    if v[0] == "add":
+        return f"{v[1]}.add(" + ", ".join(f"{n}: {show(y, 1)}" for n, y in v[2]) + ")"
+    return f"{v[1]} -> {show(v[2])}" if v[0] == "set" else show(v)
+
+
+def write_group(d, at):
+    k, pad, more = d["kind"], " " * at, " " * (at + STEP)
+    if k == "when":
+        return f"{pad}when " + show(d["cond"], LOGIC, at, at + 5) + "\n" + write(d["items"], at + STEP).rstrip("\n")
+    if k == "table":
+        def cell(v):
+            return flat(v) if v[0] in ("num", "word") or v[0] == "neg" and v[1][0] == "num" else "(" + flat(v) + ")"
+        columns = [[y["name"]] + [cell(v) for v in y["body"][1]] for y in d["items"]]
+        if d.get("rows"):
+            columns.insert(0, [d.get("title", "name")] + [quote(n) for n in d["rows"]])
+        wide = [max(map(len, c)) + 2 for c in columns]
+        return "\n".join([f"{pad}table {d['name']}"] + [
+            (more + "".join(c.ljust(w) for c, w in zip(row, wide))).rstrip() for row in zip(*columns)])
+    rows, last = [], 0
+    for y in d["items"]:
+        if y["kind"] == "note":
+            rows.append(None)
+        elif k == "record":
+            rows.append(y["name"] if y["body"] == ("list", []) else after(y["name"], y["body"], at + STEP, "="))
+        else:
+            v = int(y["body"][1])
+            rows.append(y["name"] if v == last + 1 else f"{y['name']} = {v}")
+            last = v
+    one = f"{pad}{k} {d['name']}: " + ", ".join(r or "" for r in rows)
+    if None not in rows and "\n" not in one and len(one) <= WIDE:
+        return one
+    out = f"{pad}{k} {d['name']}"
+    for n, (y, r) in enumerate(zip(d["items"], rows)):
+        out += "\n" + ("\n" * (n > 0) + wrap(y["text"], at + STEP) if r is None else more + r)
+    return out
+
+
+def is_curve(tokens):
+    """y = ..., x = ...: Desmos draws it; r = ... with theta in it, too"""
+    first, second = [t[1] for t in tokens[:2]]
+    return second == "=" and (first in ("x", "y") or first == "r" and any(t[1] == "theta" for t in tokens))
+
+
+def stands_alone(text):
+    """can a drawing without a title stand as it is, or would it be read as something else?"""
+    ts = lines_of(text, "")[0].tokens
+    return ts[0][1] not in SIGNS_ON and ts[0][1] not in SYNTAX - {"if", "latex"} and (is_curve([*ts, ("", "", 0)]) or not looks_defined(ts))
+
+
+def looks_defined(ts):
+    """name = ... or name(a, b) = ..."""
+    if ts[0][0] != "name" or len(ts) < 2:
+        return False
+    k = 1
+    if ts[1][1] == "(":
+        while k < len(ts) and ts[k][1] != ")":
+            k += 1
+        k += 1
+    return k < len(ts) and ts[k][1] == "="
+
+
+def write_one(d, at):
+    """the text of a declaration that starts in column `at`"""
+    k, pad = d["kind"], " " * at
+    if k == "note":
+        return wrap(d["text"], at)
+    hidden = k in ("define", "draw", "image") and d.get("fields", {}).get("hidden") == ("json", True)
+    if hidden or k == "define" and d.get("shown"):
+        said = {} if hidden and k == "define" else {"show": ("json", not hidden)}
+        d = {**d, "fields": {**said, **{a: v for a, v in d.get("fields", {}).items() if a != "hidden"}}}
+    if k in ("enum", "record", "table", "when"):
+        return write_group(d, at)
+    if k == "include":
+        return f"{pad}include {quote(d['name'])}"
+    if k == "raw":
+        names = "(" + ", ".join(d["defines"]) + ")" if d.get("defines") else ""
+        return f"{pad}raw {quote(d['name'])}{names} = {literal(d['json'])}"
+    params = "(" + ", ".join(d["params"]) + ")" if d.get("params") is not None else ""
+    if k in ("folder", "image"):
+        s = f"{k} {quote(d['name'])}"
+    elif k == "every":
+        s = "ticker"
+    elif k == "action":
+        s = "action " + (quote(d["name"]) if d.get("nameless") else d["name"]) + params
+    elif k == "draw":
+        head = quote(d["name"] or "") + ": " if d["name"] is not None or not stands_alone(equation(d["body"]) or flat(d["body"])) else ""
+        s = head + (equation(d["body"]) or show(d["body"], 0, at, at + len(head)))
+    else:
+        if d["body"][0] == "match" and written(d):
+            d = {**d, "body": unmatched(d["body"])}           # its cases stand where the properties would
+        s = after("var " * bool(d.get("var")) + "fcn " * bool(d.get("fcn")) + d["name"] + params, d["body"], at, "=")
+    props = written(d)
+    rows = [pad + s]
+    if props:
+        for a, b, v in props:
+            if b is None:
+                rows += [f"{pad}    {a}:"] + statements(v, at + 2 * STEP)
+            elif isinstance(v, tuple) and v[0] == "match":
+                rows += [f"{pad}    {a}: match {show(v[1], 3)}"] + matched(v, at + 2 * STEP)
+            else:
+                rows.append(f"{pad}    {a}: " + (b if v is None or isinstance(v, str) else show(v, 0, at + STEP, at + STEP + len(a) + 2)))
+    if k in ("action", "every"):
+        rows += statements(d["body"], at + STEP)
+    if k == "folder" and d["items"]:
+        rows.append(write(d["items"], at + STEP).rstrip("\n"))
+    return "\n".join(rows)
+
+
+def write(ds, at=0):
+    out, before = "", None
+    for d in ds:
+        s = write_one(d, at)
+        if before is not None:
+            tight = before["kind"] == d["kind"] and d["kind"] in ("define", "include") and "\n" not in s and "\n" not in before["_text"]
+            out += "\n" if tight or before["kind"] == "note" and d["kind"] != "note" else "\n\n"
+        out += s
+        before = {**d, "_text": s}
+    return out + "\n"

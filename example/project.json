@@ -1,0 +1,4 @@
+{
+  "about": "A small game: catch the star. `python -m hotplot build example` makes example/graph.txt.",
+  "output": "graph.txt"
+}

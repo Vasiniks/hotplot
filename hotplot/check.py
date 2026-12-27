@@ -1,0 +1,364 @@
+"""What the compiler refuses, with the file and the line: docs/language.md, "What check finds"."""
+import difflib
+
+from .fragile import FRAGILE
+from .graphs import FORMULAS, INSIDE
+from .names import desmos
+from .syntax import BUILTINS, COLORS
+from .tree import bound_in, children, each_formula, is_action, names_in, over, rename
+
+ARGS = {"max": (1, None), "min": (1, None), "sin": (1, 1), "cos": (1, 1), "tan": (1, 1), "log": (1, 1), "ln": (1, 1),
+        "exp": (1, 1), "floor": (1, 1), "ceil": (1, 1), "round": (1, 2), "mod": (2, 2), "sign": (1, 1), "join": (1, None),
+        "sort": (1, 2), "shuffle": (1, 2), "unique": (1, 1), "random": (0, 3), "total": (1, 1), "length": (1, 1),
+        "polygon": (1, None), "rgb": (3, 3), "hsv": (3, 3), "mean": (1, None), "distance": (2, 2), **{n: x[:2] for n, x in FRAGILE.items()}}
+FREE = set("exytr")                                           # letters that mean something to Desmos by themselves
+
+# what may stand under a line as `word: value`: the fields Desmos's own code lists for its items (API v1.13), and the language's own words
+OPTIONS = {"show", "color", "label", "click", "slider", "step", "open", "picture", "inert", "clickOptions", "sliderOptions", "hidden", "hideFromStudents", "showInFront",
+           "readonly", "disableGraphInteractions", "foreground", "draggable", "description", "showLabel", "showAngleLabel", "placeImageBehindGraph", "fill",
+           "points", "lines", "extendTo3D", "lineStyle", "arrowMode", "pointStyle", "dragMode", "labelOrientation", "suppressTextOutline",
+           "pointOutline", "interactiveLabel", "editableLabelMode", "residualVariable", "regressionParameters", "isLogModeRegression",
+           "displayEvaluationAsFraction", "strictIntersection", "inference", "minStep", *FORMULAS, *INSIDE} - {"clickableInfo", "colorLatex"}
+ON_FOLDERS = {"open", "hidden", "showInFront", "hideFromStudents", "readonly", "disableGraphInteractions"}
+MEANT = {"labelon": "showLabel", "labelvisible": "showLabel", "size": "pointSize", "radius": "pointSize", "text": "label", "colour": "color",
+         "visible": "show", "draw": "show", "image": "picture", "onclick": "click", "thickness": "lineWidth", "fontsize": "labelSize",
+         "textsize": "labelSize", "rotation": "angle", "secret": "hideFromStudents", "infrontofeverything": "showInFront", "collapsed": "open"}
+
+
+def option(x, kind=None):
+    """what is wrong with the name of an option, or None"""
+    known = ON_FOLDERS if kind == "folder" else OPTIONS
+    if x in known:
+        if x == "showInFront" and kind == "image":
+            return "showInFront is for folders; for one picture write `foreground: yes`"
+        return None
+    small = {o.lower(): o for o in known}
+    near = "hidden" if kind == "folder" and x.lower() in ("show", "visible") else MEANT.get(x.lower())
+    near = near if near in known else small.get((difflib.get_close_matches(x.lower(), small, 1, 0.7) or [""])[0])
+    return f"there is no option '{x}'" + " for a folder" * (kind == "folder") + (f" (did you mean {near}?)" if near else "")
+
+
+def formulas(d):
+    """[(what, tree, is it an action)] of a declaration"""
+    out = []
+    if d.get("body") is not None:
+        out.append(("body", d["body"], d["kind"] in ("action", "every")))
+    for x in d.get("slider", []):
+        out.append(("slider", x, False))
+    for k, v in d.get("fields", {}).items():
+        if not isinstance(v, str) and v[0] != "json" and not option(k):
+            out.append((k, v, k == "click"))
+    return out
+
+
+def unused(n, defs, d):
+    """a name like n that nothing has: n2, n3 ..."""
+    taken = {*defs, *(d.get("params") or ()), *(names_in(d["body"]) if isinstance(d.get("body"), tuple) else ())}
+    return next(f"{n}{k}" for k in range(2, 10000) if f"{n}{k}" not in taken)
+
+
+def loops_apart(x, defs, d, mine):
+    """`for n in ...` where n is a definition, too: inside the loop it means the loop's own (Desmos refuses the same name)"""
+    x = over(x, lambda y: loops_apart(y, defs, d, mine))
+    if x[0] != "for":
+        return x
+    body, binds = x[1], []
+    for n, v in x[2]:
+        if n in defs and n not in mine:
+            new = unused(n, defs, d)
+            body = rename(body, lambda y, n=n, new=new: new if y == n else y)
+            n = new
+        binds.append((n, v))
+    return ("for", body, binds)
+
+
+def sets_of(x, actions, seen=()):
+    """what one run of an action writes: ({names it always writes}, {names it writes on some path}, {names that some path
+    writes twice}). Two `if`s after each other that write the same name are left alone: their conditions may exclude
+    each other."""
+    k = x[0]
+    if k == "set":
+        return {x[1]}, {x[1]}, set()
+    if k in ("name", "call"):
+        d = actions.get(x[1])
+        return sets_of(d["body"], actions, seen + (x[1],)) if d and x[1] not in seen else (set(), set(), set())
+    if k == "group":
+        always, some, twice = set(), set(), set()
+        for y in x[1]:
+            a, s, two = sets_of(y, actions, seen)
+            twice |= two | always & s | some & a
+            always |= a
+            some |= s
+        return always, some, twice
+    if k == "when":
+        parts = [sets_of(v, actions, seen) for _, v in x[1]] + [sets_of(x[2], actions, seen) if x[2] else (set(), set(), set())]
+        return set.intersection(*[a for a, _, _ in parts]), set().union(*[s for _, s, _ in parts]), set().union(*[two for _, _, two in parts])
+    if k in ("with", "for"):
+        return sets_of(x[1], actions, seen)
+    return set(), set(), set()
+
+
+def check(decls, builder=None, new_names=True):
+    """decls: every declaration, tables already taken apart; builder: compile.Builder, which knows the graph names an
+    earlier graph gave. Returns [message]."""
+    bad, defs = [], {}
+    kept = builder.names if builder and not new_names else {}
+
+    def say(d, message, what=None):
+        bad.append(f"{d['file']}:{d.get('lines', {}).get(what, d['line'])}: {message}")
+
+    graph = {}
+    for d in decls:
+        k = d["kind"]
+        if k != "raw" and (k not in ("define", "action") or d.get("nameless")):
+            continue
+        for n in d["defines"] if k == "raw" else [d["name"]]:
+            if n in ("x", "y", "e") and k != "raw":
+                say(d, f"{n} means something to Desmos by itself ({'2.718...' if n == 'e' else 'curves use it'}): choose another name")
+            if n in defs:
+                say(d, f"{n} is defined twice (also {defs[n]['file']}:{defs[n]['line']})")
+                continue
+            defs[n] = d
+            g = kept.get(n) or desmos(n)
+            if g in graph:
+                say(d, f"{n} and {graph[g]} would get the same graph name {g}")
+            graph[g] = n
+    if builder:
+        builder.count = {}
+    actions = {n: d for n, d in defs.items() if d["kind"] == "action"}
+    fns = {n: len(d["params"]) for n, d in defs.items() if d.get("params") is not None}
+
+    reads = {}
+    for d in decls:
+        own = d.get("params") or []
+        if len(set(own)) != len(own):
+            say(d, "two parameters have the same name")
+        key = builder.key(d) if builder and d["kind"] != "every" else None         # once: it counts items of the same title
+        mine = builder.memory["locals"].get(key, {}) if kept and key else {}
+        for p in own:
+            if p in mine:
+                continue
+            if p in defs:                                     # inside the function the name means the parameter
+                n = unused(p, defs, d)
+                d["params"] = [n if x == p else x for x in d["params"]]
+                d["body"] = rename(d["body"], lambda x, p=p, n=n: n if x == p else x)
+        own = d.get("params") or []
+        each_formula(d, lambda x: loops_apart(x, defs, d, mine))
+        for x, v in d.get("fields", {}).items():
+            setting = v[0] == "json" and not isinstance(v[1], bool)       # json "{...}", as Desmos has it
+            old = builder and x in builder.was.get(key, {}).get("order", "").split(",")      # the imported graph had it
+            if option(x, d["kind"]) and not setting and not old:
+                say(d, option(x, d["kind"]), x)
+        for what, x, act in formulas(d):
+            if what == "color" and x[0] == "name" and x[1] not in defs:
+                say(d, f"there is no colour {x[1]}: {', '.join(COLORS)}, or rgb(255, 120, 0)", what)
+                continue
+            bound = bound_in(x)
+            known = set(own) | {n for _, n in bound}
+            walk(x, act, d, known, defs, fns, actions, lambda m, d=d, what=what: say(d, m, what))
+            if defs.get(d.get("name")) is d and what == "body":    # not a drawing whose title is the name of a definition
+                reads[d["name"]] = {n for n in names_in(x) if n in defs and n not in known} - set(
+                    y for y in writes(x))
+            if act:
+                twice = sets_of(x, actions)[2]
+                for n in sorted(twice):
+                    say(d, f"{what if what == 'click' else d.get('name', 'the ticker')} sets {n} twice in one go; Desmos would "
+                           "refuse the whole action and say nothing")
+
+    for ring in rings(reads):
+        d = defs[ring[0]]
+        say(d, "these need each other: " + " -> ".join(ring + ring[:1]))
+    return bad
+
+
+SHAPES = {"polygon", "segment", "line", "ray", "vector", "circle", "arc", "angle", "triangle", "midpoint", "center", "translate",
+          "rotate", "dilate", "reflect", "glider", "intersection"}
+KEEP = {"join", "sort", "shuffle", "unique", "random", "repeat", "mean", "total"}        # of points they give points
+
+
+class Shapes:
+    """which values are points or shapes (or lists of them), as far as the source shows it"""
+
+    def __init__(self, decls):
+        self.defs = {d["name"]: d for d in decls if d["kind"] == "define" and d.get("body")}
+        self.known = {}
+
+    def is_shape(self, x, env):
+        """env: {name of its own: is it a shape}"""
+        k = x[0]
+        f = lambda y: self.is_shape(y, env)  # noqa: E731
+        if k == "group":
+            return True
+        if k == "name" and x[1] in env:
+            return env[x[1]]
+        if k in ("name", "call") and x[1][0] != "\\":
+            d = self.defs.get(x[1])
+            if d is None:
+                return False
+            own = dict(zip(d.get("params") or (), map(f, x[2] if k == "call" else ())))
+            key = (x[1], *own.values())
+            if key not in self.known:
+                self.known[key] = False                       # while it is looked at: a definition that needs itself
+                self.known[key] = self.is_shape(d["body"], own)
+            return self.known[key]
+        if k == "call":
+            return x[1][1:] in SHAPES or x[1][1:] in KEEP and any(map(f, x[2]))
+        if k == "op":
+            a, b = f(x[2]), f(x[3])
+            return a != b if x[1] == "*" else a or b          # a point times a point is a number
+        if k in ("neg", "at"):
+            return f(x[1])
+        if k == "list":
+            return any(map(f, x[1]))
+        if k == "when":
+            return any(f(v) for _, v in x[1]) or bool(x[2]) and f(x[2])
+        if k in ("for", "with"):
+            return self.is_shape(x[1], {**env, **{n: f(v) if v[0] != "range" else False for n, v in x[2]}})
+        return False
+
+
+def overwritten(decls):
+    """[message]: a formula that an action writes over, unless `var` says that is meant"""
+    can_change = {d["name"] for d in decls if d["kind"] == "define" and d.get("var")}
+    out = []
+    for d in decls:
+        if d.get("var") == "found":
+            reads = [n for n in names_in(d["body"]) if n in can_change and n != d["name"]]
+            if reads:
+                out.append(f"{d['file']}:{d['line']}: {d['name']} follows {reads[0]} only until an action writes to it. If that is meant, "
+                           f"write `var {d['name']} = ...`")
+    return out
+
+
+def slow(decls):
+    """[message]: what works but costs time on every update"""
+    s, out = Shapes(decls), []
+    for d in decls:
+        x = d.get("body")
+        if d["kind"] not in ("define", "draw") or d.get("params") is not None or not x or x[0] != "call" or x[1][0] == "\\" or \
+                x[1] not in s.defs or not s.is_shape(x, {}):
+            continue
+        out.append(f"{d['file']}:{d['line']}: slow: {d.get('name') or 'this drawing'} is nothing but a call of {x[1]}, which gives a point or a "
+                   "shape: desmos.com then goes through every item after each update. Write `... + (0, 0)`, or `if 1 > 0 then ...` for a shape")
+    return out
+
+
+def writes(x):
+    out = {x[1]} if x[0] == "set" else set()
+    for y in children(x):
+        out |= writes(y)
+    return out - {n for n in names_in(x) if n in out and reads_too(x, n)}
+
+
+def reads_too(x, n):
+    if x[0] in ("name", "call", "slope") and x[1] == n:
+        return True
+    return any(reads_too(y, n) for y in children(x))
+
+
+def walk(x, act, d, known, defs, fns, actions, say):
+    k = x[0]
+    if k == "latex":                                          # Desmos's own writing: only its ${names} are known here
+        for y in children(x):
+            if y[1] not in known and y[1] not in defs:
+                unknown(y[1], defs, say)
+        return None
+    if act:                                                   # a statement
+        if k == "set":
+            t = defs.get(x[1])
+            if t is None:
+                unknown(x[1], defs, say)
+            elif not t.get("var"):
+                what = "an action" if t["kind"] == "action" else "a function" if t.get("params") is not None else "a fixed number of an enum"
+                say(f"{x[1]} can't be written: it is {what}")
+            return walk(x[2], False, d, known, defs, fns, actions, say)
+        if k in ("name", "call"):
+            if x[1] in (d.get("params") or ()) and k == "name":
+                return None                                   # an action handed over: scored(whatThen)
+            if x[1] in known and k == "name":
+                return say(f"{x[1]} is a value, not an action")
+            if x[1] not in defs:
+                return unknown(x[1], defs, say)
+            if x[1] not in actions:
+                return say(f"{x[1]} is a value, not an action")
+            count(x, fns, say)
+            for y in children(x):
+                walk(y, y[0] == "name" and y[1] in actions, d, known, defs, fns, actions, say)
+            return None
+        if k == "group":
+            for y in x[1]:
+                walk(y, True, d, known, defs, fns, actions, say)
+            return None
+        if k == "when":
+            for c, v in x[1]:
+                walk(c, False, d, known, defs, fns, actions, say)
+                walk(v, True, d, known, defs, fns, actions, say)
+            return walk(x[2], True, d, known, defs, fns, actions, say) if x[2] else None
+        if k in ("with", "for"):
+            walk(x[1], True, d, known, defs, fns, actions, say)
+            for _, v in x[2]:
+                walk(v, False, d, known, defs, fns, actions, say)
+            return None
+        return say("a value stands where an action is needed")
+    if k == "set":
+        say("an action (->) stands inside a value")
+    if k in ("name", "call", "slope"):
+        n = x[1]
+        if k == "call" and n[0] == "\\":
+            lo, hi = ARGS.get(n[1:], (0, None))
+            if len(x[2]) < lo or hi is not None and len(x[2]) > hi:
+                say(f"{n[1:]}() takes {lo if lo == hi else f'{lo} to {hi}' if hi else f'{lo} or more'} values, not {len(x[2])}")
+        elif n in known:
+            if k == "call":
+                say(f"{n} is not a function (write {n} * (...) for a product)")
+        elif n not in defs:
+            if n not in FREE:
+                unknown(n, defs, say)
+        elif n in actions:
+            say(f"the action {n} stands inside a value")
+        elif k == "call":
+            count(x, fns, say)
+        elif n in fns and k == "name":
+            say(f"{n} is a function: write {n}(...)")
+    for y in children(x):
+        walk(y, False, d, known, defs, fns, actions, say)
+    return None
+
+
+def count(x, fns, say):
+    want, got = fns.get(x[1]), len(x[2]) if x[0] == "call" else None
+    if want is None and got is not None:
+        say(f"{x[1]} is not a function (write {x[1]} * (...) for a product)")
+    elif want is not None and want != got:
+        say(f"{x[1]} takes {want} value{'s' * (want != 1)}, not {got or 0}")
+
+
+def unknown(n, defs, say):
+    if n in ("true", "false"):
+        return say(f"write {'yes' if n == 'true' else 'no'} instead of {n}")
+    f = next((f for f in sorted(BUILTINS, key=len, reverse=True) if len(f) > 1 and n.startswith(f) and (n[len(f):] in defs or n[len(f):] in ("x", "y"))), None)
+    if f:                                                     # tanhx
+        return say(f"nothing is called {n} (write {f}({n[len(f):]}))")
+    near = difflib.get_close_matches(n, list(defs), 1, 0.75)
+    say(f"nothing is called {n}" + (f" (did you mean {near[0]}?)" if near else ""))
+
+
+def rings(reads):
+    """definitions that need each other"""
+    state, out = {}, []
+
+    def visit(n, path):
+        state[n] = 1
+        for m in sorted(reads.get(n, ())):
+            if state.get(m) == 1:
+                out.append(path[path.index(m):] if m in path else [m])
+            elif m not in state:
+                visit(m, path + [m])
+        state[n] = 2
+
+    import sys
+    sys.setrecursionlimit(20000)
+    for n in reads:
+        if n not in state:
+            visit(n, [n])
+    return out

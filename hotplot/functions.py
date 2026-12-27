@@ -1,0 +1,178 @@
+"""What Desmos's own functions do, for the editor: name | template | what it is | example. Every example was run in Desmos (API v1.13);
+VALUES has what it gave. A function without an example belongs to the geometry tool: the graphing calculator refuses it."""
+TEXT = r"""
+max | max(a, b) or max(list) | The largest of the values. | max(3, 8, 5)
+min | min(a, b) or min(list) | The smallest of the values. | min(3, 8, 5)
+sin | sin(angle) | Sine: how high a point on the unit circle is at this angle. Angles are in radians unless the graph says degrees. | sin(pi / 2)
+cos | cos(angle) | Cosine: how far right a point on the unit circle is at this angle. | cos(pi)
+tan | tan(angle) | Tangent: sin / cos, the slope of the line at this angle. | tan(pi / 4)
+csc | csc(angle) | Cosecant: 1 / sin. | csc(pi / 2)
+sec | sec(angle) | Secant: 1 / cos. | sec(pi)
+cot | cot(angle) | Cotangent: cos / sin. | cot(pi / 4)
+arcsin | arcsin(value) | The angle whose sine is this value, from -pi/2 to pi/2. | arcsin(1)
+arccos | arccos(value) | The angle whose cosine is this value, from 0 to pi. | arccos(-1)
+arctan | arctan(value) or arctan(y, x) | The angle whose tangent is this value. With two values: the direction of the point (x, y), all the way round. | arctan(1, -1)
+arccsc | arccsc(value) | The angle whose cosecant is this value. | arccsc(1)
+arcsec | arcsec(value) | The angle whose secant is this value. | arcsec(-1)
+arccot | arccot(value) | The angle whose cotangent is this value. | arccot(1)
+sinh | sinh(x) | Hyperbolic sine: (e^x - e^(-x)) / 2. | sinh(1)
+cosh | cosh(x) | Hyperbolic cosine: (e^x + e^(-x)) / 2, the shape of a hanging chain. | cosh(0)
+tanh | tanh(x) | Hyperbolic tangent: an S-curve from -1 to 1, often used to squash a value (neural networks). | tanh(1)
+csch | csch(x) | 1 / sinh(x). | csch(1)
+sech | sech(x) | 1 / cosh(x). | sech(0)
+coth | coth(x) | 1 / tanh(x). | coth(1)
+arcsinh | arcsinh(value) | The x whose sinh is this value. | arcsinh(0)
+arccosh | arccosh(value) | The x whose cosh is this value. | arccosh(1)
+arctanh | arctanh(value) | The x whose tanh is this value. | arctanh(0.5)
+log | log(x) | Logarithm to the base 10: 10 to which power gives x. | log(1000)
+ln | ln(x) | Natural logarithm: e to which power gives x. | ln(e^2)
+exp | exp(x) | e to the power x. | exp(0)
+floor | floor(x) | Rounds down to a whole number. | floor(2.7)
+ceil | ceil(x) | Rounds up to a whole number. | ceil(2.1)
+round | round(x) or round(x, digits) | Rounds to the nearest whole number, or to so many decimals. | round(3.14159, 2)
+mod | mod(a, b) | What is left when a is divided by b. Good for things that repeat: mod(clock, 60). | mod(7, 3)
+sign | sign(x) | -1 for a negative number, 0 for 0, 1 for a positive one. | sign(-4)
+abs | abs(x) or abs(point) | The number without its sign; of a point, its distance from (0, 0). abs(P - Q) is the distance between two points. | abs(-4)
+sqrt | sqrt(x) | Square root. | sqrt(16)
+nCr | nCr(n, r) | In how many ways r things can be picked out of n, order not counting. | nCr(5, 2)
+nPr | nPr(n, r) | In how many orders r things can be picked out of n. | nPr(5, 2)
+lcm | lcm(a, b) | The smallest number that a and b both divide. | lcm(4, 6)
+gcd | gcd(a, b) | The largest number that divides both. | gcd(12, 18)
+join | join(list, more) | Puts lists and single values one after the other in one list. | join([1, 2], 3, [4, 5])
+sort | sort(list) or sort(list, keys) | From small to large; with keys, in the order of the keys. | sort([5, 6, 7], [3, 1, 2])
+shuffle | shuffle(list) or shuffle(list, seed) | The list in a random order. The same seed gives the same order. | shuffle([1...5], 1).length
+unique | unique(list) | Every value once. | unique([1, 1, 2, 3, 3])
+random | random() or random(count) or random(list) or random(list, count, seed) | A random number from 0 to 1, a list of them, or random picks out of a list. The same seed gives the same result. | random(3).length
+total | total(list) | All values added up. | total([1, 2, 3])
+length | length(list) | How many values the list has. | length([5, 6, 7])
+count | count(list) | How many values the list has. | count([5, 6, 7])
+mean | mean(list) | The average. | mean([1, 2, 6])
+median | median(list) | The middle value when they are sorted. | median([1, 2, 6])
+quantile | quantile(list, share) | The value below which this share (0 to 1) of the list lies. | quantile([1...5], 0.25)
+quartile | quartile(list, number) | Quantile in quarters: 0 smallest, 1 lower quarter, 2 median, 3 upper quarter, 4 largest. | quartile([1...5], 2)
+stdev | stdev(list) | Standard deviation of a sample: how far values are spread around their mean (divides by n - 1). | stdev([1, 2, 3])
+stdevp | stdevp(list) | Standard deviation of a whole population (divides by n). | stdevp([1, 3])
+var | var(list) | Variance of a sample: stdev^2. As a word in front of a name, `var` only tells the reader that the value changes. | 
+varp | varp(list) | Variance of a whole population: stdevp^2. | varp([1, 3])
+cov | cov(xs, ys) | Covariance of a sample: do two lists rise together? | cov([1, 2, 3], [2, 4, 6])
+covp | covp(xs, ys) | Covariance of a whole population. | covp([1, 3], [2, 4])
+mad | mad(list) | Mean absolute deviation: the average distance from the mean. | mad([1, 2, 3])
+corr | corr(xs, ys) | Correlation: 1 when the lists rise together in a straight line, -1 when one falls, 0 when unrelated. | corr([1, 2, 3], [2, 4, 6])
+spearman | spearman(xs, ys) | Correlation of the ranks: 1 when both lists have the same order. | spearman([1, 2, 3], [2, 4, 9])
+stats | stats(list) | Smallest, lower quarter, median, upper quarter and largest value. Only on a line by itself; no formula can use it. | stats([1...5])
+polygon | polygon(point, point, ...) or polygon(points) | A filled shape with these corners. | polygon((0, 0), (2, 0), (0, 2))
+rgb | rgb(red, green, blue) | A colour from its parts, each 0 to 255. | rgb(255, 128, 0)
+hsv | hsv(hue, saturation, value) | A colour from its hue (0 to 360: red, yellow, green, blue ...), saturation and brightness (0 to 1). | hsv(120, 1, 1)
+okhsv | okhsv(hue, saturation, value) | Like hsv, but all hues look equally bright. | okhsv(120, 1, 1)
+oklab | oklab(light, a, b) | A colour from lightness (0 to 1), green to red (a) and blue to yellow (b); even steps look even. | oklab(0.7, 0.1, 0.1)
+oklch | oklch(light, chroma, hue) | A colour from lightness (0 to 1), strength (about 0 to 0.4) and hue (0 to 360). | oklch(0.7, 0.1, 40)
+lab | lab(light, a, b) | A colour from CIE lightness (0 to 100), green to red (a) and blue to yellow (b). | 
+distance | distance(P, Q) | How far two points are apart. | distance((0, 0), (3, 4))
+midpoint | midpoint(P, Q) | The point halfway between two points. | midpoint((0, 0), (2, 4))
+repeat | repeat(value, times) | A list with the value so many times. | repeat(7, 3)
+normaldist | normaldist(mean, deviation) | The normal distribution (bell curve). By itself it draws the curve; pdf, cdf and inversecdf ask it. | cdf(normaldist(0, 1), -1, 1)
+tdist | tdist(freedom) | Student's t distribution. | cdf(tdist(5), -1, 1)
+poissondist | poissondist(mean) | How often something happens that happens `mean` times on average. | pdf(poissondist(3), 2)
+binomialdist | binomialdist(tries, chance) | How many of so many tries succeed. | pdf(binomialdist(4, 0.5), 2)
+uniformdist | uniformdist(from, to) | Every value between the two is equally likely. | cdf(uniformdist(0, 4), 0, 1)
+pdf | pdf(distribution, x) | How likely the value x is (for a curve: its height at x). | pdf(normaldist(0, 1), 0)
+cdf | cdf(distribution, x) or cdf(distribution, a, b) | The chance of a value up to x, or between a and b. | cdf(normaldist(0, 1), 0)
+inversecdf | inversecdf(distribution, share) | The value below which this share lies. | inversecdf(normaldist(0, 1), 0.5)
+histogram | histogram(list) or histogram(list, width) | Bars that count the values, one bar for each step of this width. | histogram([1, 2, 2, 3])
+dotplot | dotplot(list) or dotplot(list, width) | One dot for every value, stacked. | dotplot([1, 2, 2, 3])
+boxplot | boxplot(list) | A box from the lower to the upper quarter, with the median and the ends. | boxplot([1...5])
+segment | segment(P, Q) | The straight line from P to Q. | 
+line | line(P, Q) | The endless line through P and Q. | 
+ray | ray(P, Q) | The line that starts at P and goes through Q. | 
+vector | vector(P, Q) | An arrow from P to Q. | 
+circle | circle(center, radius) | A circle. In the graphing calculator write its equation: x^2 + y^2 = 4. | 
+arc | arc(P, Q, R) | The arc of a circle through three points. | 
+angle | angle(P, Q, R) | The angle at Q. | 
+directedangle | directedangle(P, Q, R) | The angle at Q with its direction. | 
+triangle | triangle(P, Q, R) | A triangle. In the graphing calculator use polygon. | 
+center | center(circle) | The middle of a circle. | 
+radius | radius(circle) | The radius of a circle. | 
+area | area(shape) | The area of a polygon or circle. | 
+perimeter | perimeter(shape) | The length around a shape. | 
+vertices | vertices(polygon) | The corners as a list of points. | 
+segments | segments(polygon) | The sides as a list. | 
+dilate | dilate(shape, center, factor) | The shape made larger or smaller from a point. | 
+rotate | rotate(shape, center, angle) | The shape turned around a point. | 
+translate | translate(shape, vector) | The shape moved. | 
+reflect | reflect(shape, line) | The shape mirrored at a line. | 
+start | start(segment) | Where a segment, ray or vector starts. | 
+end | end(segment) | Where a segment or vector ends. | 
+unit | unit(vector) | The vector with length 1. | 
+intersection | intersection(a, b) | Where two objects meet. | 
+coterminal | coterminal(angle) | The same direction as an angle from 0 to one full turn. | 
+tone | tone(pitch) or tone(pitch, volume) | A sound of this many hertz, volume 0 to 1. Heard while it is on screen and sound is on. | tone(440, 0)
+real | real(z) | The real part of a complex number. Only in complex mode. | 
+imag | imag(z) | The imaginary part of a complex number. Only in complex mode. | 
+conj | conj(z) | The complex number mirrored at the real axis. Only in complex mode. | 
+arg | arg(z) | The angle of a complex number. Only in complex mode. | 
+erf | erf(x) | The error function: the area under a bell curve, from -1 to 1. | erf(0)
+"""
+WORDS = r"""
+if | if a > b then 1 else 0 | A choice. Without `else` there is no value (nothing is drawn).
+then | if ... then ... else ... | What it is when the condition holds.
+else | if ... then ... else ... | What it is when no condition holds.
+for | [k^2 for k in [1...5]] | Does the same for every value of a list and gives the list of results.
+with | a + b with a = 1, b = 2 | Gives names to values inside this formula only.
+and | a > 1 and a < 5 | Both must hold.
+or | a < 1 or a > 5 | One of them is enough.
+not | not (a > 1) | The opposite.
+sum | sum(k = 1, 10, k^2) | Adds up a formula for k from the first number to the last. Underneath: lower, upper, of.
+product | product(k = 1, 5, k) | Multiplies a formula for k from the first number to the last.
+integral | integral(t = 0, 1, t^2) | The area under a formula between the two ends.
+ticker | ticker\n    period: 20\n    clock -> clock + dt | Runs its actions again and again.
+folder | folder "Title" | Keeps things together; what is in it stands four spaces further in. A title alone does the same.
+action | action buy\n    money -> money - 3 | Things that happen, all with the values from before.
+match | match kind\n    1: ...\n    else: ... | Picks by the value of something.
+dt | clock -> clock + dt | Milliseconds since the last run of the ticker.
+index | click: chosen -> index | Which one of a drawn list was clicked, counting from 1.
+width | width | How wide the graph is on the screen, in pixels.
+height | height | How high the graph is on the screen, in pixels.
+pi | pi | 3.14159..., half a turn in radians.
+tau | tau | 2 * pi, a full turn in radians.
+infinity | infinity | Larger than every number.
+show | show: yes | Is it seen in the graph?
+color | color: red | Its colour: a name, "#c74440", or a formula such as rgb(...).
+slider | slider: 0 to 10 | Makes the value a slider with these ends.
+step | step: 1 | The steps of the slider.
+period | period: 20 | The ticker runs at most once in this many milliseconds.
+label | label: "${money} coins" | A text beside the point, with values in it.
+click | click: money -> money + 1 | What a click on it does.
+lineWidth | lineWidth: 2.5 | How thick the line is, in pixels.
+lineOpacity | lineOpacity: 0.5 | How solid the line is: 0 not seen, 1 solid.
+lineStyle | lineStyle: "DASHED" | "SOLID", "DASHED" or "DOTTED".
+fillOpacity | fillOpacity: 0.4 | How solid the filling is: 0 not seen, 1 solid.
+pointSize | pointSize: 9 | How large the points are, in pixels.
+pointOpacity | pointOpacity: 0.5 | How solid the points are: 0 not seen, 1 solid.
+dragMode | dragMode: "XY" | How it can be dragged: "NONE", "X", "Y", "XY" or "AUTO".
+"""
+
+
+def rows(text):
+    return [[x.strip() for x in r.split(" | ")] if r.count(" | ") > 1 else [x.strip() for x in r.split("|")] for r in text.strip().split("\n")]
+
+
+def about():
+    """{name: {"kind", "template", "text", "example", "value"}} of functions, hidden functions and the words of the language"""
+    from .fragile import FRAGILE
+    out = {n: {"kind": "word", "template": t.replace("\\n", "\n"), "text": s} for n, t, s in rows(WORDS)}
+    out.update({n: {"kind": "hidden", "template": f"{n}({', '.join('abcdefgh'[:max(a, 1)])}{', ...' if b is None else ''})", "text": s[0].upper() + s[1:]}
+                for n, (a, b, s) in FRAGILE.items()})
+    for n, t, s, *e in rows(TEXT):
+        out[n] = {"kind": "function", "template": t, "text": s, **({"example": e[0], "value": VALUES.get(n)} if e and e[0] else {"geometry": n not in ("var", "lab", "real", "imag", "conj", "arg")})}
+    return out
+
+
+VALUES = {
+    "max": "8", "min": "3", "sin": "1", "cos": "-1", "tan": "1", "csc": "1", "sec": "-1", "cot": "1", "arcsin": "1.5708", "arccos": "3.14159",
+    "arctan": "2.35619", "arccsc": "1.5708", "arcsec": "3.14159", "arccot": "0.785398", "sinh": "1.1752", "cosh": "1", "tanh": "0.761594", "csch":
+    "0.850918", "sech": "1", "coth": "1.31304", "arcsinh": "0", "arccosh": "0", "arctanh": "0.549306", "log": "3", "ln": "2", "exp": "1", "floor":
+    "2", "ceil": "3", "round": "3.14", "mod": "1", "sign": "-1", "abs": "4", "sqrt": "4", "nCr": "10", "nPr": "20", "lcm": "12", "gcd": "6", "join":
+    "[1, 2, 3, 4, 5]", "sort": "[6, 7, 5]", "shuffle": "5", "unique": "[1, 2, 3]", "random": "3", "total": "6", "length": "3", "count": "3", "mean":
+    "3", "median": "2", "quantile": "2", "quartile": "3", "stdev": "1", "stdevp": "1", "varp": "1", "cov": "2", "covp": "1", "mad": "0.666667",
+    "corr": "1", "spearman": "1", "distance": "5", "midpoint": "(1, 2)", "repeat": "[7, 7, 7]", "erf": "0", "normaldist": "0.682689", "tdist":
+    "0.636783", "poissondist": "0.224042", "binomialdist": "0.375", "uniformdist": "0.25", "pdf": "0.398942", "cdf": "0.5", "inversecdf": "0"}

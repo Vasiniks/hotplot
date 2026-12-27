@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hotplot"
+version = "0.1.0"
+description = "Write Desmos graphs as readable files"
+requires-python = ">=3.10"
+
+[project.optional-dependencies]
+import = ["pillow"]
+
+[project.scripts]
+hotplot = "hotplot.__main__:main"
+
+[tool.setuptools]
+packages = ["hotplot", "hotplot.playground"]
+
+[tool.setuptools.package-data]
+"hotplot.playground" = ["page.html", "examples/*.plot", "examples/pictures/*"]

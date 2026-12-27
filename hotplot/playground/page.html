@@ -1,0 +1,159 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hotplot playground</title>
+<script src="https://www.desmos.com/api/v1.13/calculator.js?apiKey=dcb31709b452b1cf9dc26972add0fda6"></script>
+<style>
+:root{--bg:#1c292b;--panel:#263638;--line:#3a4d50;--text:#eef3f3;--dim:#a3b5b7;--blue:#7cc0ff;--orange:#ff9a1f;--green:#6fd6ab;--red:#ff8a82;--size:15px;--row:22px;--code:var(--size)/var(--row) Consolas,"Cascadia Mono",monospace}
+*{box-sizing:border-box}html,body{height:100%}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 "Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column}
+header{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:7px 12px;border-bottom:1px solid var(--line)}h1{font-size:17px;margin:0 8px 0 0}.framed h1{display:none}.gap{width:12px}
+button,select,input{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:5px 11px}button{cursor:pointer}button[aria-pressed=true]{background:var(--line);border-color:var(--dim)}button:hover{border-color:var(--dim)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:1px}[hidden]{display:none!important}
+#run{background:var(--orange);border-color:var(--orange);color:#10191a;font-weight:600}#saved{color:var(--dim);margin-left:auto}
+main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,var(--share,46%)) 9px minmax(0,1fr)}#left{display:flex;flex-direction:column;min-height:0;min-width:0}
+#split{background:var(--panel);cursor:col-resize;touch-action:none;display:grid;place-items:center;border:solid var(--line);border-width:0 1px}#split::after{content:'';width:3px;height:38px;border-radius:2px;background:var(--dim)}#split:hover,#split.on,#split:focus-visible{background:var(--orange);outline:0}#split:hover::after,#split.on::after{background:#10191a}
+#edit{position:relative;flex:1;min-height:0;overflow:auto;display:flex;align-items:flex-start}#side{min-height:100%;position:sticky;left:0;z-index:2;background:var(--bg);display:flex;flex:none}#nums,#their{color:#7f9396;text-align:right;padding:10px 8px 60px 12px;font:var(--code);white-space:pre;user-select:none}#their{color:var(--blue);padding-left:4px;padding-right:12px;min-width:28px}
+#pad{display:grid;flex:1;min-width:max-content;min-height:100%}#pad>*{grid-area:1/1}#pad pre,#pad textarea{margin:0;padding:10px 20px 60px 6px;font:var(--code);white-space:pre;tab-size:4;border:0;letter-spacing:0}
+#pad pre{pointer-events:none}#pad textarea{width:100%;height:100%;min-width:0;min-height:0;resize:none;overflow:hidden;background:none;color:transparent;caret-color:#fff;outline:0;border-radius:0}
+#pad textarea::selection{background:#4b6a7a}#pre .c{color:#8fa6a9}#pre .k{color:var(--orange)}#pre .s{color:var(--green)}#pre .n{color:var(--blue)}.v{font-style:italic}.o{color:#c9b0ff}.f{color:#f0d070}.h{color:#ff9ad5;text-decoration:underline dotted;text-underline-offset:3px}#pre .bad{background:#6b2f2c;display:inline-block;min-width:100%}
+#say{border-top:1px solid var(--line);padding:10px 14px;max-height:32%;overflow:auto;background:var(--panel)}#say button{display:block;width:100%;text-align:left;border:0;background:none;padding:3px 0;color:var(--red)}#say button b{color:var(--text)}#say .ok{color:var(--green)}#say .warn{color:var(--orange)}
+#help{border-top:1px solid var(--line);padding:8px 14px;max-height:55%;overflow:auto}dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 16px;margin:8px 0}dt{font:13px/20px Consolas,monospace;white-space:pre;color:var(--blue)}dd{margin:0;color:var(--dim)}
+#graph{min-height:0;min-width:0}
+@media(max-width:800px){main{grid-template-columns:1fr;grid-template-rows:minmax(0,var(--share,55%)) 11px minmax(0,1fr)}#split{cursor:row-resize;border-width:1px 0}#split::after{width:38px;height:3px}dl{grid-template-columns:1fr}dd{margin-bottom:6px}}
+#box{position:absolute;grid-area:auto!important;z-index:3;background:var(--panel);border:1px solid var(--dim);border-radius:6px;padding:3px;font:13px/22px Consolas,monospace;max-width:560px;box-shadow:0 6px 20px #0008;white-space:nowrap;overflow:hidden}#box [role=option]{display:flex;gap:18px;justify-content:space-between;padding:0 8px;border-radius:4px;cursor:pointer}#box span{color:var(--dim);overflow:hidden;text-overflow:ellipsis}#box .on{background:#44606a}#box .call{padding:0 8px;color:var(--dim)}#box .call b{color:#fff}
+#find{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 10px;border-bottom:1px solid var(--line);background:var(--panel)}#find input:not([type=checkbox]){width:9.5em;background:var(--bg)}#find label,#found,#speed{color:var(--dim)}#speed{padding:6px 14px;border-top:1px solid var(--line)}#film.on{background:#b3362e;border-color:#b3362e}.val{color:#7f9396;padding-left:2.5em;font-style:normal}
+#pad{position:relative}#blocks{position:absolute;inset:0;font:var(--code);pointer-events:none;overflow:hidden}
+#folds{font:calc(var(--size)*1.35)/var(--row) Consolas,"Cascadia Mono",monospace;white-space:pre;user-select:none;cursor:pointer;color:var(--dim);padding:10px 2px 60px;min-width:1.4em;text-align:center}#folds:hover{color:var(--text)}.fold{color:var(--dim);background:#3a4d50;border-radius:4px;padding:0 6px;margin-left:8px;font-style:normal}
+.more{color:transparent;background:#5a7478;border-radius:4px;position:relative}.more::after{content:'⋯';position:absolute;inset:0;color:#fff;text-align:center}.long{color:var(--dim);padding-left:1.5em;font-style:normal}
+#card{position:fixed;z-index:9;width:max-content;max-width:min(560px,92vw);max-height:60vh;overflow:auto;background:var(--panel);border:1px solid var(--dim);border-radius:9px;padding:11px 13px;box-shadow:0 10px 32px #000a}#card h2{font:600 16px/1.3 Consolas,monospace;margin:0;display:flex;gap:9px;align-items:center;flex-wrap:wrap}#card h2 .kind{font:13px/20px "Segoe UI",sans-serif;margin:0}#card p{margin:7px 0 0}#card .dim{color:var(--dim);font-size:13px}#card pre{margin:8px 0 0;padding:7px 10px;background:var(--bg);border-radius:6px;font:13px/20px Consolas,monospace;overflow:auto}#card pre .c{color:#8fa6a9}#card pre .k{color:var(--orange)}#card pre .s{color:var(--green)}#card pre .n{color:var(--blue)}#card button{margin:9px 8px 0 0;padding:3px 11px}#card .go{background:var(--orange);border-color:var(--orange);color:#10191a;font-weight:600}#card canvas{display:block;margin-top:8px;border-radius:6px;background:var(--bg)}
+.flash{position:absolute;right:0;left:0;pointer-events:none;border-radius:4px;background:#ffd76a;opacity:0;animation:flash 1.7s ease-out}@keyframes flash{0%,33%,66%{opacity:0}16%,50%{opacity:.5}83%{opacity:.35}100%{opacity:0}}@media(prefers-reduced-motion:reduce){.flash{animation:stay 1.7s}@keyframes stay{0%,80%{opacity:.35}100%{opacity:0}}}
+#blocks div,.kind{--c:#7cc0ff;background:color-mix(in srgb,var(--c) 11%,transparent);border-left:3px solid color-mix(in srgb,var(--c) 75%,transparent)}#blocks div{position:absolute;right:0;border-radius:3px 0 0 3px}.kind{display:inline-block;padding:0 9px;margin:2px 5px 2px 0;border-radius:3px;color:var(--text)}#blocks .function,.kind.function{--c:#f0d070}#blocks .color,.kind.color{--c:#ff6fb5}#blocks .action,.kind.action{--c:#ff8a3c}#blocks .shown,.kind.shown{--c:#5fdc9f}#blocks .note,.kind.note{--c:#93a5a8}#blocks .folder,.kind.folder{--c:#b79bff}</style></head><body>
+<header><h1>Hotplot playground</h1><select id="files" aria-label="Program"></select><button id="new">New</button>
+<form id="ask" hidden><input id="name" aria-label="Name of the new program" placeholder="Name" maxlength="60"> <button>Create</button></form>
+<button id="orig" hidden>Original</button><button id="tidy" title="Standard spacing and layout">Tidy up</button><button id="types" title="On: Tidy up writes in front of every name what it is (point P = ...), the standard. Off: it takes the words away" aria-pressed="true">Types</button><button id="run" title="Starts from the beginning (Ctrl+Enter)">Restart</button><button id="engine" title="Runs it in Hotplot's own engine, in a window of its own, without Desmos">Engine ↗</button><span class="gap"></span><button id="less" aria-label="Smaller text" title="Smaller text (Ctrl + mouse wheel)">A−</button><button id="more" aria-label="Larger text" title="Larger text (Ctrl + mouse wheel)">A+</button><button id="helps" aria-pressed="false">Help</button><span class="gap"></span><button id="foldAll" title="Folds every block, or opens all (one: the arrow beside it, or Ctrl+Shift+[ and ])">Fold all</button><button id="tints" title="Tints each block by what it is; the key is under Help">Blocks</button><button id="values" title="What each line is worth, beside it">Values</button><button id="fast" title="How fast the graph runs">Speed</button><button id="film" title="A video of the graph, into your downloads">Record</button><button id="list" aria-pressed="false">Formulas</button><button id="copy">Copy</button><span id="saved" role="status"></span></header>
+<main><div id="left"><div id="find" hidden><input id="what" aria-label="Find" placeholder="Find"><button id="prev" aria-label="Previous">↑</button><button id="next" aria-label="Next">↓</button><input id="by" aria-label="Replace by" placeholder="Replace by"><button id="swap">Replace all</button><label id="whole"><input type="checkbox" id="words"> whole words</label><span id="found" role="status"></span><button id="shut" aria-label="Close">×</button></div><div id="edit"><div id="side" aria-hidden="true"><div id="nums" title="Line of your program"></div><div id="folds" title="Fold or open"></div><div id="their" title="Its number in Desmos’s own list"></div></div><div id="pad"><pre id="pre" aria-hidden="true"></pre><textarea id="code" aria-label="Your program" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea></div></div>
+<div id="speed" hidden></div><div id="say" role="status"></div>
+<div id="help" hidden><dl>
+<dt><span class="o">number</span> money = 4</dt><dd>A value. The word in front says what it is: <code>number</code>, <code>point</code>, <code>color</code>, <code>shape</code>, with an s for a list of them, <code>fcn</code>, <code>action</code>. That is the standard, but leave it out while you type: <b>Tidy up</b> writes it. The <b>Types</b> button turns that off.</dd>
+<dt>    <span class="o">slider</span>: 0 to 10</dt><dd>Under it, one step further in: makes it a slider. All options stand like this, one a line.</dd>
+<dt>canBuy = money >= 3</dt><dd>A formula: always up to date.</dd>
+<dt>area2(r) = pi * r^2</dt><dd>A function.</dd>
+<dt>p = (1, 2)
+    show: yes
+    color: red</dt><dd>Shows it. Without <code>show</code> it is only calculated.</dd>
+<dt>y = sin(x)</dt><dd>A curve or an equation is always shown. <code>show: no</code> hides it.</dd>
+<dt>"flower": [(k, k^2) for k in [1...9]]</dt><dd>Something shown that needs no name, only a title.</dd>
+<dt>total2 = sum
+    lower: k = 1
+    upper: 10
+    of: k^2</dt><dd>Also <code>product</code> and <code>integral</code>; in one line: <code>sum(k = 1, 10, k^2)</code>. Enter after <code>= sum</code> fills in the lines.</dd>
+<dt>Blocks</dt><dd><span class="kind">value</span><span class="kind function">function</span><span class="kind color">colour</span><span class="kind action">action</span><span class="kind shown">shown in the graph</span><span class="kind note">note</span><span class="kind folder">folder</span></dd>
+<dt>▾</dt><dd>Beside the line numbers: folds a block or a whole folder; ▸ opens it. A click on its name does the same. Lists of more than ten show their first three; a click on ⋯ opens them. Ctrl+Shift+[ and ] do the same where the cursor is.</dd>
+<dt>Engine ↗</dt><dd>Runs the program in Hotplot’s own engine, in a window of its own: no Desmos, much faster. Space stops and starts the ticker, Escape closes it. It can’t zoom or drag points yet.</dd>
+<dt>Hover</dt><dd>Rest the mouse on any word (or double-click it): what it is, its value, where it comes from. <b>→ Show me</b> goes there.</dd>
+<dt>Tab, F12, F2</dt><dd>Tab takes the suggested word. F12 or Ctrl+click goes to where a name is defined. F2 renames it everywhere.</dd>
+<dt>Ctrl+F, D, /</dt><dd>Find and replace; double the line; make it a comment or not. Alt+↑ and Alt+↓ move it.</dd>
+<dt>Paste</dt><dd>Formulas copied from Desmos turn into Hotplot.</dd>
+<dt>"any words"</dt><dd>A text by itself is a note in the graph.</dd>
+<dt>\phi</dt><dd>Turns into φ while you type; so do the other Greek letters, <code>\le</code>, <code>\pi</code> …</dd>
+<dt>12  7</dt><dd>Beside the code: the line of your program, and in blue its number in Desmos’s own list.</dd>
+<dt>f(x) =
+    half = x / 2
+    half * (half + 1)</dt><dd>A longer function in steps. The last line is its value.</dd>
+<dt>a = 1 + 2 \
+    + 3</dt><dd>\ at the end of a line: it goes on in the next one, also inside a text.</dd>
+<dt>"one\ntwo"</dt><dd>\n in a text starts a new line.</dd>
+<dt>if a and not b then 1 else 0</dt><dd>A choice inside a formula.</dd>
+<dt>action buy
+    if canBuy
+        money -> money - 3</dt><dd>Things that happen. Every line uses the values from before the action.</dd>
+<dt>click: buy</dt><dd>Under something drawn: what a click on it does.</dd>
+<dt>ticker
+    <span class="o">period</span>: 20
+    clock -> clock + dt</dt><dd>Runs again and again. At most once in 20 ms here; <code>0.5 s</code> works, too. dt is the time since the last run, in ms.</dd>
+<dt>label: "${money} coins"</dt><dd>Text with a value in it.</dd>
+<dt>[k^2 for k in [1...5]]</dt><dd>A list. Lists count from 1.</dd>
+<dt>Shop
+    price = 3</dt><dd>A folder: a name (or a "text") alone on its line, with things under it. The word <code>folder</code> may stand in front.</dd>
+<dt>folder "Shop"
+    showInFront: no
+    hideFromStudents: no</dt><dd>Keeps things together. What is in it stands four spaces further in. Enter fills in its options; leave out what you don’t need.</dd>
+<dt><span class="f">floor</span>(2.7)</dt><dd>Desmos’s own functions are yellow.</dd>
+<dt><span class="h">hypot</span>(3, 4)</dt><dd>Pink and dotted: one of 60 hidden Desmos functions, that can’t be typed there. See the example “Hidden functions”.</dd>
+<dt># words</dt><dd>A comment.</dd></dl></div></div><div id="split" role="separator" tabindex="0" aria-label="Width of the code" aria-valuemin="15" aria-valuemax="85" title="Drag to resize; double-click to reset"></div><div id="graph"></div></main>
+<script>
+const $=i=>document.getElementById(i),code=$('code'),post=async(u,d)=>{const r=await fetch(u,{method:'POST',body:JSON.stringify(d)}),j=await r.json();if(!r.ok)throw new Error(j.error);return j};
+const calc=Desmos.Calculator($('graph'),{actions:true,expressionsCollapsed:true,border:false});
+let types={},places={},name='',graph=null,bad=new Set(),turn=0,timer=0,saving=Promise.resolve();
+const esc=s=>s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const words="WORDS",calls=l=>`\\b(?:${l.join('|')})\\b(?=\\s*\\()`;
+const parts=new RegExp(`(#.*$)|("(?:[^"\\\\]|\\\\.)*(?:"|\\\\\\s*$)?)|\\b(folder|var|fcn|draw|image|action|every(?= +tick\\b)|tick(?= *$)|ticker(?=[ \uE000-\uF8FF]*(?:#.*)?$)|if|then|else|and|or|not|for|in|with|when|match|table|record|enum|include|raw|latex|json|yes|no|to|sum|product|integral|(?<=^ *)(?:number|numbers|list|point|points|color|colors|shape|shapes)(?= +[A-Za-z_\u0370-\u03ff][^=]*=))\\b|(\\b\\d+(?:\\.\\d+)?|[πτθ∞](?![A-Za-z0-9_])|\\b(?:${words.values.join('|')})\\b(?!\\s*:))|(${calls(words.desmos)})|(${calls(words.hidden)})|(^ *(?:${words.options.join('|')})(?=\\s*:))|(\\.\\.\\.?|->)|([${words.letters}][A-Za-z0-9_]*)`,'g');
+const colours=(L,own)=>{let inText=false;return L.map(l=>{let o='',k=0;const put=(c,t)=>{o+=c?`<span class="${c}">${esc(t)}</span>`:esc(t)};
+if(inText){const t=l.match(/^(?:[^"\\]|\\.)*(?:"|\\\s*$)?/)[0];put('s',t);k=t.length;inText=/\\\s*$/.test(t)}
+parts.lastIndex=k;for(let m;(m=parts.exec(l));){put('',l.slice(k,m.index));k=m.index+m[0].length;put(m[1]?'c':m[2]?'s':m[9]&&l[m.index-1]==='.'&&words.desmos.includes(m[0])?'f':own.has(m[0])||m[9]?'v':m[3]?'k':m[4]?'n':m[5]?'f':m[6]?'h':m[7]?'o':'k',m[0]);if(m[2])inText=/^"(?:[^"\\]|\\.)*\\\s*$/.test(m[2])}
+put('',l.slice(k));return o})};
+const paint=()=>{const L=code.value.split('\n'),real=lineNumbers(L),all=full(),own=new Set([...all.matchAll(/^ *(?:draw +)?(?:var +|fcn +|action +|(?:number|numbers|list|point|points|color|colors|shape|shapes) +)?([^\s\d\W]\w*|[^\x00-\x7f]\w*) *(?:\([^()]*\))? *=/gm)].map(m=>m[1]));let nth=0;$('pre').innerHTML=colours(L,own).map((o,i)=>{const l=L[i];let long='';o=o.replace(MARK,c=>!folds.has(c)?c:isBlock(c)?`<span class="fold" data-nth="${nth++}">⋯ ${lines(folds.get(c))-1} ${lines(folds.get(c))===2?'line':'lines'}</span>`:(long+=` ⋯ ${longLists(expand(l)).map(x=>x[2]).join(', ')} in the list`,`<span class="more" data-nth="${nth++}">${c}</span>`))+(long&&`<span class="long">${[...new Set(long.split(' ⋯ ').slice(1))].join(', ')}</span>`)+`<span class="val" data-line="${real[i]}"></span>`;return [...bad].some(n=>n>=real[i]&&n<real[i+1])?`<span class="bad">${o}&nbsp;</span>`:o}).join('\n')+'\n';$('nums').textContent=real.slice(0,-1).join('\n');foldSigns(L);
+$('their').textContent=lines(all)===places.of?L.map((_,i)=>{const p=places[real[i]];return p?p[0]===p[1]?p[0]:p.join('–'):''}).join('\n'):'';if(window.toolsReady){tint();beside()}};
+// text size, and the bar between code and graph; both are remembered
+let size=+localStorage.hotplotSize||15;const row=()=>Math.round(size*22/15);
+const scale=n=>{size=Math.min(28,Math.max(10,n));localStorage.hotplotSize=size;const r=document.documentElement.style;r.setProperty('--size',size+'px');r.setProperty('--row',row()+'px')};scale(size);
+$('less').onclick=()=>scale(size-1);$('more').onclick=()=>scale(size+1);$('edit').addEventListener('wheel',e=>{if(e.ctrlKey){e.preventDefault();scale(size-Math.sign(e.deltaY))}},{passive:false});
+if(parent!==window)document.body.classList.add('framed');
+$('helps').onclick=()=>{$('help').hidden=!$('help').hidden;$('helps').setAttribute('aria-pressed',!$('help').hidden)};
+{const bar=$('split'),main=bar.parentElement,put=n=>{if(n==null){delete localStorage.hotplotShare;main.style.removeProperty('--share')}else{n=Math.min(85,Math.max(15,n));localStorage.hotplotShare=n;main.style.setProperty('--share',n+'%');bar.setAttribute('aria-valuenow',Math.round(n))}};
+const at=e=>{const m=main.getBoundingClientRect();return innerWidth<=800?(e.clientY-m.top)/m.height*100:(e.clientX-m.left)/m.width*100};
+if(localStorage.hotplotShare)put(+localStorage.hotplotShare);
+bar.onpointerdown=e=>{e.preventDefault();bar.setPointerCapture(e.pointerId);bar.classList.add('on')};bar.onpointermove=e=>{if(bar.hasPointerCapture(e.pointerId))put(at(e))};bar.onlostpointercapture=()=>bar.classList.remove('on');
+bar.ondblclick=()=>put(null);bar.onkeydown=e=>{const d={ArrowLeft:-2,ArrowUp:-2,ArrowRight:2,ArrowDown:2}[e.key];if(d){e.preventDefault();put((+localStorage.hotplotShare||46)+d)}}}
+// the box you type in lies exactly over the coloured text: it never scrolls by itself, #edit does
+code.addEventListener('scroll',()=>{code.scrollTop=code.scrollLeft=0});
+const follow=()=>{const t=code.value.slice(0,code.selectionEnd),n=t.split('\n').length,E=$('edit'),top=10+(n-1)*row(),x=$('side').offsetWidth+6+(t.length-t.lastIndexOf('\n')-1)*size*.55;
+if(top<E.scrollTop)E.scrollTop=top-10;else if(top+2*row()>E.scrollTop+E.clientHeight)E.scrollTop=top+2*row()-E.clientHeight;
+if(x+30>E.scrollLeft+E.clientWidth)E.scrollLeft=x+60-E.clientWidth;else if(x-$('side').offsetWidth-20<E.scrollLeft)E.scrollLeft=Math.max(0,x-$('side').offsetWidth-60)};
+const go=line=>{const at=reveal(full().split('\n').slice(0,line-1).join('\n').length+(line>1?1:0));code.focus();code.setSelectionRange(at,at);$('edit').scrollTop=Math.max(0,(code.value.slice(0,at).split('\n').length-6)*row())};
+const line=(cls,text)=>{const p=document.createElement('div');p.className=cls;p.textContent=text;return p};
+const tell=r=>{$('say').replaceChildren(...(r.mistakes?r.mistakes.map(m=>{const b=document.createElement('button');if(m.line){const s=document.createElement('b');s.textContent=`Line ${m.line}: `;b.append(s);b.onclick=()=>go(m.line)}b.append(m.text);return b})
+:[line('ok',r.count?`Running: ${r.count} Desmos items.`:'Nothing here yet. Write something above.'),...(r.hidden.length?[line('','Uses hidden Desmos functions: '+r.hidden.join(', ')+'. Don\u2019t edit those lines inside Desmos, they would break.')]:[]),...r.notes.map(w=>line('warn',w)),...r.warnings.map(w=>line('warn','Slow: '+w))]))};
+async function run(){const me=++turn;let r;try{r=await post('compile',{text:lastText=full()})}catch(e){return $('say').replaceChildren(line('warn','The playground\u2019s server doesn\u2019t answer. Is it still running?'))}
+if(me!==turn)return;bad=new Set((r.mistakes||[]).map(m=>m.line));tell(r);if(r.types)types=r.types;if(r.places)places={...r.places,of:lines(full())};paint();if(r.graph){const same=graph&&JSON.stringify(graph.graph)===JSON.stringify(r.graph.graph),v=calc.graphpaperBounds.mathCoordinates;graph=r.graph;forget();calc.setState(graph);if(same)calc.setMathBounds({left:v.left,right:v.right,bottom:v.bottom,top:v.top})}}
+// what only Desmos notices (a list where a number is needed, for one)
+let quiet=0;calc.observe('expressionAnalysis',()=>{clearTimeout(quiet);quiet=setTimeout(()=>{if(!graph||bad.size)return;const a=calc.expressionAnalysis,m=new Map(graph.expressions.list.map(e=>[e.id,e]));$('say').querySelectorAll('.desmos').forEach(x=>x.remove());
+for(const i in a)if(a[i].isError&&m.has(i)){const e=m.get(i);$('say').append(line('warn desmos',`Desmos doesn\u2019t accept ${e.title||e.name||i.replace(/^src-/,'').replace(/-/g,' ')}: ${a[i].errorMessage}`))}},500)});
+const save=()=>{const n=name,t=full();return saving=saving.then(()=>post('save',{name:n,text:t})).then(()=>{if(n===name)$('saved').textContent='Saved'},e=>{$('saved').textContent='Not saved: '+e.message})};
+let dirty=false;code.addEventListener('keyup',e=>{if(/^(Arrow|Home|End|Page)/.test(e.key))follow()});
+let lastText=null;const changed=()=>{if(full()===lastText&&!dirty){paint();return keepFolds()}follow();dirty=true;$('saved').textContent='';paint();clearTimeout(timer);timer=setTimeout(()=>{dirty=false;run();save().then(()=>fill())},450)};
+// \phi turns into φ as soon as no longer word can come of it (\sin waits: it may become \sinh)
+const sign=over=>{const s=code.selectionStart,v=code.value,l=v.slice(v.lastIndexOf('\n',s-1)+1,s),m=l.match(/\\([A-Za-z]+)$/);
+if(!m||s!==code.selectionEnd||!Object.hasOwn(words.signs,m[1])||/["#]/.test(l.replace(/"(?:[^"\\]|\\.)*"/g,''))||!over&&Object.keys(words.signs).some(w=>w!==m[1]&&w.startsWith(m[1])))return;
+code.setSelectionRange(s-m[0].length,s);document.execCommand('insertText',false,words.signs[m[1]])};
+code.addEventListener('input',e=>{if(e.inputType==='insertText')sign(false)});
+code.addEventListener('keydown',e=>{if(!e.ctrlKey&&!e.metaKey&&(e.key==='Enter'||e.key==='Tab'||e.key.length===1&&!/[A-Za-z]/.test(e.key)))sign(true)});
+code.addEventListener('input',changed);
+code.addEventListener('keydown',e=>{const put=t=>{e.preventDefault();document.execCommand('insertText',false,t)},s=code.selectionStart,v=code.value,from=v.lastIndexOf('\n',s-1)+1;
+if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();run()}
+else if(e.key==='Tab'&&!e.ctrlKey&&!e.altKey){const end=code.selectionEnd;if(!e.shiftKey&&s===end)return put(' '.repeat(4-(s-from)%4));e.preventDefault();const to=v.indexOf('\n',end>s?end-1:end),stop=to<0?v.length:to,t=v.slice(from,stop).split('\n').map(l=>e.shiftKey?l.replace(/^ {1,4}/,''):l&&'    '+l).join('\n');code.setSelectionRange(from,stop);document.execCommand('insertText',false,t);code.setSelectionRange(from,from+t.length)}
+else if(e.key==='Enter'){const l=v.slice(from,s),sp=l.match(/^ */)[0],head=l.match(/^ *(folder|image) +"[^"]*" *$/),to=v.indexOf('\n',s),rest=to<0?'':v.slice(to+1),in_=sp+'    ',big=l.match(/= *(sum|product|integral) *$/);
+if(/^ *ticker *$/.test(l)&&s===code.selectionEnd&&(to<0?v.length:to)===s&&!/^ +\S/.test(rest))return put(`\n${in_}period: 20\n${in_}`);
+
+if(big&&s===code.selectionEnd&&(to<0?v.length:to)===s&&!/^\s*lower *:/.test(rest)){put(`\n${in_}lower: ${big[1]==='integral'?'t = 0':'k = 1'}\n${in_}upper: \n${in_}of: `);const at=code.selectionStart-in_.length-5;return code.setSelectionRange(at,at)}
+
+if(head&&s===code.selectionEnd&&(to<0?v.length:to)===s&&!/^\s*\S/.test(rest.split('\n').find(x=>x.trim())?.startsWith(in_)?'x':''))return put('\n'+{folder:['open: no','hidden: no','showInFront: no','hideFromStudents: no',''],image:['picture: ""','center: (0, 0)','width: 2','height: 2']}[head[1]].map(x=>in_+x).join('\n'));put('\n'+sp+(/^\s*(folder|action|every|ticker|if|else|when|match|table|enum|image)\b(?!.*(->|=|\bthen\b))|= *$/.test(l)?'    ':''))}
+else if(e.key==='Backspace'&&s===code.selectionEnd&&s&&['()','[]','""'].includes(v.slice(s-1,s+1))){e.preventDefault();code.setSelectionRange(s-1,s+1);document.execCommand('delete')}
+else if(e.key==='Backspace'&&s===code.selectionEnd&&s>from&&(s-from)%4===0&&/^ +$/.test(v.slice(from,s))){e.preventDefault();code.setSelectionRange(s-4,s);document.execCommand('delete')}
+else if(!e.ctrlKey&&!e.altKey&&!e.metaKey&&')]"'.includes(e.key)&&s===code.selectionEnd&&v[s]===e.key){e.preventDefault();code.setSelectionRange(s+1,s+1)}
+else if(!e.ctrlKey&&!e.altKey&&!e.metaKey&&'(["'.includes(e.key)){const z=code.selectionEnd,inside=v.slice(s,z),shut={'(':')','[':']','"':'"'}[e.key],line=v.slice(from,s).replace(/"[^"]*"/g,'');
+if(!/["#]/.test(line)&&(z>s||!v[z]||/[\s)\],]/.test(v[z]))){put(e.key+inside+shut);code.setSelectionRange(s+1,s+1+inside.length)}}
+else if(e.key==='Escape')$('run').focus()});
+async function fill(){const f=await(await fetch('files')).json(),group=(t,ns)=>{const g=document.createElement('optgroup');g.label=t;for(const n of ns){const o=new Option(n+(f.changed.includes(n)?' (changed)':''),n);g.append(o)}return g};
+if(name&&!f.mine.includes(name)&&!f.examples.includes(name))f.mine.push(name);$('files').replaceChildren(...(f.mine.length?[group('Yours',f.mine)]:[]),group('Examples',f.examples));if(name)$('files').value=name;$('orig').hidden=!f.changed.includes(name);return f}
+async function open(n){if(dirty){clearTimeout(timer);dirty=false;await save()}const r=await post('read',{name:n});name=n;folds.clear();code.value=arrange(r.text,keptFolds(n));bad.clear();graph=null;$('saved').textContent='';$('edit').scrollTop=0;localStorage.hotplotLast=n;paint();await fill();run()}
+$('files').onchange=e=>open(e.target.value);$('run').onclick=run;$('engine').onclick=async()=>{const b=$('engine');b.disabled=true;$('saved').textContent='Opening the engine …';const r=await post('engine',{text:full()}).catch(()=>({error:'the server is not there'}));b.disabled=false;$('saved').textContent=r.error?'Engine: '+r.error:'Running in its own window'};$('new').onclick=()=>{$('ask').hidden=!$('ask').hidden;if(!$('ask').hidden)$('name').focus()};
+$('ask').onsubmit=async e=>{e.preventDefault();const n=$('name').value.trim(),f=await(await fetch('files')).json();if([...f.mine,...f.examples].some(x=>x.toLowerCase()===n.toLowerCase()))return $('saved').textContent='There is already a program with that name.';
+try{await post('save',{name:n,text:`folder "${n}"\n    `})}catch(x){return $('saved').textContent=x.message}$('ask').hidden=true;$('name').value='';await open(n);code.focus();code.setSelectionRange(code.value.length,code.value.length)};
+$('orig').onclick=async()=>{const r=await post('read',{name,original:true});code.focus();code.select();document.execCommand('insertText',false,arrange(r.text,new Set()))};      // Ctrl+Z brings yours back
+const typesOn=()=>$('types').getAttribute('aria-pressed')==='true',setTypes=on=>{$('types').setAttribute('aria-pressed',on);try{localStorage.hotplotTypes=on}catch{}};setTypes((()=>{try{return localStorage.hotplotTypes!=='false'}catch{return true}})());
+const tidyUp=async types=>{const r=await post('tidy',{text:full(),types});if(r.error)return $('saved').textContent=`Not tidied. Line ${r.line}: ${r.error}`;if(r.text===full())return $('saved').textContent='Already tidy';const top=$('edit').scrollTop,at=code.value.slice(0,code.selectionStart).split('\n').length,t=arrange(r.text,foldedHeads());code.focus();code.select();document.execCommand('insertText',false,t);{const L=code.value.split('\n'),p=L.slice(0,at-1).join('\n').length+(at>1?1:0);code.setSelectionRange(p,p)};$('edit').scrollTop=top;$('saved').textContent=types===null?'Tidied':types?'Every name says what it is':'Types taken away'};
+$('tidy').onclick=()=>tidyUp(typesOn()?true:null);$('types').onclick=()=>{setTypes(!typesOn());tidyUp(typesOn())};
+let shown=false;$('list').onclick=()=>{shown=!shown;calc.updateSettings({expressionsCollapsed:!shown});$('list').setAttribute('aria-pressed',shown)};
+$('copy').onclick=async()=>{if(!graph)return;await navigator.clipboard.writeText(`Calc.setState(${JSON.stringify(graph)})`);$('saved').textContent='Copied. On desmos.com/calculator press F12, choose Console, paste, press Enter.'};
+addEventListener('beforeunload',()=>{if(dirty)navigator.sendBeacon('save',JSON.stringify({name,text:full()}))});
+addEventListener('load',()=>fill().then(f=>open([...f.mine,...f.examples].includes(localStorage.hotplotLast)?localStorage.hotplotLast:f.examples[0])));
+</script>
+<script src="tools.js"></script><script>window.toolsReady=true</script></body></html>

@@ -1,0 +1,608 @@
+"""The source of a project -> its graph.
+
+source -> checks (check.py) -> the graph with its kept names and places (memory.json: ids, places, how a formula was
+spelled) -> the tools of "builds" -> the places of the source, and the names of the source if project.json says so.
+"""
+import base64
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+from .signs import LETTER, for_desmos, write_greek
+from . import syntax
+from .check import check, overwritten, slow
+from .formula import normal, read, show
+from .fragile import FRAGILE
+from .graphs import FORMULAS, Kinds, save, spots
+from .groups import apart, joined
+from .names import Locals, desmos
+from .project import Project
+from .rename import rename
+from .short import expand_all
+from .steps import Cannot, merged, nested
+from .tree import children, each_formula, is_action, over
+from .tree import rename as rename_tree
+
+FIELD_OF = {"color": "colorLatex", "hideFromStudents": "secret", "showInFront": "inFrontOfEverything"}                            # the property of the source that Desmos calls otherwise
+WORD = re.compile(r"\$\[([A-Za-z][A-Za-z0-9]*)\]|\$([A-Za-z][A-Za-z0-9]*)")            # names in notes
+IN_LABEL = re.compile(rf"\$\{{([{LETTER}][A-Za-z0-9]*)\}}")                                 # names in labels and in json
+LOOK = ("color", "pointSize", "lineWidth", "pointStyle", "lineStyle", "fill")
+FREE = set("exytr")                                           # letters that mean something to Desmos by themselves
+
+
+def bound(x):
+    """the names of the loops, steps and `with` in a formula"""
+    out = {n for n, _ in x[2]} if x[0] in ("for", "with") else set()
+    return out.union(*map(bound, children(x)))
+
+
+def products(x, values):
+    """size(a + 1)^2 with a value `size`: size * (a + 1)^2. What can be read in two ways stays, and check.py says so"""
+    def is_one(y):
+        return y[0] == "call" and y[1] in values and y[2]
+
+    def go(y, whole=True):
+        if whole and y[0] == "op" and y[1] == "^" and is_one(y[2]):
+            return ("op", "*", ("name", y[2][1]), ("op", "^", inside(y[2]), go(y[3])))
+        if whole and is_one(y):
+            return ("op", "*", ("name", y[1]), inside(y))
+        if y[0] == "op" and y[1] in ("/", "^"):
+            return (*y[:2], go(y[2], y[1] == "/"), go(y[3], False))
+        return over(y, lambda z: go(z, y[0] not in ("at", "member")))
+
+    def inside(y):
+        xs = [go(z) for z in y[2]]
+        return xs[0] if len(xs) == 1 else ("group", xs)
+    return go(x)
+
+
+def unseen(decls):
+    """notes: a look for something that isn't shown, and the old way to say that it is"""
+    out = [f"{d['file']}:{d['line']}: {d['name']} has a {k}, but isn't shown: `show: yes` under it shows it" for d in decls
+           if d["kind"] == "define" and not d.get("shown") and "label" not in d["fields"] for k in LOOK if k in d["fields"]]
+    return out + [f"{d['file']}:{d['line']}: instead of `draw`, write `show: yes` under the name (Tidy up does it)" for d in decls if d.get("old")][:1]
+
+
+class Refused(SystemExit):
+    pass
+
+
+def named(d):
+    """is it a definition others can read or run?"""
+    return d["kind"] == "define" or d["kind"] == "action" and not d.get("nameless")
+
+
+def hidden_used(decls):
+    """the hidden functions of Desmos the source calls, sorted"""
+    found = set()
+
+    def look(x):
+        if x[0] == "call" and x[1][0] == "\\" and x[1][1:] in FRAGILE:
+            found.add(x[1][1:])
+        for y in children(x):
+            look(y)
+        return x
+    for d in decls:
+        each_formula(d, look)
+    return sorted(found)
+
+
+def written_in(x):
+    """the names a tree writes with ->  (held.price is heldPrice)"""
+    out = {joined(*x[1].split(".")) if "." in x[1] else x[1]} if x[0] == "set" else set()
+    return out.union(*map(written_in, children(x)))
+
+
+def load(project):
+    """every declaration of the source in order (d["home"]: its folder or None); the ticker or None; graph.json"""
+    decls, tickers = [], []
+
+    def file(name, asked):
+        path = project.path(name)
+        if name in seen or not os.path.exists(path):
+            raise Refused(f"{asked}: " + ("included twice: " if name in seen else "no such file: ") + name)
+        seen.add(name)
+        try:
+            walk([y for d in syntax.read(Path(path).read_text("utf-8"), name) for y in apart(d)], None)
+        except syntax.SourceError as e:
+            raise Refused(str(e))
+
+    def walk(ds, home):
+        for d in ds:
+            at = f"{d['file']}:{d['line']}"
+            if d["kind"] == "include":
+                if home:
+                    raise Refused(f"{at}: include stands outside of folders")
+                file(d["name"], at)
+            elif d["kind"] == "every":
+                tickers.append(d)
+                if len(tickers) > 1:
+                    raise Refused(f"{at}: a second `ticker` (Desmos has one; the first: {tickers[0]['file']}:{tickers[0]['line']})")
+            else:
+                d["home"] = home
+                decls.append(d)
+                if d["kind"] == "folder":
+                    if home:
+                        raise Refused(f"{at}: a folder inside a folder (Desmos has none)")
+                    walk(d["items"], d)
+
+    seen = set()
+    file("main.plot", "project")
+    defined = {d["name"] for d in decls if named(d)}
+    ours = defined & set(FRAGILE)
+    if ours:                                                  # a definition called hypot: hypot(3, 4) means that one
+        def give_back(x):
+            x = over(x, give_back) if isinstance(x, tuple) else x
+            return ("call", x[1][1:], x[2]) if isinstance(x, tuple) and x[0] == "call" and x[1][1:] in ours else x
+        for d in decls + tickers:
+            each_formula(d, give_back)
+    for d in decls:                                           # color: red is Desmos's red, unless red is defined here
+        c = d.get("fields", {}).get("color")
+        if c and c[0] == "name" and c[1] in syntax.COLORS and c[1] not in defined:
+            d["fields"]["color"] = syntax.COLORS[c[1]]
+    actions, found = {d["name"] for d in decls if d["kind"] == "action" and named(d)}, True
+    while found:                                              # stop = reset   does something when reset does
+        found = [d for d in decls if d["kind"] == "define" and not d.get("shown") and is_action(d["body"], actions - set(d.get("params") or ()))]
+        for d in found:
+            d["kind"] = "action"
+            actions.add(d["name"])
+    values = {d["name"] for d in decls if d["kind"] == "define" and d.get("params") is None}
+    for d in decls + tickers:                                 # size(a + 1) with a value `size` is a product, as in Desmos
+        own = set(d.get("params") or ())
+        each_formula(d, lambda x: own.update(bound(x)) or x)
+        each_formula(d, lambda x: products(x, values | own))
+    changing = set()                                          # what an action writes can change, whether or not it says `var`
+    for d in decls + tickers:
+        each_formula(d, lambda x: changing.update(written_in(x)) or x)
+    for d in decls:
+        if d["kind"] == "define" and d["name"] in changing and not d.get("var") and d.get("params") is None and \
+                (d.get("group") or ("",))[0] != "enum":
+            d["var"] = "found"
+    path = project.path("graph.json")
+    if os.path.exists(path):
+        rest = json.loads(Path(path).read_text("utf-8"))
+    else:
+        rest = {"version": 11, "graph": {"viewport": {"xmin": -10, "ymin": -10, "xmax": 10, "ymax": 10}}, "expressions": None}
+    return decls, tickers[0] if tickers else None, rest
+
+
+class Builder:
+    """declarations -> items of the graph, with the names and ids memory.json has for them"""
+
+    def __init__(self, project, decls, memory):
+        self.project, self.memory, self.decls = project, memory, decls
+        self.was = {x["key"]: x for x in memory["items"] if "key" in x}
+        self.names, self.locals = {}, {}
+        for d in decls:
+            for n in [d["name"]] if named(d) else d.get("defines", ()):
+                self.names[n] = memory["names"].get(n) or desmos(n)
+        self.fns = {self.names[d["name"]] for d in decls if d.get("params") is not None}
+        self.count, self.ids = {}, {}
+        self.local = Locals({*self.names.values(), *(old for own in memory["locals"].values() for old in own.values())})
+
+    def key(self, d):
+        """what memory.json knows a declaration by"""
+        k, name = d["kind"], d.get("name")
+        if named(d):
+            return name
+        if name is None:                                      # a note, a drawing without a title: by what it says
+            name = "#" + hashlib.sha1((d["text"] if k == "note" else repr(d["body"])).encode()).hexdigest()[:12]
+        base = f"{k}:{name}"
+        self.count[base] = self.count.get(base, 0) + 1
+        return base if self.count[base] == 1 else f"{base}:{self.count[base]}"
+
+    def id(self, key):
+        if key in self.was:
+            return self.was[key]["id"]
+        if key in self.ids:
+            return self.ids[key]
+        base = i = "src-" + re.sub(r"[^A-Za-z0-9]+", "-", key).strip("-")
+        k = 2
+        while i in self.ids.values():
+            i, k = f"{base}-{k}", k + 1
+        self.ids[key] = i
+        return i
+
+    def old(self, key):
+        """source name -> graph name inside one declaration"""
+        mine = self.memory["locals"].get(key, {})
+        used = self.locals.setdefault(key, {})
+
+        def f(n):
+            if n in mine:
+                used[n] = mine[n]
+                return mine[n]
+            if n in self.names:
+                return self.names[n]
+            if n in FREE:
+                return n
+            used[n] = self.local((key, n), n)
+            return used[n]
+        return f
+
+    def words(self, text):
+        """$name and $[name] of a note"""
+        def f(m):
+            n = self.names.get(m.group(1) or m.group(2))
+            return m.group() if n is None else n if m.group(1) else n.replace("{", "").replace("}", "")
+        return WORD.sub(f, text)
+
+    def label(self, text):
+        """${name} of a label"""
+        def f(m):
+            n = self.names.get(m.group(1).replace("_", ""))
+            return m.group() if n is None else "${" + write_greek(n).replace("{", "").replace("}", "") + "}"
+        return re.sub(rf"\$\{{([{LETTER}]_[A-Za-z0-9]+|[{LETTER}][A-Za-z0-9]*)\}}", f, text)
+
+    def inside(self, where, f):
+        """json from the source: ${name} in its formulas"""
+        where = json.loads(json.dumps(where))
+        for d, k in spots(where):
+            d[k] = IN_LABEL.sub(lambda m: f(m.group(1)), d[k])
+        return where
+
+    def item(self, d, key):
+        k, w, f = d["kind"], self.was.get(key, {}), self.old(key)
+        at = f"{d.get('file')}:{d.get('line')}"
+        fields = dict(d.get("fields") or {})
+        e = {"id": self.id(key)}
+        if k == "folder":
+            e.update(type="folder", title=d["name"])
+            if fields.get("open", ("json", False)) == ("json", False):
+                e["collapsed"] = True
+            elif "collapsed" in w:
+                e["collapsed"] = w["collapsed"]
+            fields.pop("open", None)
+            fields = {x: v for x, v in fields.items() if v != ("json", False) or FIELD_OF.get(x, x) in w.get("order", "").split(",")}      # `no` is what Desmos does anyway
+        elif k == "note":
+            e.update(type="text", text=self.words(d["text"]))
+        elif k == "raw":
+            e.update(self.inside(d["json"], f))
+        elif k == "image":
+            e.update(type="image", name=w.get("name") or self.label(d["name"]), image_url=self.picture(fields.pop("picture", None), d, at))
+            for x in ("center", "width", "height"):
+                if x not in fields:
+                    raise Refused(f"{at}: image \"{d['name']}\" has no {x}")
+            if "click" not in fields and "inert" not in fields:
+                e["disableGraphInteractions"] = True
+            if "inert" in fields:
+                v = fields.pop("inert")[1]
+                if v is not None:
+                    e["disableGraphInteractions"] = v
+        else:
+            head = self.names[d["name"]] if named(d) else ""
+            if d.get("params") is not None:
+                head += r"\left(" + ",".join(f(p) for p in d["params"]) + r"\right)"
+            e.update(type="expression", latex=(head + "=" if head else "") + show(rename_tree(d["body"], f)))
+            if "slider" in d:
+                s = {}
+                for x, v in zip(("min", "max", "step"), d["slider"]):
+                    endless = v in (("word", "infinity"), ("neg", ("word", "infinity")))
+                    if x != "step" and not endless:
+                        s["hard" + x.capitalize()] = True
+                    if not endless:
+                        s[x] = show(rename_tree(v, f))
+                e["slider"] = {a: s[a] for a in ("hardMin", "hardMax", "min", "max", "step") if a in s}
+            if named(d) and not d.get("shown") and w.get("hidden", True) or "hidden" in w and w["hidden"]:
+                e["hidden"] = True
+            if "label" in fields and "showLabel" not in fields:
+                e["showLabel"] = True
+        if "click" in fields:
+            e["clickableInfo"] = {"enabled": True, "latex": show(rename_tree(fields.pop("click"), f))}
+        for x, into in (("clickOptions", "clickableInfo"), ("sliderOptions", "slider")):
+            if x in fields:
+                v = self.inside({into: fields.pop(x)[1]}, f)[into]
+                e[into] = {a: b for a, b in {**e.get(into, {}), **v}.items() if b is not None}
+        for x, v in fields.items():
+            x = x if isinstance(v, str) else FIELD_OF.get(x, x)
+            if isinstance(v, str):
+                e[x] = self.label(v) if x == "label" else v
+            elif v[0] == "json":
+                e[x] = self.inside({x: v[1]}, f)[x]
+            elif x in FORMULAS:
+                e[x] = show(rename_tree(v, f))
+            else:
+                raise Refused(f"{at}: Desmos has no formula for '{x}' (put the value in quotes, or yes / no)")
+        for x, v in w.get("also", {}).items():
+            e.setdefault(x, v)
+        for x, v in self.memory["spelling"].get(key, {}).items():        # its old spelling, while it says the same
+            a, _, b = x.partition(".")
+            at_, b = (e.get(a), b) if b else (e, a)
+            if at_ and isinstance(at_.get(b), str) and self.same(v, at_[b], b):
+                at_[b] = v
+        order = w.get("order", "").split(",")
+        if set(order) == set(e):
+            return {x: e[x] for x in order}
+        first = ("type", "id", "folderId", "title", "color", "latex", "name", "text", "image_url")
+        return {x: e[x] for x in [y for y in first if y in e] + [y for y in e if y not in first]}
+
+    def same(self, old, new, field):
+        if field == "label":
+            return re.sub(r"\$\{(\w)_\{(\w+)\}\}", r"${\1_\2}", old) == new
+        return (normal(old, self.fns) if field == "latex" else show(read(old, self.fns))) == new
+
+    def picture(self, pic, d, at):
+        if not isinstance(pic, str):
+            raise Refused(f"{at}: image \"{d['name']}\" has no picture: \"...\"")
+        path = self.project.path(pic)
+        if ":" not in pic and (os.path.exists(path) or pic.startswith("pictures/") or not self.project.set["webPictures"]):
+            if not os.path.exists(path):
+                raise Refused(f"{at}: no such file: {path}")
+            kind = {"jpg": "jpeg", "svg": "svg+xml"}.get(pic.rsplit(".", 1)[-1], pic.rsplit(".", 1)[-1])
+            return f"data:image/{kind};base64," + base64.b64encode(Path(path).read_bytes()).decode()
+        return pic if ":" in pic else self.project.set["webPictures"] + pic
+
+    def build(self, ticker, rest):
+        """(the graph with kept names in its old order, [id] in the order of the source with each one's folder id)"""
+        items, order, after, before = {}, [], {}, None
+        self.count, self.ids = {}, {}
+        for d in self.decls:
+            key = self.key(d)
+            e = self.item(d, key)
+            d["id"] = e["id"]
+            items[key] = e
+            order.append((e["id"], d["home"] and d["home"]["id"]))
+            if key in self.was:
+                before = key
+            else:
+                after.setdefault(before, []).append(key)
+        out = []
+
+        def put(key, into):
+            if items[key]["type"] == "folder" and key not in self.was:
+                return                                        # it comes with the places of the source
+            e = dict(items[key])
+            if into and e["type"] != "folder":
+                e["folderId"] = into
+            want = self.was.get(key, {}).get("order", "").split(",")
+            out.append({k: e[k] for k in want} if set(want) == set(e) else
+                       {k: e[k] for k in ("type", "id", "folderId", *[x for x in e if x not in ("type", "id", "folderId")]) if k in e})
+
+        home = {i: f for i, f in order}
+        for k in after.pop(None, []):
+            put(k, home[items[k]["id"]])
+        for x in self.memory["items"]:
+            if "raw" in x:
+                out.append(x["raw"])
+                continue
+            if x["key"] in items:
+                put(x["key"], x.get("in"))
+            elif "title" in x:                                # a folder the source has other folders for
+                out.append({k: {**x, "type": "folder"}[k] for k in x["order"].split(",")})
+            for k in after.pop(x["key"], []):
+                put(k, x["id"] if "title" in x or x["key"].startswith("folder:") else x.get("in"))
+        there = {e["id"] for e in out if e["type"] == "folder"}
+        for e in out:
+            if e.get("folderId") and e["folderId"] not in there and e["folderId"] in home:
+                e.pop("folderId")                             # in a new folder
+        state = {k: v for k, v in rest.items() if k != "ticker"}
+        f = self.old("ticker")
+        t = dict(rest.get("ticker") or {})
+        if ticker:
+            t = {**({} if "ticker" in rest else {"playing": True, "open": True}), **t}
+            every = ticker["fields"].get("minStep", ("num", "0"))
+            made = {"handlerLatex": show(rename_tree(ticker["body"], f)), "minStepLatex": show(rename_tree(every, f))}
+            for k, v in self.memory["spelling"].get("ticker", {}).items():
+                if show(read(v, self.fns)) == made[k]:
+                    made[k] = v
+            t = {**made, **t}
+        state["expressions"] = for_desmos({"list": out, **({"ticker": t} if t else {})})
+        return state, order
+
+    def places(self, graph):
+        """{line of the source: [first, last]}: the numbers its items have in Desmos's own list, where notes and folders count too"""
+        number = {e["id"]: n for n, e in enumerate(graph["expressions"]["list"], 1)}
+        self.count, out = {}, {}
+        for d in self.decls:
+            n = number.get(self.id(self.key(d)))
+            if n and d["file"] == "main.plot":
+                a, b = out.get(d["line"], (n, n))
+                out[d["line"]] = [min(a, n), max(b, n)]
+        return out
+
+    def type_words(self):
+        """[(declaration, the word for what it is: "point", "numbers", "fcn" ... or None)] of every definition"""
+        types, out = self.types(), []
+        kinds = Kinds({d["name"]: d["body"] for d in self.decls if d["kind"] in ("define", "action") and d["name"] in types}, {})
+        for d in self.decls:
+            is_, many, params = types.get(d.get("name"), (None, False, None)) if d["kind"] in ("define", "action") and named(d) else (None, False, None)
+            if is_ not in (None, "action") and params is None and kinds.unsure(d["body"]):
+                is_ = None
+            out.append((d, None if is_ in (None, "equation") else "action" if is_ == "action" else "fcn" if params is not None else "list" if d["body"] == ("list", []) else is_ + "s" * bool(many)))
+        return out
+
+    def untyped(self):
+        """[(declaration, the word that is missing in front of it)]"""
+        return [(d, w) for d, w in self.type_words() if w and d.get("bare")]
+
+    def missing_types(self):
+        """for check --strict: every definition says its type"""
+        return [f"{d['file']}:{d['line']}: {d['name']} doesn't say its type: write {w} {d['name']}" for d, w in self.untyped()]
+
+    def wrong_types(self):
+        """point P = 3 is a mistake: a type that is written must be right"""
+        out = []
+        for d, right in self.type_words() if any(d.get("typeWord") for d in self.decls) else ():
+            said = d.get("typeWord")
+            if said and right and said != right and not (said == "list" and right.endswith("s") or right == "list" and said.endswith("s")):
+                a = lambda w: "a list" + (" of " + w if w != "list" else "") if w.endswith("s") or w == "list" else ("an " if w[0] == "a" else "a ") + w
+                out.append(f"{d['file']}:{d['line']}: {d['name']} is called {a(said)}, but it is {'a function: write fcn' if right == 'fcn' else f'{a(right)}: write {right}'}")
+        return out
+
+    def types(self):
+        """{name: [what it is or gives (graphs.Kinds), is it a list, parameters or None]} of every definition"""
+        own = [d for d in self.decls if d["kind"] in ("define", "action") and named(d) and isinstance(d.get("body"), tuple)]
+        kinds = Kinds({d["name"]: d["body"] for d in own}, {d["name"]: d.get("params") for d in own})
+        out = {}
+        for d in own:
+            params = dict.fromkeys(d.get("params") or (), False)
+            what = "action" if d["kind"] == "action" else kinds.of(d["name"])
+            out[d["name"]] = [what, what != "action" and kinds.many(d["body"], params), d.get("params")]
+        return out
+
+    def now(self):
+        """memory.json as it stands for this source: what rename.py needs"""
+        known = [x for x in self.memory["items"] if "key" in x]
+        self.count = {}
+        keys = [self.key(d) for d in self.decls]
+        return {"names": self.names, "locals": self.locals,
+                "items": known + [{"key": k, "id": self.id(k)} for k in keys if k not in self.was]}
+
+
+def in_source_order(state, order, builder, plain):
+    """the graph with the folders and places of the source. Items the source doesn't show (blank lines, what a hook
+    added) stay in front of the item they stood in front of. plain: notes and picture names with the names of the source"""
+    old = state["expressions"]["list"]
+    by_id = {e["id"]: e for e in old}
+    placed = {i for i, _ in order}
+    waiting, front = [], {}
+    for e in old:
+        if e["id"] in placed:
+            front[e["id"]], waiting = waiting, []
+        elif e["type"] != "folder" or "key" not in builder.folder_ids.get(e["id"], {}):
+            waiting.append(e)
+    folder_items = {}
+    builder.count = {}
+    texts = {}
+    for d in builder.decls:
+        key = builder.key(d)
+        i = builder.id(key)
+        if d["kind"] == "folder":
+            folder_items[i] = builder.item(d, key)
+        if plain and d["kind"] == "note":
+            texts[i] = ("text", WORD.sub(lambda m: (m.group(1) or m.group(2)) if (m.group(1) or m.group(2)) in builder.names else m.group(), d["text"]))
+        if plain and d["kind"] == "image":
+            texts[i] = ("name", IN_LABEL.sub(lambda m: m.group(1) if m.group(1) in builder.names else m.group(), d["name"]))
+    out = []
+    here = {i for i in placed if i in folder_items}
+
+    def put(e, folder, own=False):
+        e = dict(e)
+        if own and e.get("folderId") in here:
+            folder = e["folderId"]
+        if folder and e["type"] != "folder":
+            if "folderId" in e:
+                e["folderId"] = folder
+            else:
+                e = {k: v for a in e.items() for k, v in ((a, ("folderId", folder)) if a[0] == "id" else (a,))}
+        else:
+            e.pop("folderId", None)
+        if e["id"] in texts and not (e["type"] == "text" and texts[e["id"]][0] == "name"):
+            k, v = texts[e["id"]]
+            if k in e and not (builder.project.set["formulaNotes"] and e[k].startswith(builder.project.set["formulaNotes"])):
+                e[k] = v
+        out.append(e)
+
+    last = None
+    for i, folder in order:
+        for e in front.get(i, []):
+            put(e, folder if i not in here else last if e.get("folderId") else None, own=True)
+        put(by_id.get(i) or folder_items[i], folder)
+        last = i if i in here else folder
+    for e in waiting:
+        put(e, last if e.get("folderId") else None, own=True)
+    return {**state, "expressions": {**state["expressions"], "list": out}}
+
+
+def compile_project(project, memory=None):
+    """(graph in its old order with kept names, function that gives the finished graph, Builder)"""
+    memory = memory or project.memory()
+    decls, ticker, rest = load(project)
+    b = Builder(project, decls, memory)
+    b.folder_ids = {x["id"]: x for x in memory["items"] if x.get("key", "").startswith("folder:")}
+    new_names = project.set["graphNames"] == "source"
+    every = decls + ([ticker] if ticker else [])
+    bad = [f"{d['file']}:{d['line']}: {m}" for d, m in expand_all(every)]
+    bad += check(every, b, new_names)
+    if not bad:
+        defs = {d["name"]: d for d in every if d["kind"] == "define" and d.get("body")}
+
+        def one_with(d):
+            try:
+                each_formula(d, lambda x: merged(x, defs) if nested(x) else x)
+            except Cannot as e:
+                bad.append(f"{d['file']}:{d['line']}: {e}")
+        for d in every:
+            one_with(d)
+    b.slow = [] if bad else slow(every)
+    b.notes = [] if bad else overwritten(every) + unseen(b.decls)
+    b.hidden = hidden_used(every)
+    if bad:
+        raise Refused("\n".join(bad) + f"\n{len(bad)} mistake" + "s" * (len(bad) > 1))
+    state, order = b.build(ticker, rest)
+    if wrong := b.wrong_types():
+        raise Refused("\n".join(wrong))
+    state = project.hook("after", state)
+
+    def finish(old_names=False):
+        if old_names:
+            return state
+        done = in_source_order(state, order, b, new_names)
+        return with_new_names(done) if new_names else done
+
+    def with_new_names(s):
+        return rename(s, b.now(), project.set["formulaNotes"], project.set["extraNames"])
+    return state, finish, with_new_names if new_names else (lambda s: s), b
+
+
+def build(project, out=None, old_names=False, only_graph=False, say=print):
+    """writes the graph and its other versions; returns [path]"""
+    state, finish, new_names, b = compile_project(project)
+    for m in b.slow + b.notes:
+        say(m)
+    if b.hidden:
+        say(f"uses hidden functions of Desmos ({', '.join(b.hidden)}): the lines with them break if they are edited inside Desmos")
+    say(f"{len(b.names)} names, {len(state['expressions']['list'])} items, "
+        f"{sum(d['kind'] == 'folder' for d in b.decls)} folders: no mistakes")
+    full = os.path.join(project.root, project.set["output"])
+    if out:
+        os.makedirs(out, exist_ok=True)
+        full = os.path.join(os.path.abspath(out), os.path.basename(full))
+    folder, made = os.path.dirname(full), [full]
+    if project.set["builds"] and not only_graph:
+        kept = full + ".kept-names"
+        save(state, kept)
+        runs = []
+        for w in project.set["builds"]:
+            path = os.path.join(folder, w["file"])
+            cmd = [sys.executable if x == "python" else x.replace("{in}", kept).replace("{out}", path) for x in w["run"]]
+            runs.append((path, w["run"], subprocess.Popen(cmd, cwd=project.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                                          text=True, encoding="utf-8")))
+        for path, cmd, p in runs:
+            said = p.communicate()[0]
+            if p.returncode:
+                raise Refused(f"{' '.join(cmd)} failed:\n{said[-2000:]}")
+            if not old_names:
+                save(new_names(json.loads(Path(path).read_text("utf-8"))), path)
+            made.append(path)
+        os.remove(kept)
+    save(finish(old_names), full)
+    for path in made:
+        say(f"{path}: {os.path.getsize(path) // 1024} KB")
+    return made
+
+
+def explain(project, name):
+    """the Desmos formula of a name (or of a drawing, picture ... by its title) as the built graph has it"""
+    state, finish, _, b = compile_project(project)
+    done = {e["id"]: e for e in finish()["expressions"]["list"]}
+    if re.fullmatch(r"[A-Za-z0-9]+\.[A-Za-z0-9]+", name) and joined(*name.split(".")) in b.names:
+        name = joined(*name.split("."))                       # jokers.cost
+    found = [d for d in b.decls if d.get("name") == name or name in d.get("defines", ())]
+    if not found:
+        import difflib
+        near = difflib.get_close_matches(name, list(b.names), 3, 0.6)
+        raise Refused(f"nothing is called {name}" + (f" (did you mean {', '.join(near)}?)" if near else ""))
+    out = []
+    for d in found:
+        e = done[d["id"]]
+        out.append(f"{d['file']}:{d['line']}")
+        out += ["", syntax.write_one(d["said"], 0), ""] if d["kind"] != "folder" else [""]
+        if e["type"] == "text":                               # written into the ticker, for one
+            out.append(e["text"])
+        out += [f"{k + ': ' if k != 'latex' or w is not e else ''}{w[k]}" for w, k in spots(e)]
+    return "\n".join(out)
