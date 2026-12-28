@@ -2,10 +2,10 @@
 import type { Graph } from '../shared/graph.ts';
 import { merged } from '../shared/graph.ts';
 import type { FromEditor, FromEngine, ToEditor, ToEngine } from '../shared/protocol.ts';
-import { Desmos } from './desmos.ts';
+import { Desmos, press, PRESS } from './desmos.ts';
 import { Frame } from './frame.ts';
 
-const SHARE = 'hotplot:width', LEAST = 280;
+const SHARE = 'hotplot:width', LEAST = 280, PATIENCE = 5000;
 
 async function found<T>(look: () => T | null | undefined | false): Promise<T> {
   for (;;) {
@@ -28,11 +28,13 @@ class Page {
   private room = element('div', 'hotplot-room');
   private readonly all = document.documentElement;
   private listWasOpen = true;
+  private fresh = false;                                      // the page has loaded another graph
   private watched: string[] = [];
   private key = address();
   private editing = 0;
   private valuesDue = 0;
-  private asked = new Map<number, (graph: Graph) => void>();
+  private asked = new Map<number, { done: (graph: Graph) => void; failed: (why: Error) => void }>();
+  private last: Graph | null = null;                          // the newest graph of the engine that is known here
   private turn = 0;
   private readonly base: string;
   private readonly desmos: Desmos;
@@ -46,12 +48,22 @@ class Page {
     document.body.append(this.room);
     this.width(Number(localStorage.getItem(SHARE)) || 0.42);
     this.drag();
-    desmos.listen(() => this.edited(), () => this.opened());
+    desmos.listen(() => this.edited(), () => { this.fresh = true; this.opened(); });
     desmos.onSelect(id => this.editor?.say({ type: 'selected', id }));
     (window as unknown as { navigation?: EventTarget }).navigation?.addEventListener('currententrychange', () => this.moved());
     addEventListener('resize', () => this.width(this.share));
     // what is saved is what the engine shows
-    document.addEventListener('pointerdown', e => { if (this.engine && (e.target as Element).closest?.('.save-btn-container, .dcg-share-container')) void this.bring(); }, true);
+    for (const t of PRESS) document.addEventListener(t, e => {
+      const on = this.engine && e.isTrusted && (e.target as Element).closest?.('.dcg-action-save, .dcg-action-share');
+      if (!on) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (t === 'click') void this.bring().then(() => press(on));
+    }, true);
+    document.addEventListener('keydown', e => {
+      if (!this.engine || !e.isTrusted || e.key !== 's' || !(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      void this.save();
+    }, true);
   }
 
   // ---- the code
@@ -81,6 +93,7 @@ class Page {
     else if (m.type === 'select') this.desmos.select(m.id);
     else if (m.type === 'run') this.desmos.run(m.latex);
     else if (m.type === 'engine') void this.run();
+    else if (m.type === 'save') void this.save();
     else this.code();
   }
 
@@ -88,14 +101,14 @@ class Page {
     try {
       if (this.engine) {
         const next = merged(await this.ask(), m.graph, m.changed === 'all' ? 'all' : new Set(m.changed));
-        this.engine.say({ type: 'load', graph: next });
+        this.engine.say({ type: 'load', graph: this.last = next });
         this.editor?.say({ type: 'applied', turn: m.turn, graph: next });
       } else {
         this.desmos.apply(m.graph, m.changed);
         this.editor?.say({ type: 'applied', turn: m.turn, graph: this.desmos.state() });
       }
     } catch (e) {
-      this.editor?.say({ type: 'applied', turn: m.turn, graph: this.desmos.state(), error: String((e as Error)?.message ?? e) });
+      this.editor?.say({ type: 'applied', turn: m.turn, graph: this.last ?? this.desmos.state(), error: String((e as Error)?.message ?? e) });
     }
   }
 
@@ -108,8 +121,10 @@ class Page {
 
   private opened() {
     this.key = address();
-    if (this.engine && !this.asked.size) this.engine.say({ type: 'load', graph: this.desmos.state() });
-    this.editor?.say({ type: 'opened', key: this.key, title: document.title.split(' | ')[0]!, graph: this.desmos.state(), engine: !!this.engine });
+    const graph = this.engine && this.fresh ? this.desmos.sleep() : this.last ?? this.desmos.state();
+    if (this.engine && this.fresh) this.engine.say({ type: 'load', graph: this.last = graph });
+    this.fresh = false;
+    this.editor?.say({ type: 'opened', key: this.key, title: document.title.split(' | ')[0]!, graph, engine: !!this.engine });
   }
 
   private moved() {
@@ -136,7 +151,7 @@ class Page {
   private async run() {
     if (this.engine) return this.halt();
     this.engineButton.disabled = true;
-    const graph = this.desmos.sleep();
+    const graph = this.last = this.desmos.sleep();
     this.engine = new Frame<ToEngine, FromEngine>(this.base, 'engine.html', 'Hotplot engine', m => this.fromEngine(m));
     this.over.replaceChildren(this.engine.element);
     this.room.append(this.over);
@@ -148,14 +163,18 @@ class Page {
 
   private async halt() {
     this.engineButton.disabled = true;
-    const graph = await this.ask('stop');
+    let graph = this.last!;
+    try { graph = await this.ask('stop'); }
+    catch { if (!this.engine) return; this.note('The engine didn’t answer. This is the graph as it was last known.'); }
     this.shut();
-    this.desmos.load(graph);
+    this.desmos.load(graph, true);
   }
 
   private shut() {
     this.engine?.remove(); this.engine = null;
-    this.over.remove(); this.asked.clear();
+    this.over.remove(); this.last = null;
+    for (const w of this.asked.values()) w.failed(new Error('The engine was stopped'));
+    this.asked.clear();
     this.all.classList.remove('hotplot-running');
     this.engineButton.setAttribute('aria-pressed', 'false');
     this.engineButton.disabled = false;
@@ -165,24 +184,30 @@ class Page {
 
   /** the graph as the engine has it now */
   private ask(type: 'state' | 'stop' = 'state') {
-    return new Promise<Graph>(done => { this.asked.set(++this.turn, done); this.engine!.say({ type, turn: this.turn }); });
+    return new Promise<Graph>((done, failed) => {
+      const turn = ++this.turn;
+      this.asked.set(turn, { done, failed }); this.engine!.say({ type, turn });
+      setTimeout(() => { if (this.asked.delete(turn)) failed(new Error('The engine doesn’t answer')); }, PATIENCE);
+    });
   }
 
   /** the engine's graph into Desmos, which sleeps on: for saving */
   private async bring() {
-    this.desmos.load(await this.ask());
-    this.desmos.sleep();
+    try { this.desmos.load(await this.ask(), true); this.desmos.sleep(); }
+    catch (e) { this.note(`Not the engine’s newest state is saved: ${(e as Error).message}`); }
   }
+  private async save() { if (this.engine) await this.bring(); this.desmos.save(); }
 
   private fromEngine(m: FromEngine) {
-    if (m.type === 'state') { this.asked.get(m.turn)?.(m.graph); this.asked.delete(m.turn); }
-    else if (m.type === 'edited') this.editor?.say({ type: 'edited', graph: m.graph, selected: null });
+    if (m.type === 'state') { this.last = m.graph; this.asked.get(m.turn)?.done(m.graph); this.asked.delete(m.turn); }
+    else if (m.type === 'edited') { this.last = m.graph; this.editor?.say({ type: 'edited', graph: m.graph, selected: null }); }
+    else if (m.type === 'save') void this.save();
     else if (m.type === 'stats') this.editor?.say({ type: 'engine', on: true, stats: `${m.tick.toFixed(m.tick < 1 ? 2 : 1)} ms per tick` });
     else if (m.type === 'started') { this.engineButton.disabled = false; this.all.classList.add('hotplot-running'); }
     else if (m.type === 'values') this.editor?.say(m);
     else if (m.type === 'failed') {
       this.shut();
-      this.desmos.load(m.graph);
+      this.desmos.load(m.graph, true);
       this.note(`The engine can’t run here: ${m.why}`);
     }
   }

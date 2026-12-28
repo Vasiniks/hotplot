@@ -27,6 +27,7 @@ const tests = {
     await write('number speed = 3\n    slider: 0 to 10\n\npoint ball = (speed, 2)\n    show: yes\n');
     await until(() => latex('src-ball'), 'b_{all}=\\left(s_{peed},2\\right)', 'the point');
     await until(sync, /2 items in Desmos/, 'the status');
+    assert.ok(await page.locator('.dcg-action-save.dcg-btn-blue').count(), 'it can be saved');
     await until(() => f.locator('.view-lines').textContent().then(t => /= ?.?\(3, 2\)/.test(t.replace(/\u00a0/g, ' '))), true, 'the value beside the line');
   },
   async 'a mistake is told and the graph stays'() {
@@ -115,6 +116,30 @@ const tests = {
     assert.ok(Number(there.clock.split('=')[1]) > 0.3, there.clock); assert.equal(there.size, '12'); assert.equal(there.playing, true);
     assert.match(await text(), /^number clock = 0\n/);
   },
+  async 'changes made in the engine, saving, another graph'() {
+    await write('number tall = 3\n    slider: 0 to 10\n\npoint ball = (1, 2)\n    show: yes\n\nnumber clock = 0\nticker\n    clock -> clock + 1\n'); await until(sync, /3 items in Desmos/, 'the status');
+    await button('Engine').click(); await until(sync, /in the engine, /, 'the engine at work');
+    const place = await page.locator('.hotplot-engine').boundingBox(), bounds = await page.evaluate(() => Calc.getState().graph.viewport);
+    const at = (x, y) => [place.x + place.width * (x - bounds.xmin) / (bounds.xmax - bounds.xmin), place.y + place.height * (1 - (y - bounds.ymin) / (bounds.ymax - bounds.ymin))];
+    await sleep(600); await page.mouse.move(...at(1, 2)); await page.mouse.down(); await page.mouse.move(...at(3, 4), { steps: 8 }); await page.mouse.up();
+    await until(async () => /point ball = \((?!1,)[\d.]+, (?!2\))[\d.]+\)/.test(await text()), true, 'the dragged point in the code');
+    assert.match(await text(), /number clock = 0\n/);
+    // Save stores what the engine shows, from the page and from the editor
+    const signUp = () => page.evaluate(() => /cookies only for logged in users/.test(document.body.innerText));
+    await put(1, 1); await page.keyboard.press('Control+s'); await until(signUp, true, 'Save asks to log in');
+    assert.match(await latex('src-ball'), /^b_\{all\}=\\left\((?!1,)/);
+    await page.keyboard.press('Escape'); await until(signUp, false, 'the dialog is gone');
+    await page.locator('.dcg-action-save').click(); await until(signUp, true, 'the button asks to log in'); await page.keyboard.press('Escape'); await until(signUp, false, 'the dialog is gone');
+    // another graph
+    await page.evaluate(() => Calc.setState({ version: 11, graph: { viewport: { xmin: -5, xmax: 5, ymin: -5, ymax: 5 } }, expressions: { list: [{ type: 'expression', id: '1', latex: 'b=7', color: '#c74440' }] } }));
+    await until(text, 'number b = 7\n', 'the code of the other graph'); await until(sync, /1 item in the engine/, 'the engine goes on');
+    await button('Engine').click(); await page.waitForFunction(() => !document.querySelector('.hotplot-engine')); assert.equal(await latex('1'), 'b=7');
+  },
+  async 'undo in Desmos'() {
+    await write('number b = 7\n'); await until(() => latex('1'), 'b=7', 'the graph'); await write('number b = 8\n'); await until(() => latex('1'), 'b=8', 'the change');
+    await page.evaluate(() => Calc.updateSettings({ expressionsCollapsed: false })); await sleep(600);
+    await page.locator('.dcg-action-undo').click(); await until(text, 'number b = 7\n', 'the undone change in the code'); await page.evaluate(() => Calc.updateSettings({ expressionsCollapsed: true }));
+  },
   async 'the light look'() {
     await write('# A wave that you can bend\nfolder "Wave"\n    number tall = 2\n        slider: 0 to 5\n\n    fcn wave(x) = tall * sin(x)\n\n    "the wave": y = wave(x)\n        color: purple\n        lineWidth: 4\n\nlist dots = [(k, wave(k)) for k = [1...12]]\nlist many = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]\n\npart star(place, size)\n    "star": polygon([place + size * (cos(t), sin(t)) for t = [0, 2.5...12.5]])\n        color: orange\n\nstar((3, 3), 1)\n');
     await until(sync, /items in Desmos/, 'the status'); await sleep(500);
@@ -156,7 +181,7 @@ const tests = {
   },
   async 'a graph without code becomes code'() {
     await page.evaluate(() => Calc.setState({ version: 11, graph: { viewport: { xmin: -5, xmax: 5, ymin: -5, ymax: 5 } }, expressions: { list: [{ type: 'expression', id: '1', latex: 'a_{mount}=4', slider: { hardMin: true, hardMax: true, min: '0', max: '8' }, color: '#c74440' }, { type: 'expression', id: '2', latex: 'y=a_{mount}\\sin\\left(x\\right)', color: '#2d70b3' }] } }));
-    await until(async () => /amount = 4\n {4}slider: 0 to 8/.test(await text()) && /y = amount \* sin\(x\)/.test(await text()), true, 'the code of the graph');
+    await until(async () => /var amount = 4\n {4}slider: 0 to 8/.test(await text()) && /y = amount \* sin\(x\)/.test(await text()), true, 'the code of the graph');
     await write((await text()).replace('amount = 4', 'amount = 2')); await until(() => latex('1'), 'a_{mount}=2', 'the item with its own id');
   },
 };
@@ -170,7 +195,7 @@ try {
     if (!name.includes(only)) continue;
     const from = Date.now();
     try { await work(); console.log(`PASS ${name} (${((Date.now() - from) / 1000).toFixed(1)} s)`); }
-    catch (e) { failed++; console.log(`FAIL ${name}: ${e.message.slice(0, 700)}`); await picture(`failed ${name}`); await page.keyboard.press('Escape'); }
+    catch (e) { failed++; console.log(`FAIL ${name}: ${e.message.slice(0, 700)}`); await picture(`failed ${name}`); await page.keyboard.press('Escape'); if (await page.locator('.hotplot-engine').count()) await button('Engine').click(); }
   }
 } catch (e) { failed++; console.log(`FAIL at the start: ${e.message}`); await picture('failed start'); }
 if (b.log.length) { failed++; console.log(`FAIL errors in the browser:\n${[...new Set(b.log)].join('\n').slice(0, 3000)}`); }

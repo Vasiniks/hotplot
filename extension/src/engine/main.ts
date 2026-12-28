@@ -26,6 +26,8 @@ const graph = () => { if (running) given = JSON.parse(running.state()) as Graph;
 /** what the items are called, to ask for their values */
 const read = (g: Graph) => { names = new Map([...byId(g)].flatMap(([id, e]) => { const n = e.latex?.includes('\\to') ? null : e.latex?.match(NAME)?.[1]; return n ? [[id, n]] : []; })); };
 
+addEventListener('keydown', e => { if (e.key === 's' && (e.ctrlKey || e.metaKey) && !e.altKey) { e.preventDefault(); e.stopImmediatePropagation(); say({ type: 'save' }); } }, true);
+
 const say = await line<FromEngine, ToEngine>(m => void hear(m));
 
 async function hear(m: ToEngine) {

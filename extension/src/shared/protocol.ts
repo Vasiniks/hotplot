@@ -19,6 +19,7 @@ export type FromEditor =
   | { type: 'watch'; ids: string[] }                                                   // whose values the editor shows
   | { type: 'select'; id: string }
   | { type: 'run'; latex: string }
+  | { type: 'save' }
   | { type: 'close' }
   | { type: 'engine' };
 
@@ -37,6 +38,7 @@ export type FromEngine =
   | { type: 'values'; values: Record<string, Shown> }
   | { type: 'state'; turn: number; graph: Graph }
   | { type: 'edited'; graph: Graph }
+  | { type: 'save' }
   | { type: 'stats'; frame: number; tick: number };
 
 export const HELLO = 'hotplot:hello';

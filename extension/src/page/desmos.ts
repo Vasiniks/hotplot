@@ -9,7 +9,7 @@ interface Helper { numericValue: number; listValue?: number[]; unobserveAll?: ()
 interface Bounds { left: number; right: number; bottom: number; top: number }
 interface Calculator {
   getState(): Graph;
-  setState(state: Graph, options?: { allowUndo?: boolean }): void;
+  setState(state: Graph, options?: { allowUndo?: boolean; forceUnsavedChanges?: boolean }): void;
   setBlank(options?: unknown): void;
   setExpressions(items: object[]): void;
   updateSettings(settings: object): void;
@@ -22,7 +22,7 @@ interface Calculator {
   expressionAnalysis: Record<string, Analysis>;
   selectedExpressionId?: string;
   settings: { expressionsCollapsed?: boolean };
-  controller: { dispatch(event: object): void; getTickerPlaying?(): boolean };
+  controller: { dispatch(event: object): void; getTickerPlaying?(): boolean; hasUnsavedChanges?(): boolean };
 }
 declare global { interface Window { Calc?: Calculator } }
 
@@ -56,7 +56,7 @@ export class Desmos {
     try {
       const running = this.calc.getState();
       if (changed !== 'all' && this.applyFew(running, program, changed)) return;
-      this.calc.setState(merged(running, program, changed === 'all' ? 'all' : new Set(changed)), { allowUndo: true });
+      this.calc.setState(merged(running, program, changed === 'all' ? 'all' : new Set(changed)), { allowUndo: true, forceUnsavedChanges: true });
     } finally { this.ours--; }
   }
 
@@ -76,10 +76,13 @@ export class Desmos {
     return true;
   }
 
-  load(graph: Graph) {
+  /** `unsaved`: it isn't what Desmos has saved */
+  load(graph: Graph, unsaved: boolean) {
     this.ours++;
-    try { this.calc.setState(graph, { allowUndo: true }); } finally { this.ours--; }
+    try { this.calc.setState(graph, { allowUndo: true, forceUnsavedChanges: unsaved }); } finally { this.ours--; }
   }
+
+  private unsaved() { return this.calc.controller.hasUnsavedChanges?.() ?? true; }
 
   select(id: string) { this.calc.controller.dispatch({ type: 'set-selected-id', id }); }
 
@@ -120,6 +123,9 @@ export class Desmos {
     return was;
   }
 
+  /** its Save button; a mere click() is nothing to it */
+  save() { press(document.querySelector('.dcg-action-save')); }
+
   resize() { this.calc.resize(); }
 
   /** the paper gets another size, and shows the same part of the plane */
@@ -136,7 +142,14 @@ export class Desmos {
     const state = this.calc.getState(), still = structuredClone(state);
     if (still.expressions.ticker) still.expressions.ticker.playing = false;
     for (const e of still.expressions.list) if (e.slider) delete e.slider.isPlaying;
-    if (!equal(state, still)) this.load(still);
+    if (!equal(state, still)) this.load(still, this.unsaved());
     return state;
   }
+}
+
+export const PRESS = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'] as const;
+export function press(e: Element | null) {
+  if (!e) return;
+  const r = e.getBoundingClientRect(), at = { bubbles: true, cancelable: true, view: window, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2, button: 0, detail: 1 };
+  for (const t of PRESS) e.dispatchEvent(t.startsWith('p') ? new PointerEvent(t, { ...at, pointerId: 1, isPrimary: true, pointerType: 'mouse' }) : new MouseEvent(t, at));
 }

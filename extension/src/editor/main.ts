@@ -324,6 +324,7 @@ class Window {
     const files = () => { this.change({ files: !this.set.files }); this.tabs(); };
     act('files', 'Show or hide the files', [KeyMod.CtrlCmd | KeyCode.KeyB], files);
     $('files-button').onclick = files;
+    act('save', 'Save the graph', [KeyMod.CtrlCmd | KeyCode.KeyS], () => this.say({ type: 'save' }));
     act('engine', 'Switch the engine on or off', [KeyMod.CtrlCmd | KeyCode.KeyE], () => this.say({ type: 'engine' }));
     act('select', 'Show this line in the graph’s list', [KeyMod.Alt | KeyCode.Enter], () => {
       const model = this.view.getModel()!, b = this.project.blockAt(model, this.view.getPosition()!.lineNumber), item = b && this.project.itemsAt(this.project.fileOf(model), b.from)[0];

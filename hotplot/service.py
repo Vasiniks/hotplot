@@ -27,7 +27,7 @@ from .functions import about
 from .importer import take_over
 from .project import Project, data_address, lay_out
 from .signs import GREEK, LETTER, SIGNS
-from .tidy import tell_types, tidy
+from .tidy import tell_types, tidy, types_into
 
 
 @contextlib.contextmanager
@@ -78,6 +78,10 @@ def taken_over(graph):
         file.write_text(json.dumps(graph), "utf-8")
         with contextlib.redirect_stdout(io.StringIO()) as said:
             take_over(str(file), str(Path(folder, "project")), True)
+            try:
+                types_into(str(Path(folder, "project")))
+            except (SystemExit, syntax.SourceError):          # it works without them, too
+                pass
         out = {}
         for p in sorted(Path(folder, "project").rglob("*")):
             if p.is_file():
