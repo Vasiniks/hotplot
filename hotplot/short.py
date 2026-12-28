@@ -440,7 +440,10 @@ def sayable(x, drawn):
     """does a formula of Desmos mean the same in Hotplot? Not [1, 2 < 3], where Desmos sees a mistake and Hotplot a yes/no value"""
     none = Flags({})
     back = Expand(none)
-    return back.whole(x, {}, drawn) == x or back.whole(Shorten(none).whole(x, {}, drawn), {}, drawn) == x
+    try:
+        return back.whole(x, {}, drawn) == x or back.whole(Shorten(none).whole(x, {}, drawn), {}, drawn) == x
+    except ValueError:                                        # {a -> 2: 1}, an action where a value belongs
+        return False
 
 
 def shorten_all(decls, ticker, blocks=()):

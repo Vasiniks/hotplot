@@ -239,7 +239,7 @@ class Back:
             raise LookupError("the code can't say this")
         def titled(d):
             """with its title, which the graph doesn't know; what has got a name of its own needs none"""
-            title = self.source.titles.get(i, d["name"])
+            title = self.source.titles.get(i, d.get("name"))
             return {**d, "name": title} if d["kind"] == "draw" or d.get("nameless") and title else d
         yield from self.patched(file, line, *(titled(t[i]) for t in self.told))
 
