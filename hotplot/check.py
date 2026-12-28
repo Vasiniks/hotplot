@@ -6,12 +6,13 @@ from .graphs import FORMULAS, INSIDE
 from .names import desmos
 from .steps import endless, late
 from .syntax import BUILTINS, COLORS, TYPES
-from .tree import bound_in, children, each_formula, is_action, names_in, over, rename
+from .tree import bound_in, called, children, each_formula, is_action, names_in, over, rename
 
-ARGS = {"max": (1, None), "min": (1, None), "sin": (1, 1), "cos": (1, 1), "tan": (1, 1), "log": (1, 1), "ln": (1, 1),
+ARGS = {"max": (1, None), "min": (1, None), "sin": (1, 1), "cos": (1, 1), "tan": (1, 1), "log": (1, 2), "ln": (1, 1),
         "exp": (1, 1), "floor": (1, 1), "ceil": (1, 1), "round": (1, 2), "mod": (2, 2), "sign": (1, 1), "join": (1, None),
         "sort": (1, 2), "shuffle": (1, 2), "unique": (1, 1), "random": (0, 3), "total": (1, 1), "length": (1, 1),
-        "polygon": (1, None), "rgb": (3, 3), "hsv": (3, 3), "mean": (1, None), "distance": (2, 2), **{n: x[:2] for n, x in FRAGILE.items()}}
+        "polygon": (1, None), "rgb": (3, 3), "hsv": (3, 3), "mean": (1, None), "distance": (2, 2), "nthroot": (2, 2),
+        **dict.fromkeys(("det", "trace", "rref", "rank", "rows", "columns", "transpose"), (1, 1)), **{n: x[:2] for n, x in FRAGILE.items()}}
 FREE = set("exytr")                                           # letters that mean something to Desmos by themselves
 
 # what may stand under a line as `word: value`: the fields Desmos's own code lists for its items (API v1.13), and the language's own words
@@ -410,6 +411,8 @@ def walk(x, act, d, known, defs, fns, actions, say):
         return say("a value stands where an action is needed")
     if k == "set":
         say("an action (->) stands inside a value")
+    x = called(x)
+    k = x[0]
     if k in ("name", "call", "slope"):
         n = x[1]
         if k == "call" and n[0] == "\\":

@@ -543,6 +543,11 @@ class Dots:
         if k == "member":
             inner = f(x[1])
             return ("name", self.name(inner[1], x[2])) if inner[0] == "name" and inner[1] in self.holds and inner[1] not in own else (k, inner, x[2])
+        if k == "dot":
+            inner = f(x[1])
+            if inner[0] == "name" and inner[1] in self.holds and inner[1] not in own:       # sell.score(3), a function of the part
+                return ("call", self.name(inner[1], x[2]), [f(y) for y in x[3]])
+            return (k, inner, x[2], [f(y) for y in x[3]])
         if k in ("call", "set", "add", "keep", "slope") and isinstance(x[1], str) and "." in x[1]:
             n = self.path(x[1], own)
             if k == "call" and "." in n:

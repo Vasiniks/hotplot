@@ -21,6 +21,9 @@ okhsv oklab oklch lab distance midpoint repeat normaldist tdist poissondist bino
 histogram dotplot boxplot segment line ray vector circle arc angle directedangle triangle center radius area perimeter
 vertices segments dilate rotate translate reflect start end unit intersection coterminal tone real imag conj arg
 erf""".split())
+YIELDS = set("""nthroot arccsch arcsech arccoth det trace rref rank rows columns transpose chisqdist geodist discretedist ztest ttest zproptest
+chisqtest chisqgof tscore null pleft pright score dof stderr conf lower upper estimate
+parallel perpendicular anglebisector glider angles directedangles supplement""".split())      # functions of Desmos, too, but no reserved words: what a program itself calls so comes first (build.py, given_back)
 WORDS = {"pi", "tau", "theta", "infinity", "dt", "index", "width", "height"}
 SYNTAX = set("if then else for in with and or not match when enum table record layers sequence test var fcn draw action image "
              "folder include every raw latex json yes no to".split())
@@ -39,7 +42,7 @@ def colored(text):
 CURVE = ("x", "y", "r")                                       # y = x^2 is a curve, not a definition of y
 WIDE = 116
 TODAY = {"number": "num", **dict.fromkeys(("numbers", "points", "colors", "shapes"), "list")}      # types as they were called until 2026-12-28: read, and `tidy` writes the new ones
-TYPES = {"num", "point", "color", "shape", "list", "action", "part", "quote", *TODAY}      # may stand in front of a name; quote: of a text
+TYPES = {"num", "point", "color", "shape", "list", "matrix", "action", "part", "quote", *TODAY}      # may stand in front of a name; quote: of a text
 OLD_SIGNS = {"##": 'write quote "text", not ##', '"': "write quote in front of a text of its own", "\\n": "break the line in the text itself, without \\n",
              "\\": "leave out the \\: a line goes on inside of brackets, or when the next one starts with a sign",
              "#": 'nobody sees a comment in Desmos: write quote "text" on a line of its own, or leave it out'}      # read as well, but `check --strict` asks for what is written today
@@ -54,9 +57,9 @@ TOKEN = re.compile(rf"""
   | (?P<num>\d+\.\d+|\d+\.(?!\.)|\d+|\.\d+)
   | (?P<name>[{LETTER}]_[A-Za-z0-9]+|[{LETTER}][A-Za-z0-9]*)
   | (?P<latex>\\[A-Za-z]+) | (?P<typed>[{"".join(TYPED)}])
-  | (?P<sign>\.\.\.?|->|==|!=|<=|>=|[-+*/^=<>(),.:\[\]'])
+  | (?P<sign>\.\.\.?|->|==|!=|<=|>=|[-+*/^=<>(),;.:\[\]'])
 """, re.X)
-NOT_HERE = {"&&": "write `and` instead of &&", "||": "write `or` instead of ||", "!": "write `not` instead of !", ";": "no ; is needed: one statement a line",
+NOT_HERE = {"&&": "write `and` instead of &&", "||": "write `or` instead of ||", "!": "write `not` instead of !",
             "{": "blocks have no { }: indent the lines under it by four spaces", "}": "blocks have no { }: indentation shows where they end",
             "_": "a name has no _ (only one after its first letter, as in U_All): write moneyLeft for money_left",
             "%": "write mod(a, b) instead of a % b"}         # how other languages say it
@@ -75,7 +78,7 @@ def token(m):
         v = TYPED[v]
     elif k == "latex":
         w = v[1:]
-        v = SIGNS.get(w) or GREEK.get(w) or (w if w in BUILTINS or w in WORDS else None)
+        v = SIGNS.get(w) or GREEK.get(w) or (w if w in BUILTINS or w in YIELDS or w in WORDS else None)
         if v is None:
             near = difflib.get_close_matches(w, [*GREEK, *SIGNS, *BUILTINS], 1, 0.7)
             return f"there is no \\{w} here" + (f" (did you mean \\{near[0]}?)" if near else ": \\ writes a Greek letter such as \\phi, or goes on in the next line")
@@ -105,6 +108,7 @@ class Line:
 
 
 OTHER_WORDS = {**dict.fromkeys(("int", "float", "double"), "write num NAME = ..."), "bool": "write var NAME = no (or yes)", "boolean": "write var NAME = no (or yes)",
+               **dict.fromkeys(("mat", "Matrix"), "write matrix NAME = [1, 2; 3, 4]"),
                "string": "there are no texts as values: a text stands in a label or a title", "str": "there are no texts as values: a text stands in a label or a title",
                **dict.fromkeys(("let", "const"), "write the type in front: num NAME = ..., or var NAME = ... if actions change it"),
                **dict.fromkeys(("def", "function", "func", "fn"), "write fcn NAME(a, b) = ..."), "class": "write part NAME(a, b) with its lines under it",
@@ -212,6 +216,8 @@ def lines_of(text, file, groups=None):
             out[-1].said = said
         for n, (k, v, line) in enumerate(tokens):
             if k == "sign":
+                if v == ";" and (not opened or opened[-1][1][-1] != "["):
+                    raise SourceError("no ; is needed: one statement a line", file, line)
                 depth += (v in "([") - (v in ")]")
                 if v in "([":
                     opened.append((line, (tokens[n - 1][1] if n and tokens[n - 1][0] == "name" else "") + v))
@@ -321,7 +327,7 @@ def loops_with_equals(text):
             now.append(depth)
         elif v in ("for", "with", "then", "else") and now and now[-1] == depth:
             now.pop()
-        elif v == "," and now and now[-1] == depth and i + 2 < len(spots) and spots[i + 2][0] == "in":
+        elif v in (",", ";") and now and now[-1] == depth and i + 2 < len(spots) and spots[i + 2][0] == "in":
             found.append(spots[i + 2][1:])
     for n, at in reversed(found):
         rows[n] = rows[n][:at] + "=" + rows[n][at + 2:]
@@ -562,7 +568,7 @@ class Reader:
         a = self.atom()
         while True:
             if self.take("["):
-                a = ("at", a, self.items("]"))
+                a = ("at", a, self.places())
             elif self.take("."):
                 k, v, _ = self.t[self.i]
                 if k == "text" and a[0] == "name":            # jokers."Mime"
@@ -571,6 +577,10 @@ class Reader:
                 if k != "name":
                     self.fail("expected x, y, length, total ... after the point")
                 self.i += 1
+                if self.peek() == "(" and v in BUILTINS | YIELDS and not self.properties_next():      # bell.cdf(0, 1). A part may have a function of that name, too (parts.py, Dots)
+                    self.i += 1
+                    a = ("dot", a, v, self.items(")"))
+                    continue
                 if self.peek() == "(" and a[0] in ("name", "member") and not self.properties_next():      # sell.size(2): a function of a part
                     self.i += 1
                     a = ("call", flat(a) + "." + v, self.items(")"))
@@ -584,13 +594,56 @@ class Reader:
         if self.take(end):
             return out
         while True:
-            x = self.value()
-            if self.take("..."):
-                x = ("range", x, None if self.peek() == end else self.sum())
-            out.append(x)
+            out.append(self.item(end))
             if self.take(end):
                 return out
             self.need(",")
+
+    def item(self, *ends):
+        x = self.value()
+        return ("range", x, None if self.peek() in ends else self.sum()) if self.take("...") else x
+
+    def places(self):
+        """behind a [: the places in a list, or the rows ; columns of a matrix (none: all of them)"""
+        found = [[]]
+        while not self.take("]"):
+            if self.take(";"):
+                if len(found) == 2:
+                    self.fail("a matrix has rows and columns, nothing more: A[row; column]")
+                found.append([])
+                continue
+            if found[-1]:
+                self.need(",")
+            found[-1].append(self.item(";", "]"))
+        return found[0] if len(found) == 1 else [("cell", *found)]
+
+    def square(self):
+        """behind a [: a list 1, 2], a matrix 1, 2; 3, 4] or one that is worked out: i * j for i = [1...3]; j = [1...4]]"""
+        rows, flat_ = [[]], True                              # flat_: no ; yet
+        if self.take("]"):
+            return ("list", [])
+        while True:
+            at, x = self.i, self.item(";", "]")
+            rows[-1].append(x)
+            if self.peek() == ";" and x[0] == "for" and rows == [[x]]:
+                self.i += 1
+                x = ("grid", ("for", x[1], [*x[2], self.binding("for")]))
+                if len(x[1][2]) != 2 or not self.take("]"):
+                    self.fail("a matrix has two loops, one for its rows and one for its columns: [i * j for i = [1...3]; j = [1...4]]")
+                return x
+            flat_ = flat_ and self.peek() != ";"
+            if not flat_ and any(y[0] in ("range", "for", "with") for y in rows[-1]):
+                self.i = at
+                self.fail("in a matrix every cell stands by itself: no ... and no loop")
+            if self.take(";"):
+                if self.take("]"):                            # [1, 2;] has one row
+                    break
+                rows.append([])
+            elif self.take("]"):
+                break
+            else:
+                self.need(",")
+        return ("list", rows[0]) if flat_ else ("matrix", rows)
 
     def atom(self):
         k, v, _ = self.t[self.i]
@@ -601,7 +654,7 @@ class Reader:
             xs = self.items(")")
             return ("group", xs) if len(xs) != 1 else Held(xs[0]) if xs[0][0] == "call" or xs[0][:2] == ("op", "^") and xs[0][2][0] == "call" else xs[0]
         if self.take("["):
-            return ("list", self.items("]"))
+            return self.square()
         if k == "name":
             if v == "latex":                                  # a formula in Desmos's own writing
                 self.i += 1
@@ -633,7 +686,7 @@ class Reader:
                 return ("slope", n, self.items(")"))
             if self.peek() == "(" and not self.properties_next():
                 self.i += 1
-                return ("call", "\\" * (n in FRAGILE or n in OWN) + n, self.items(")"))        # build.py gives it back to a definition of that name
+                return ("call", "\\" * (n in FRAGILE or n in OWN or n in YIELDS) + n, self.items(")"))        # build.py gives it back to a definition of that name
             return ("name", n)
         if self.kind() == "text":
             color = colored(self.string())
@@ -1698,6 +1751,15 @@ def flat(x):
         return show(x[1], 7) + "[" + ", ".join(items(x[2])) + "]"
     if k == "member":
         return show(x[1], 8 if x[1][0] == "num" else 7) + "." + x[2]          # (10).x, for 10. is a number
+    if k == "dot":
+        return show(x[1], 8 if x[1][0] == "num" else 7) + "." + x[2] + "(" + ", ".join(items(x[3])) + ")"
+    if k == "matrix":
+        return "[" + "; ".join(", ".join(show(y, 1) for y in row) for row in x[1]) + ";" * (len(x[1]) == 1) + "]"
+    if k == "grid":
+        _, body, [(a, rows), (b, columns)] = x[1]
+        return f"[{show(unmatched(body), LOGIC)} for {a} = {show(rows, 1)}; {b} = {show(columns, 1)}]"
+    if k == "cell":
+        return ", ".join(items(x[1])) + ";" + " " * bool(x[2]) + ", ".join(items(x[2]))
     if k == "range":
         return show(x[1], 3) + "..." + ("" if x[2] is None else show(x[2], 3))
     if k == "compare":
@@ -1731,6 +1793,9 @@ def tall(x, base, col):
     k = x[0]
     if k in ("latex", "json", "range"):
         return flat(x)
+    if k == "matrix":                                         # a line for each row
+        rows = [[show(y, 1, inner) for y in row] for row in x[1]]
+        return "[" + pad + (";" + pad).join(fill(r, inner) if all("\n" not in s and len(s) < 40 for s in r) else ("," + pad).join(r) for r in rows) + ";" * (len(rows) == 1) + "]"
     b = head_items(x)
     if b or k == "at":
         name, o, xs, c = b or (show(x[1], 7, base, col), "[", x[2], "]")

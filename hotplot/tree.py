@@ -25,7 +25,13 @@ def children(x):
         return x[2]
     if k == "op":
         return [x[2], x[3]]
-    if k in ("neg", "abs", "member"):
+    if k == "dot":
+        return [x[1], *x[3]]
+    if k == "matrix":
+        return [y for row in x[1] for y in row]
+    if k == "cell":
+        return x[1] + x[2]
+    if k in ("neg", "abs", "member", "grid"):
         return [x[1]]
     if k in ("list", "group", "and", "or"):
         return x[1]
@@ -69,7 +75,13 @@ def over(x, f):
         return type(x)((k, f(x[1]) if k == "at" else x[1], [f(y) for y in x[2]]))
     if k == "op":
         return type(x)((k, x[1], f(x[2]), f(x[3])))
-    if k in ("neg", "abs", "not"):
+    if k == "dot":
+        return (k, f(x[1]), x[2], [f(y) for y in x[3]])
+    if k == "matrix":
+        return (k, [[f(y) for y in row] for row in x[1]])
+    if k == "cell":
+        return (k, [f(y) for y in x[1]], [f(y) for y in x[2]])
+    if k in ("neg", "abs", "not", "grid"):
         return (k, f(x[1]))
     if k == "member":
         return (k, f(x[1]), x[2])
@@ -120,6 +132,22 @@ def rename(x, f):
     if k in ("for", "with"):
         return (k, r(x[1]), [(f(n), r(v)) for n, v in x[2]])
     return over(x, r)
+
+
+def called(x):
+    """distribution.cdf(1) as the call it is: cdf(distribution, 1)"""
+    return ("call", "\\" + x[2], [x[1], *x[3]]) if x[0] == "dot" else x
+
+
+def transposed(x, names, own=frozenset()):
+    """A^T is A turned over, as in Desmos, where nothing is called T: that T is a word then. names, own: what is defined, and bound around x"""
+    k = x[0]
+    if "T" in names or "T" in own:
+        return x
+    if k in ("for", "with"):
+        return (k, transposed(x[1], names, own | {n for n, _ in x[2]}), [(n, transposed(v, names, own)) for n, v in x[2]])
+    x = over(x, lambda y: transposed(y, names, own))
+    return type(x)((*x[:3], ("word", "T"))) if k == "op" and x[1] == "^" and x[3] == ("name", "T") else x
 
 
 def is_action(x, actions):

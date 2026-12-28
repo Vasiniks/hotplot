@@ -6,7 +6,7 @@ differs from x only in things that carry no meaning:
   2. the sign of a product: none between a number and the name behind it ("2V_{A}"), \cdot everywhere else;
   3. parentheses that change nothing are dropped, missing ones never happen (the tree decides, see show());
   4. an action's bare row "a\to 1,b\to 2" gets its parentheses, and so does the one name after "\cos a_{1}";
-  5. a case without a value ("\{a=1,0\}") gets the :1 Desmos means by it;
+  5. a case without a value ("\{a=1,0\}") gets the :1 Desmos means by it, an empty cell of a matrix its 0;
   6. a group of actions directly inside a group of actions, "(a\to 1,(b\to 2,c\to 3))", is one group (points can't stand
      inside a point, so nothing else looks like this).
 Everything else, down to how a number is written (.5 or 0.5), is kept.
@@ -23,6 +23,9 @@ The tree: tuples whose first entry says what they are.
   ("when", [(condition, value), ...], otherwise or None)            a piecewise
   ("compare", [a, "<", b, "=", c ...])  ("set", name, value)
   ("for", body, [(name, value), ...])  ("with", body, [(name, value), ...])
+  ("dot", a, "cdf", [args])          a.cdf(1): a function behind a point, with more values
+  ("matrix", [[cells of a row], ...])  ("grid", ("for", body, [rows, columns]))      [i+j for i=[1...2];j=[1...3]]
+  ("at", a, [("cell", [rows], [columns])])        A[1;2]; none: all of them
 """
 import re
 
@@ -31,6 +34,7 @@ from .signs import LETTER, read_greek
 TOKEN = re.compile(rf"""
     (?P<space>\s+|\\\ )
   | (?P<name>[{LETTER}]_\{{[A-Za-z0-9]+\}}|[{LETTER}]_[A-Za-z0-9])
+  | (?P<begin>\\begin\{{bmatrix\}}) | (?P<finish>\\end\{{bmatrix\}}) | (?P<row>\\\\) | (?P<root>\\sqrt\[)
   | (?P<open>\\left(?:\(|\[|\\\{{|\|))
   | (?P<close>\\right(?:\)|\]|\\\}}|\|))
   | (?P<oper>\\operatorname\{{[a-zA-Z]+\}})
@@ -38,12 +42,12 @@ TOKEN = re.compile(rf"""
   | (?P<dots>\.\.\.)
   | (?P<num>\d+\.\d+|\d+\.(?!\.)|\d+|\.\d+)
   | (?P<letter>[{LETTER}])
-  | (?P<sign>[-+=<>,:.^'{{}}_])
+  | (?P<sign>[-+=<>,:;&.^'{{}}_\]])
 """, re.X)
 FUNCTIONS = {"max", "min", "sin", "cos", "tan", "arctan", "arcsin", "arccos", "log", "ln", "exp", "csc", "sec",
-             "cot", "sinh", "cosh", "tanh", "coth", "gcd"}   # \max(...)
+             "cot", "sinh", "cosh", "tanh", "coth", "gcd", "det"}   # \max(...)
 WORDS = {"pi": r"\pi", "tau": r"\tau", "theta": r"\theta", "infinity": r"\infty", "dt": r"\operatorname{dt}", "index": r"\operatorname{index}",
-         "width": r"\operatorname{width}", "height": r"\operatorname{height}"}
+         "width": r"\operatorname{width}", "height": r"\operatorname{height}", "T": "T"}      # T: of A^T
 WORD_OF = {v: k for k, v in WORDS.items()}
 SUMS = {r"\sum", r"\prod", r"\int"}                         # with a loop: ("call", r"\sum", [("for", body, [(name, list of a range)])])
 COMPARE = {"=": "=", "<": "<", ">": ">", r"\le": "<=", r"\ge": ">="}
@@ -166,7 +170,7 @@ class Parser:
         while True:
             if self.take(r"\cdot"):
                 a = ("op", "*", a, ("neg", self.power()) if self.take("-") else self.power())
-            elif self.kind() in ("name", "letter", "num", "open", "oper", "cmd") and self.peek() not in (
+            elif self.kind() in ("name", "letter", "num", "open", "oper", "cmd", "begin", "root") and self.peek() not in (
                     r"\operatorname{for}", r"\operatorname{with}", r"\to", r"\le", r"\ge", r"\cdot"):
                 if self.peek() == r"\left|" or self.kind() != "":
                     a = ("op", "*", a, self.power())
@@ -182,26 +186,60 @@ class Parser:
                 self.need("}")
                 a = ("op", "^", a, b)
             elif self.take(r"\left["):
-                a = ("at", a, self.items(r"\right]"))
+                a = ("at", a, self.places())
             elif self.take("."):
                 w = self.next()
                 w = w[14:-1] if w.startswith(r"\operatorname") else w.lstrip("\\")
-                a = ("member", a, w)
+                a = ("dot", a, w, self.args()) if self.peek() == r"\left(" and w not in ("x", "y", "z") else ("member", a, w)
             else:
                 return a
 
     def items(self, end):
+        out = self.some(end)
+        self.need(end)
+        return out
+
+    def some(self, *ends):
+        """the values before one of these signs"""
         out = []
-        if self.take(end):
-            return out
-        while True:
+        while self.peek() not in ends:
+            if out:
+                self.need(",")
             x = self.clause()
             if self.take("..."):
-                x = ("range", x, None if self.peek() == end else self.sum())
+                x = ("range", x, None if self.peek() in ends else self.sum())
             out.append(x)
-            if self.take(end):
-                return out
-            self.need(",")
+        return out
+
+    def places(self):
+        """what stands in L[2] or A[1;2]"""
+        out = self.some(";", r"\right]")
+        if self.take(";"):
+            out = [("cell", out, self.some(r"\right]"))]
+        self.need(r"\right]")
+        return out
+
+    def square(self):
+        """a list, or a matrix that is worked out: [i+j for i=[1...2];j=[1...3]]"""
+        out = self.some(";", r"\right]")
+        if self.take(";"):
+            if len(out) != 1 or out[0][0] != "for" or len(out[0][2]) != 1:
+                raise FormulaError("a ; in a list")
+            out = ("grid", (*out[0][:2], [*out[0][2], self.binding()]))
+        self.need(r"\right]")
+        return out if isinstance(out, tuple) else ("list", out)
+
+    def matrix(self):
+        rows = [[]]
+        while True:
+            rows[-1].append(("num", "0") if self.kind() in ("row", "finish") or self.peek() == "&" else self.sum())
+            if self.take("&"):
+                continue
+            if self.kind() == "finish":
+                self.next()
+                return ("matrix", rows)
+            self.need(r"\\")
+            rows.append([])
 
     def args(self):
         self.need(r"\left(")
@@ -223,7 +261,9 @@ class Parser:
             xs = self.items(r"\right)")
             return xs[0] if len(xs) == 1 else group(xs)
         if v == r"\left[":
-            return ("list", self.items(r"\right]"))
+            return self.square()
+        if k == "begin":
+            return self.matrix()
         if v == r"\left|":
             a = self.sum()
             self.need(r"\right|")
@@ -244,6 +284,8 @@ class Parser:
                 if other is not None:
                     raise FormulaError("a piecewise goes on after its last value")
         if v == r"\frac":
+            if [t[1] for t in self.t[self.i:self.i + 5]] == ["{", "d", "}", "{", "d"] and self.t[self.i + 5][1] != "}":
+                raise FormulaError("a slope d/dx, and not d divided by d times x")
             self.need("{")
             a = self.sum()
             self.need("}")
@@ -255,6 +297,21 @@ class Parser:
             a = self.sum()
             self.need("}")
             return ("call", r"\sqrt", [a])
+        if k == "root":                                       # \sqrt[3]{x}
+            n = self.sum()
+            self.need("]")
+            self.need("{")
+            a = self.sum()
+            self.need("}")
+            return ("call", r"\nthroot", [a, n])
+        if v == r"\log" and self.take("_"):                   # \log_{2}(8)
+            self.need("{")
+            n = self.sum()
+            self.need("}")
+            xs = self.args()
+            if len(xs) != 1:
+                raise FormulaError("a logarithm of several values")
+            return ("call", v, [*xs, n])
         if self.sums and v in (r"\sum", r"\prod") and self.take("_"):       # \sum_{k=1}^{10}body: the body goes as far as the product does
             self.need("{")
             n, low = self.binding()
@@ -268,7 +325,7 @@ class Parser:
             return ("word", WORD_OF[v])
         if k in ("oper", "cmd"):
             f = v[14:-1] if k == "oper" else v[1:]
-            if k == "cmd" and f not in FUNCTIONS:
+            if k == "cmd" and f not in FUNCTIONS and f != "arg":
                 raise FormulaError(f"unknown command {v}")
             if self.peek() != r"\left(" and k == "cmd" and self.kind() in ("name", "letter"):
                 return ("call", "\\" + f, [("name", self.next())])       # \cos a_{1}: one name
@@ -340,20 +397,37 @@ def show_call(x):
         return show_sum(x)
     if f == r"\sqrt":
         return r"\sqrt{" + show(x[2][0], 2) + "}"
+    if f == r"\nthroot" and len(x[2]) == 2:
+        return r"\sqrt[" + show(x[2][1], 2) + "]{" + show(x[2][0], 2) + "}"
+    if f == r"\log" and len(x[2]) == 2:
+        return r"\log_{" + show(x[2][1], 2) + r"}\left(" + show(x[2][0], 1) + r"\right)"
     if f[0] == "\\":
         f = f if f[1:] in FUNCTIONS else r"\operatorname{" + f[1:] + "}"
     return f + r"\left(" + commas(x[2]) + r"\right)"
 
 
-def show_item(x):
-    return show(x, 1)
+def function(f):
+    """as it stands behind a point: .x .\max .\operatorname{total}"""
+    return f if len(f) == 1 else "\\" + f if f in FUNCTIONS else r"\operatorname{" + f + "}"
+
+
+EMPTY_AFTER, EMPTY_BEFORE = {r"\begin{bmatrix}", "&", r"\\"}, {"&", r"\\", r"\end{bmatrix}"}
+
+
+def show_loops(x):
+    return show(x[1], 1) + r"\operatorname{" + x[0] + "}" + ",".join(n + "=" + show(v, 2) for n, v in x[2])
+
+
+def show_grid(x):
+    _, body, [(a, rows), (b, columns)] = x[1]
+    return r"\left[" + show(body, 1) + r"\operatorname{for}" + a + "=" + show(rows, 2) + ";" + b + "=" + show(columns, 2) + r"\right]"
 
 
 SHOW = {
     "latex": lambda x: "".join(p if isinstance(p, str) else p[1] for p in x[1]),
     "num": lambda x: x[1],
     "name": lambda x: x[1],
-    "word": lambda x: WORDS[x[1]] + (" " if WORDS[x[1]][-1] != "}" else ""),
+    "word": lambda x: WORDS[x[1]] + (" " if WORDS[x[1]][-1] not in "}T" else ""),
     "call": show_call,
     "slope": lambda x: x[1] + r"'\left(" + commas(x[2]) + r"\right)",
     "op": show_op,
@@ -362,14 +436,17 @@ SHOW = {
     "list": lambda x: r"\left[" + commas(x[1]) + r"\right]",
     "range": lambda x: show(x[1], 2) + "..." + ("" if x[2] is None else show(x[2], 2)),
     "at": lambda x: show(x[1], 6) + r"\left[" + commas(x[2]) + r"\right]",
-    "member": lambda x: show(x[1], 7 if x[1][0] == "num" else 6) + "." + (x[2] if x[2] in "xyz" else "\\" + x[2] if x[2] in FUNCTIONS
-                                               else r"\operatorname{" + x[2] + "}"),
+    "member": lambda x: show(x[1], 7 if x[1][0] == "num" else 6) + "." + function(x[2]),
+    "dot": lambda x: show(x[1], 7 if x[1][0] == "num" else 6) + "." + function(x[2]) + r"\left(" + commas(x[3]) + r"\right)",
+    "matrix": lambda x: r"\begin{bmatrix}" + r"\\".join("&".join(show(y, 2) for y in row) for row in x[1]) + r"\end{bmatrix}",
+    "grid": show_grid,
+    "cell": lambda x: commas(x[1]) + ";" + commas(x[2]),
     "group": lambda x: r"\left(" + commas(x[1]) + r"\right)",
     "when": show_when,
     "compare": lambda x: "".join(COMPARE_LATEX[p] if isinstance(p, str) else show(p, 2) for p in x[1]),
     "set": lambda x: x[1] + r"\to " + show(x[2], 2),
-    "for": lambda x: show(x[1], 1) + r"\operatorname{for}" + ",".join(n + "=" + show(v, 2) for n, v in x[2]),
-    "with": lambda x: show(x[1], 1) + r"\operatorname{with}" + ",".join(n + "=" + show(v, 2) for n, v in x[2]),
+    "for": show_loops,
+    "with": show_loops,
 }
 
 DEFINE = re.compile(r"(?:\\ |\s)*(NAME)(?:\\left\((NAME(?:,NAME)*)\\right\))?=(?!=)(.*)$".replace("NAME", rf"[{LETTER}](?:_\{{[A-Za-z0-9]+\}})?"), re.S)
@@ -386,8 +463,14 @@ def split_define(latex):
 
 def bones(text):
     """the tokens of a formula without what the normal form may change"""
-    s = " ".join(v for _, v in tokens(text) if v not in (r"\left(", r"\right)", r"\cdot"))
-    return re.sub(r" : 1(?= (,|\\right\\\}))", "", s)
+    out = []
+    for _, v in tokens(text):
+        if v in (r"\left(", r"\right)", r"\cdot"):
+            continue
+        if out and out[-1] in EMPTY_AFTER and v in EMPTY_BEFORE:      # an empty cell of a matrix
+            out.append("0")
+        out.append({r"\arg": r"\operatorname{arg}", r"\operatorname{det}": r"\det"}.get(v, v))
+    return re.sub(r" : 1(?= (,|\\right\\\}))", "", " ".join(out))
 
 
 def raw(text):

@@ -1,6 +1,6 @@
 # Functions
 
-Made from `hotplot/functions.py`. Search this page for a word instead of reading all of it. All of these work on a list, too, value by value, and `list.total` is the same as `total(list)`.
+Made from `hotplot/functions.py`. Search this page for a word instead of reading all of it. All of these work on a list, too, value by value, and `list.total` is the same as `total(list)`, `bell.cdf(0, 1)` as `cdf(bell, 0, 1)`.
 
 The words of the language itself (`sum`, `product`, `integral`, `clamp`, `if`, `for`, `in`) are in [language.md](language.md), and `index`, `dt` in [happen.md](happen.md).
 `width` and `height` are the size of the graph on the screen, in pixels; `pi`, `tau`, `infinity` are numbers.
@@ -16,9 +16,10 @@ The words of the language itself (`sum`, `product`, `integral`, `clamp`, `if`, `
 - `min(a, b)`, `min(list)`: The smallest of the values. `min(3, 8, 5)` is 3.
 - `max(a, b)`, `max(list)`: The largest of the values. `max(3, 8, 5)` is 8.
 - `sqrt(x)`: Square root. `sqrt(16)` is 4.
+- `nthroot(x, n)`: The n-th root of x, of a negative one, too, when n is odd. `nthroot(-27, 3)` is -3.
 - `exp(x)`: e to the power x. `exp(0)` is 1.
 - `ln(x)`: Natural logarithm: e to which power gives x. `ln(e^2)` is 2.
-- `log(x)`: Logarithm to the base 10: 10 to which power gives x. `log(1000)` is 3.
+- `log(x)`, `log(x, base)`: Logarithm to the base 10: 10 to which power gives x. Or to another base. `log(1000)` is 3.
 - `gcd(a, b)`: The largest number that divides both. `gcd(12, 18)` is 6.
 - `lcm(a, b)`: The smallest number that a and b both divide. `lcm(4, 6)` is 12.
 - `nCr(n, r)`: In how many ways r things can be picked out of n, order not counting. `nCr(5, 2)` is 10.
@@ -73,9 +74,41 @@ The words of the language itself (`sum`, `product`, `integral`, `clamp`, `if`, `
 - `poissondist(mean)`: How often something happens that happens `mean` times on average. `pdf(poissondist(3), 2)` is 0.224042.
 - `binomialdist(tries, chance)`: How many of so many tries succeed. `pdf(binomialdist(4, 0.5), 2)` is 0.375.
 - `uniformdist(from, to)`: Every value between the two is equally likely. `cdf(uniformdist(0, 4), 0, 1)` is 0.25.
+- `chisqdist(freedom)`: The chi-square distribution: how large a sum of so many squares of normal numbers is. `cdf(chisqdist(2), 0, 2)` is 0.632121.
+- `geodist(chance)`: How many tries it takes until one succeeds. `pdf(geodist(0.5), 2)` is 0.25.
+- `discretedist(values)`, `discretedist(values, weights)`: These values, each as likely as its weight says. `pdf(discretedist([1, 2], [3, 1]), 1)` is 0.75.
 - `pdf(distribution, x)`: How likely the value x is (for a curve: its height at x). `pdf(normaldist(0, 1), 0)` is 0.398942.
 - `cdf(distribution, x)`, `cdf(distribution, a, b)`: The chance of a value up to x, or between a and b. `cdf(normaldist(0, 1), 0)` is 0.5.
 - `inversecdf(distribution, share)`: The value below which this share lies. `inversecdf(normaldist(0, 1), 0.5)` is 0.
+
+## Tests
+
+- `ztest(list, deviation)`, `ztest(list, deviation, list, deviation)`: Is the mean 0, or are two means equal, when the deviation is known? Ask it for .p, .score, .conf(0.95). `ztest([1, 2, 3], 1).p` is 0.000532006.
+- `ttest(list)`, `ttest(list, list)`: The same when the deviation isn't known: Student's test. `ttest([1, 2, 3]).p` is 0.0741799.
+- `zproptest(hits, tries)`, `zproptest(hits, tries, hits, tries)`: Is a share one half, or are two shares equal? `zproptest(12, 20).p` is 0.371093.
+- `chisqtest(list, list, ...)`: Are the columns of a table of counts independent of its rows? `chisqtest([10, 20], [20, 10]).p` is 0.00982327.
+- `chisqgof(counts)`, `chisqgof(counts, expected)`: Do counts fit what was expected (without it: all the same)? `chisqgof([10, 20, 30]).p` is 0.00673795.
+- `null(test, value)`, `test.null(value)`: The same test against another value than its usual one: ttest(list).null(5). `ttest([1, 2, 3]).null(1).p` is 0.225403.
+- `pleft(test)`: The p-value of the one-sided question: is it less? (.p: of the two-sided one) `ttest([1, 2, 3]).pleft` is 0.96291.
+- `pright(test)`: The p-value of the one-sided question: is it more? `ttest([1, 2, 3]).pright` is 0.03709.
+- `score(test)`: The score of a test: z, t or chi-square. `ttest([1, 2, 3]).score` is 3.4641.
+- `dof(test)`: Its degrees of freedom. `ttest([1, 2, 3]).dof` is 2.
+- `stderr(test)`: The standard error. `ttest([1, 2, 3]).stderr` is 0.57735.
+- `estimate(test)`: What it estimates: the mean, the share, the difference. `ttest([1, 2, 3]).estimate` is 2.
+- `conf(test, level)`: The confidence interval: 0.95 for 95 percent. .lower and .upper are its ends. `ttest([1, 2, 3]).conf(0.95).lower` is -0.484138.
+- `lower(interval)`: Where a confidence interval starts. `ttest([1, 2, 3]).conf(0.95).lower` is -0.484138.
+- `upper(interval)`: Where a confidence interval ends. `ttest([1, 2, 3]).conf(0.95).upper` is 4.48414.
+- `tscore(list)`, `tscore(list, value)`: How many standard errors the mean is away from 0, or from the value. `tscore([1, 2, 3])` is 3.4641.
+
+## Matrices
+
+- `det(matrix)`: The determinant: 0 when the matrix has no inverse. The matrix must be square. `det([1, 2; 3, 4])` is -2.
+- `trace(matrix)`: The sum of the diagonal. The matrix must be square. `trace([1, 2; 3, 4])` is 5.
+- `rref(matrix)`: The matrix after Gaussian elimination (reduced row echelon form): solves linear equations. `rref([1, 2, 5; 3, 4, 6])` is [1, 0, -4; 0, 1, 4.5].
+- `rank(matrix)`: How many of its rows are independent. `rank([1, 2; 2, 4])` is 1.
+- `transpose(matrix)`: Rows become columns. Also matrix^T, where nothing is called T. `transpose([1, 2; 3, 4])` is [1, 3; 2, 4].
+- `rows(matrix)`: The list of its rows, each a matrix. rows(matrix).length says how many. `rows([1, 2; 3, 4])` is [[1, 2;], [3, 4;]].
+- `columns(matrix)`: The list of its columns, each a matrix. `columns([1, 2; 3, 4])` is [[1; 3], [2; 4]].
 
 ## Points, shapes, colors
 
@@ -100,11 +133,11 @@ The words of the language itself (`sum`, `product`, `integral`, `clamp`, `if`, `
 
 ## Without a surprise
 
-As in mathematics: `csc` `sec` `cot` `arccsc` `arcsec` `arccot`, `sinh` `cosh` `tanh` `csch` `sech` `coth` `arcsinh` `arccosh` `arctanh`.
+As in mathematics: `csc` `sec` `cot` `arccsc` `arcsec` `arccot`, `sinh` `cosh` `tanh` `csch` `sech` `coth` `arcsinh` `arccosh` `arctanh` `arccsch` `arcsech` `arccoth`.
 
 ## Only in Desmos's geometry tool
 
-The graphing calculator refuses these, so don't use them: `segment` `line` `ray` `vector` `circle` `arc` `angle` `directedangle` `triangle` `center` `radius` `area` `perimeter` `vertices` `segments` `dilate` `rotate` `translate` `reflect` `start` `end` `intersection` `coterminal`.
+The graphing calculator refuses these, so don't use them: `segment` `line` `ray` `vector` `circle` `arc` `angle` `directedangle` `triangle` `center` `radius` `area` `perimeter` `vertices` `segments` `dilate` `rotate` `translate` `reflect` `start` `end` `parallel` `perpendicular` `anglebisector` `glider` `angles` `directedangles` `supplement` `intersection` `coterminal`.
 
 ## Hidden functions
 
