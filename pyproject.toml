@@ -7,6 +7,7 @@ name = "hotplot"
 version = "0.1.0"
 description = "Write Desmos graphs as readable files"
 requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
 
 [project.optional-dependencies]
 import = ["pillow"]

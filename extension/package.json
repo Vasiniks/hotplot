@@ -2,6 +2,7 @@
   "name": "hotplot-extension",
   "version": "0.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "description": "Write Desmos graphs as code, and run them in a faster engine",
   "scripts": {
