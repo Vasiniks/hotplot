@@ -630,7 +630,7 @@ fn style(pen: &mut Pen, ui: &mut Ui, g: &mut Graph, doc: &Doc, id: &Id, column: 
         Draws::Point | Draws::Points | Draws::Column | Draws::Dots => {
             // (one point is there or hidden; a hidden column says what it would show)
             let points = match kind { Draws::Point => !hidden, Draws::Column => e["points"] != false, _ => !hidden && e["points"] != false };
-            let act = toggle("points", points);
+            let act = if kind == Draws::Point { Act::Put(id.clone(), "hidden", if points { json!(true) } else { Json::Null }) } else { toggle("points", points) };
             s.title("Points", Some((points, act, "Points visible")));
             if points {
                 let top = s.y;
@@ -728,7 +728,7 @@ fn style(pen: &mut Pen, ui: &mut Ui, g: &mut Graph, doc: &Doc, id: &Id, column: 
             if kind != Draws::Points {
                 s.part();
                 let mode = e["dragMode"].as_str().unwrap_or("AUTO");
-                let moves = if kind == Draws::Point { g.moves(i) } else { [matches!(mode, "X" | "XY"), matches!(mode, "Y" | "XY")] };
+                let moves = if kind == Draws::Point { dragged(g, i) } else { [matches!(mode, "X" | "XY"), matches!(mode, "Y" | "XY")] };
                 let on = moves != [false; 2];
                 moved = on;
                 s.title("Drag", Some((on, s.put("dragMode", json!(if on { "NONE" } else { "XY" })), "Drag Enabled")));
@@ -769,6 +769,13 @@ pub fn middle_of(g: &Graph, i: usize) -> Option<crate::parse::Name> {
         Some(crate::parse::Ast::Name(n)) if g.defs[*n as usize].ty == Ty::Point => Some(*n),
         _ => None,
     }
+}
+/// which ways a point can be dragged, also while it is hidden
+fn dragged(g: &mut Graph, i: usize) -> [bool; 2] {
+    let was = (std::mem::take(&mut g.items[i].hidden), std::mem::take(&mut g.items[i].label_only));
+    let moves = g.moves(i);
+    (g.items[i].hidden, g.items[i].label_only) = was;
+    moves
 }
 /// what a distribution shows: how likely each value is, or all up to it
 fn distribution(s: &mut Sheet, e: &Json, name: &str) {

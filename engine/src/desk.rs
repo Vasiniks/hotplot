@@ -731,6 +731,14 @@ impl Desk {
                 continue;
             }
             self.doc.put(i, &parts, if v == "SOLID" { Json::Null } else { v.clone() });
+            // points of a table that aren't there can't be dragged
+            if parts.len() > 1 && parts[0] == "columns" && parts.last() == Some(&"points") && v == false {
+                self.doc.put(i, &[parts[0], parts[1], "dragMode"], Json::Null);
+            }
+            // without an end there are none in it
+            if *path == "slider/loopMode" && v == "PLAY_INDEFINITELY" {
+                for (k, v) in [("min", json!("")), ("max", json!("")), ("hardMin", Json::Null), ("hardMax", Json::Null)] { self.doc.put(i, &["slider", k], v) }
+            }
             // an item none of whose parts is drawn is hidden
             if matches!(*parts.last().unwrap(), "lines" | "points" | "fill") && v.is_boolean() {
                 self.settle_parts(g, i, &parts, v == true);
@@ -739,7 +747,7 @@ impl Desk {
         for (path, _) in &all {
             self.learn(g, id, path);
         }
-        if all.iter().any(|p| p.0.ends_with("lines") || p.0.ends_with("points") || p.0.ends_with("fill")) {
+        if all.iter().any(|p| p.0.ends_with("lines") || p.0.ends_with("points") || p.0.ends_with("fill") || p.0 == "hidden") {
             self.load(g);
         }
     }
@@ -765,8 +773,15 @@ impl Desk {
             self.doc.put(i, &["columns", &c, "hidden"], to(self.doc.list[i]["columns"][column]["hidden"] == true));
             return self.load(g);
         }
-        let hidden = self.doc.list[i]["hidden"] == true;
+        // an item none of whose parts is drawn gets them back
+        let parts = crate::menus::parts(g, &self.doc, i);
+        let none = !parts.is_empty() && !parts.iter().any(|&(p, usual)| self.doc.list[i][p].as_bool().unwrap_or(usual));
+        let hidden = self.doc.list[i]["hidden"] == true || none;
         self.doc.put(i, &["hidden"], to(hidden));
+        if none {
+            for (p, _) in parts { self.doc.put(i, &[p], Json::Null) }
+            return self.load(g);
+        }
         g.items[i].json = (*self.doc.list[i]).clone();
         g.hide(i, !hidden);
         g.items[i].json = (*self.doc.list[i]).clone();
@@ -918,6 +933,8 @@ impl Desk {
         }
         if self.panel.in_menu(x, y) {
             self.panel.ui.stop = (h.act != Act::Nothing).then(|| (h.name.clone(), false));
+            // a field is left for whatever is pressed
+            if self.sign_of().is_some() && !matches!(h.act, Act::Nothing | Act::Field(..) | Act::Index(_)) { self.leave(g) }
         }
         let knob = matches!(h.act, Act::Knob(..));
         self.held = match h.act {
@@ -1656,13 +1673,14 @@ impl Desk {
     /// one step back, or forth again
     fn back(&mut self, g: &mut Graph, forth: bool) {
         self.doc.sync(g);
-        let Some(chosen) = self.doc.back(forth) else { return };
+        if self.doc.back(forth).is_none() { return }
+        let began = !self.doc.can().0;
         // what is typed into stays open; at the beginning nothing was chosen
         let doc = &self.doc;
-        let there = |c: &Id| chosen.is_some() && doc.find(c).is_some();
+        let there = |c: &Id| !began && doc.find(c).is_some();
         let ui = &mut self.panel.ui;
         ui.chosen = ui.chosen.take().filter(there);
-        if chosen.is_none() { (ui.menu, ui.stop) = (None, None) }
+        if began { (ui.menu, ui.stop) = (None, None) }
         let open = ui.focus.take().map(|f| f.place).filter(|p| if p.id.is_empty() { p.path != "search".into() } else { there(&p.id) });
         ui.thumb = ui.thumb.take().filter(|t| there(&t.0));
         self.panel.ui.playing &= self.doc.head["expressions"]["ticker"].is_object();
@@ -1724,7 +1742,7 @@ impl Desk {
     /// A key while the menu of an item is open: Tab goes round in it, over its sign; of buttons of which one is chosen it meets that one, the arrows go
     /// to the others. True if that was all.
     fn key_in_menu(&mut self, g: &mut Graph, key: &Key, m: Mods) -> bool {
-        let Some(sign) = self.sign_of() else { return false };
+        let Some(sign) = self.sign_of().filter(|_| !m.ctrl && !m.alt) else { return false };
         self.update(g);
         let Some(id) = sign.item().cloned() else { return false };
         let all: Vec<crate::pen::Hit> = self.panel.menu_hits().iter().filter(|h| h.act != Act::Nothing).cloned().collect();
@@ -1762,7 +1780,11 @@ impl Desk {
         }
         if let Some(p) = place {
             // a line more only where there are several
-            return *key == Key::Enter && !m.shift && &*p.path != "description";
+            if *key == Key::Enter && !m.shift && &*p.path == "description" {
+                self.key(g, Key::Enter, Mods { shift: true, ..m });
+                return true;
+            }
+            return *key == Key::Enter && !m.shift;
         }
         let enter = *key == Key::Enter || matches!(key, Key::Text(t) if t == " ");
         if on_sign {
@@ -1779,7 +1801,7 @@ impl Desk {
             let at = (k - first) as isize;
             let n = n as isize;
             let colors = matches!(&all[k].act, Act::PutAll(..) | Act::Put(_, _, _)) && line == crate::menus::PALETTE.len();
-            let by = match key { Key::Left => -1, Key::Right => 1, Key::Up if line as isize == n => -1, Key::Down if line as isize == n => 1, Key::Up => -(line as isize), Key::Down => line as isize, _ => 0 };
+            let by = match key { Key::Left => -1, Key::Right => 1, Key::Up | Key::Down if colors && n == line as isize => 0, Key::Up if line as isize == n => -1, Key::Down if line as isize == n => 1, Key::Up => -(line as isize), Key::Down => line as isize, _ => 0 };
             let there = at + by;
             let there = if (0..n).contains(&there) { there } else if colors || by.abs() > 1 { at } else { there.rem_euclid(n) };
             to = first + there as usize;
@@ -2147,11 +2169,7 @@ impl Desk {
         }
         if key == Key::Escape {
             let sign = self.sign_of();
-            if let Some(id) = sign.as_ref().and_then(|s| s.item()) {
-                self.choose(Some(id.clone()));
-            } else if self.panel.ui.edit && self.panel.ui.menu.is_none() {
-                self.act(g, Act::Done);
-            }
+            if self.panel.ui.edit && self.panel.ui.menu.is_none() { self.act(g, Act::Done); }
             else if self.panel.ui.focus.is_none() && self.panel.ui.menu.is_none() { self.choose(None) }
             if self.panel.ui.menu.is_some() {
                 if self.panel.ui.menu == Some(Menu::Ask) { self.then = None }
@@ -2163,6 +2181,7 @@ impl Desk {
             self.ready = false;
             self.panel.ui.stop = None;
             self.leave(g);
+            if let Some(id) = sign.as_ref().and_then(|s| s.item()) { self.choose(Some(id.clone())) }
             self.panel.ui.ring = sign;
             return;
         }
@@ -3303,6 +3322,26 @@ mod tests {
     }
 
     /// tests/window.json: the same steps in the real Desmos (tools/window-cases.mjs) and here, and the state after them
+    /// the open menu of an item: its box, what can be pressed in it, what the keys work
+    fn menu_of(d: &mut Desk, g: &mut Graph) -> Json {
+        d.update(g);
+        if d.sign_of().is_none() {
+            return json!({ "menu": null });
+        }
+        let all = d.panel.menu_hits();
+        let field = d.panel.ui.focus.as_ref().map(|f| if &*f.place.path == "description" { "text" } else { "field" }.to_string());
+        let stop = d.panel.ui.stop.as_ref().map(|s| match &*s.0 { "" => "sign", crate::panel::FIRST => &all.iter().find(|h| h.act != Act::Nothing).unwrap().name, n => n }.to_string());
+        json!({ "menu": all[0].at, "holds": all.iter().filter(|h| !matches!(h.act, Act::Nothing | Act::Field(..) | Act::Index(_))).map(|h| h.name.to_string()).collect::<Vec<_>>(), "works": field.or(stop) })
+    }
+    fn other_menu(a: &Json, b: &Json) -> Option<String> {
+        if a["menu"].is_null() || b["menu"].is_null() {
+            return (a["menu"] != b["menu"]).then(|| format!("the menu is {} and not {}", a["menu"], b["menu"]));
+        }
+        if a["holds"] != b["holds"] || a["works"] != b["works"] {
+            return Some(format!("in the menu, ours\n    {} works {}\n  theirs\n    {} works {}", a["holds"], a["works"], b["holds"], b["works"]));
+        }
+        (0..4).any(|k| (a["menu"][k].as_f64().unwrap() - b["menu"][k].as_f64().unwrap()).abs() > 0.6).then(|| format!("the menu lies at {} and not {}", a["menu"], b["menu"]))
+    }
     #[test]
     fn the_window_as_in_desmos() {
         let all: Json = serde_json::from_str(include_str!("../tests/window.json")).unwrap();
@@ -3320,6 +3359,16 @@ mod tests {
             d.resize(&mut g, (1200, 800), 1.0);
             let mut seen = case["seen"].as_array().unwrap().iter();
             for (k, step) in case["steps"].as_array().unwrap().iter().enumerate() {
+                if step == "menu" {
+                    let Some(want) = seen.next() else { break };
+                    count += 1;
+                    let ours = menu_of(&mut d, &mut g);
+                    if let Some(t) = other_menu(&ours, want) {
+                        bad.push(format!("{name}, after step {k}: {t}"));
+                        break;
+                    }
+                    continue;
+                }
                 if step != "report" {
                     if let Err(e) = d.step(&mut g, step) {
                         bad.push(format!("{name}, step {k} {step}: {e}"));

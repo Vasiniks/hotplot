@@ -845,7 +845,7 @@ impl Panel {
                 let last = path.rsplit('/').next().unwrap_or("");
                 match last {
                     "pointOutline" | "suppressTextOutline" | "foreground" | "draggable" => pen.rim([x - 4.0, y - 4.0, 25.6, 25.6], [7.0; 4], 2.0, BLUE),
-                    "lines" | "points" | "fill" | "showLabel" | "enabled" => pen.rim([x - 5.0, y - 5.0, w + 10.0, h + 10.0], [0.0; 4], 2.0, BLUE),
+                    "lines" | "points" | "hidden" | "fill" | "showLabel" | "enabled" => pen.rim([x - 5.0, y - 5.0, w + 10.0, h + 10.0], [0.0; 4], 2.0, BLUE),
                     "dragMode" if w == 40.0 => pen.rim([x - 5.0, y - 5.0, w + 10.0, h + 10.0], [0.0; 4], 2.0, BLUE),
                     "labelOrientation" => pen.ring(x + 13.0, y + 13.0, 14.0, 1.0, BLACK),
                     "opacity" | "dragMode" => pen.ring(x + 14.5, y + 14.5, 15.5, 1.0, BLACK),
