@@ -93,6 +93,8 @@ pub struct Ui {
     pub sideways: HashMap<Id, f32>,
     /// pictures for the gutter
     pub thumbs: HashMap<String, u16>,
+    /// addresses of pictures that can't be had, for a page: their rows say so
+    pub failed: HashSet<String>,
     /// some formula draws random numbers
     pub random: bool,
     /// the buttons in the boxes of grey points: their middles in the window, and what they write
@@ -141,6 +143,8 @@ pub struct Panel {
     pub open: bool,
     /// there is a list: with `--panel no` there is none, and nothing lies on the graph
     pub tab: bool,
+    /// folded away for good, by the page around it: no button brings it back, the others stay
+    pub gone: bool,
     /// as wide as somebody drew it, in pixels of the graph; else Desmos's width for this window
     pub wide: Option<f32>,
     /// how high the row of the ticker is, in pixels of the graph
@@ -174,7 +178,7 @@ pub const NARROW: f32 = 450.0;
 
 impl Panel {
     pub fn new(doc: &Doc, open: bool) -> Panel {
-        let mut p = Panel { open, tab: open, wide: None, ticker: 0.0, ui: Ui { blink: true, ..Default::default() }, glyphs: Glyphs::new(), rows: vec![], first: 0, off: 0.0, heights: vec![], laid: HashMap::new(), dirty: true,
+        let mut p = Panel { open, tab: open, gone: false, wide: None, ticker: 0.0, ui: Ui { blink: true, ..Default::default() }, glyphs: Glyphs::new(), rows: vec![], first: 0, off: 0.0, heights: vec![], laid: HashMap::new(), dirty: true,
             s: 1.0, window: (0, 0), home: false, hits: vec![], over: 0, side: Side::default(), set: 0 };
         p.renew(doc);
         p
@@ -274,6 +278,11 @@ impl Panel {
             self.glyphs.thumbs.push((nw, nh, p));
             self.all_again();
         }
+    }
+    /// another graphics card, which knows no letters yet
+    pub fn new_card(&mut self) {
+        self.glyphs.anew();
+        self.all_again();
     }
     pub fn glyphs(&mut self) -> &mut Glyphs {
         &mut self.glyphs
@@ -634,7 +643,7 @@ impl Panel {
                 pen.rim(at, [5.0; 4], 1.0, ink(0.1));
             };
             let strong = |act: &Act, menu: bool| if ui.hover.as_ref() == Some(act) || menu { 0.9 } else { 0.6 };
-            if !self.open {
+            if !self.open && !self.gone {
                 if width < NARROW {
                     let (x, y) = (width - 42.0, self.window.1 as f32 / s - 42.0);
                     pen.icon(Icon::BringUp, 17.6, x + 18.5, y + 18.5, ink(strong(&Act::BringBack, false)));

@@ -1,32 +1,14 @@
 //! Words as pictures: letters from a font file, filled and outlined the way a browser's canvas does it.
+use crate::fonts::{self, AnyFont};
 use crate::pictures::Picture;
-use ab_glyph::{Font, FontVec, OutlineCurve};
+use ab_glyph::{Font, OutlineCurve};
 use tiny_skia::{FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, PixmapMut, Stroke, Transform};
 
 pub struct Words {
-    font: Option<FontVec>,
+    font: Option<AnyFont>,
     /// for names of variables
-    slanted: Option<FontVec>,
+    slanted: Option<AnyFont>,
 }
-
-/// Desmos writes in Arial; the others are as wide
-pub const FONTS: [&str; 7] = [
-    "C:/Windows/Fonts/arial.ttf",
-    "/System/Library/Fonts/Supplemental/Arial.ttf",
-    "/Library/Fonts/Arial.ttf",
-    "/usr/share/fonts/truetype/msttcorefonts/Arial.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-];
-
-const SLANTED: [&str; 5] = [
-    "C:/Windows/Fonts/timesi.ttf",
-    "/System/Library/Fonts/Supplemental/Times New Roman Italic.ttf",
-    "/Library/Fonts/Times New Roman Italic.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
-    "/usr/share/fonts/liberation-serif/LiberationSerif-Italic.ttf",
-];
 
 /// what to write; sizes in pixels
 #[derive(Clone, PartialEq)]
@@ -47,15 +29,14 @@ pub struct Text {
 
 impl Words {
     pub fn new() -> Words {
-        let first = |all: &[&str]| all.iter().find_map(|f| FontVec::try_from_vec(std::fs::read(f).ok()?).ok());
-        let font = first(&FONTS);
+        let font = fonts::ARIAL.font();
         if font.is_none() {
-            eprintln!("no font found (Arial or Liberation Sans): labels and numbers on the axes are not drawn");
+            crate::tell("no font found (Arial or Liberation Sans): labels and numbers on the axes are not drawn");
         }
-        Words { font, slanted: first(&SLANTED) }
+        Words { font, slanted: fonts::SLANTED.font() }
     }
 
-    fn line(&self, text: &str, size: f32, math: bool, mut each: impl FnMut(&FontVec, ab_glyph::GlyphId, f32, f32)) -> f32 {
+    fn line(&self, text: &str, size: f32, math: bool, mut each: impl FnMut(&AnyFont, ab_glyph::GlyphId, f32, f32)) -> f32 {
         let Some(f) = self.slanted.as_ref().filter(|_| math).or(self.font.as_ref()) else { return 0.0 };
         let s = size / f.units_per_em().unwrap_or(1000.0);
         let (mut x, mut last) = (0.0, None);
@@ -130,7 +111,7 @@ pub fn line_picture(pieces: &[Vec<[f32; 2]>], width: f32, color: [f32; 4], corne
 }
 
 /// the outline of one letter, each of its points moved by `to`
-pub fn letter(f: &FontVec, g: ab_glyph::GlyphId, to: impl Fn(ab_glyph::Point) -> (f32, f32), b: &mut PathBuilder) {
+pub fn letter(f: &AnyFont, g: ab_glyph::GlyphId, to: impl Fn(ab_glyph::Point) -> (f32, f32), b: &mut PathBuilder) {
     let Some(o) = f.outline(g) else { return };
     let p = to;
     let mut end = None;

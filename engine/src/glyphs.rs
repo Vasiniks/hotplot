@@ -3,8 +3,9 @@ pub use crate::icons::Icon;
 use crate::icons::{self, Drawn};
 use crate::boxes;
 use crate::scene::Vertex;
-use crate::words::{letter, FONTS};
-use ab_glyph::{Font, FontVec, GlyphId};
+use crate::fonts::{self, AnyFont};
+use crate::words::letter;
+use ab_glyph::{Font, GlyphId};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -24,17 +25,12 @@ pub enum Face {
     Slanted,
     /// numbers and signs in formulas
     Maths,
+    /// what a row says instead of what it can't show; behind the second file of Symbola
+    Leaning = 6,
 }
-const FACES: [&[&str]; 4] = [
-    &FONTS,
-    &["C:/Windows/Fonts/arialbd.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"],
-    &["C:/Windows/Fonts/times.ttf", "/System/Library/Fonts/Supplemental/Times New Roman.ttf", "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"],
-    &["C:/Windows/Fonts/timesi.ttf", "/System/Library/Fonts/Supplemental/Times New Roman Italic.ttf", "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf"],
-];
+const FACES: [fonts::Source; 4] = [fonts::ARIAL, fonts::BOLD, fonts::TIMES, fonts::SLANTED];
 /// Symbola, as Desmos uses it (fonts/README.txt)
 const SYMBOLA: [&[u8]; 2] = [include_bytes!("../fonts/Symbola-basic.ttf"), include_bytes!("../fonts/Symbola-more.ttf")];
-/// for signs the others don't have; read when the first one is met
-const SPARE: [&str; 6] = ["C:/Windows/Fonts/cambria.ttc", "C:/Windows/Fonts/seguisym.ttf", "C:/Windows/Fonts/seguiemj.ttf", "C:/Windows/Fonts/segoeui.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/System/Library/Fonts/Apple Symbols.ttf"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Ink {
@@ -220,24 +216,17 @@ pub(crate) const CORNERS: u8 = 253;
 pub(crate) const SHADOWS: u8 = 252;
 const THUMBS: u8 = 251;
 
-type Fonts = Vec<Option<FontVec>>;
-fn read(f: &&str) -> Option<FontVec> {
-    // (in the first of these files the second font is the one for formulas)
-    FontVec::try_from_vec_and_index(std::fs::read(f).ok()?, f.ends_with(".ttc") as u32).ok()
-}
+type Fonts = Vec<Option<AnyFont>>;
 fn fonts() -> &'static Fonts {
     static ALL: OnceLock<Fonts> = OnceLock::new();
-    ALL.get_or_init(|| {
-        let mut all: Fonts = FACES.iter().map(|l| l.iter().find_map(read)).collect();
-        all.extend(SYMBOLA.map(|f| FontVec::try_from_vec(f.to_vec()).ok()));
-        all
-    })
+    ALL.get_or_init(|| FACES.iter().map(|f| f.font()).chain(SYMBOLA.iter().map(|f| fonts::stored(f))).chain([fonts::LEANING.font()]).collect())
 }
+/// read when the first sign is met that the others don't have
 fn spare() -> &'static Fonts {
     static ALL: OnceLock<Fonts> = OnceLock::new();
-    ALL.get_or_init(|| SPARE.iter().map(read).collect())
+    ALL.get_or_init(|| fonts::SPARE.iter().map(|f| fonts::file(f)).collect())
 }
-fn font(k: u8) -> Option<&'static FontVec> {
+fn font(k: u8) -> Option<&'static AnyFont> {
     let own = fonts();
     let f = if (k as usize) < own.len() { &own[k as usize] } else { &spare()[k as usize - own.len()] };
     f.as_ref()
@@ -251,11 +240,11 @@ fn find(face: Face, c: char) -> (u8, GlyphId, f32) {
     let own = face as u8;
     let has = |k: &u8| font(*k).is_some_and(|f| f.glyph_id(c).0 != 0);
     let order: &[u8] = match face {
-        Face::Plain | Face::Bold => &[own, 2, 0],
+        Face::Plain | Face::Bold | Face::Leaning => &[own, 2, 0],
         _ => &[own, 4, 5, 2, 0],
     };
-    let own_fonts = (FACES.len() + SYMBOLA.len()) as u8;
-    let more = own_fonts..own_fonts + SPARE.len() as u8;
+    let own_fonts = fonts().len() as u8;
+    let more = own_fonts..own_fonts + fonts::SPARE.len() as u8;
     let at = order.iter().copied().find(has).or_else(|| more.into_iter().find(has)).unwrap_or(if font(own).is_some() { own } else { 0 });
     let y = match font(at) {
         // joiners and the like take no room
@@ -313,6 +302,12 @@ impl Glyphs {
         let mut g = Glyphs { reach: HashMap::new(), cells: HashMap::new(), row: [0; 3], patches: vec![], epoch: 0, thumbs: vec![], sets: HashMap::new() };
         g.begin();
         g
+    }
+    /// an empty picture: this one is full, or lies on a graphics card that is gone
+    pub fn anew(&mut self) {
+        self.epoch += 1;
+        self.begin();
+        self.row = [5, 0, 0];
     }
     fn begin(&mut self) {
         self.cells.clear();
@@ -390,9 +385,7 @@ impl Glyphs {
                 self.row = [self.row[0] + self.row[1] + 1, 0, 0];
             }
             if self.row[0] + size[1] + 1 > SIDE {
-                self.epoch += 1;
-                self.begin();
-                self.row = [5, 0, 0];
+                self.anew();
             }
             let at = [self.row[2], self.row[0]];
             self.row = [self.row[0], self.row[1].max(size[1]), self.row[2] + size[0] + 1];

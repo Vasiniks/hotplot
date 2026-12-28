@@ -10,7 +10,7 @@ import { execSync } from 'child_process';
 const require = createRequire(import.meta.url);
 const API = 'https://www.desmos.com/api/v1.13/calculator.js?apiKey=dcb31709b452b1cf9dc26972add0fda6';
 
-function playwright() {
+export function playwright() {
   try { return require('playwright-core'); } catch {}
   const win = process.platform === 'win32', local = process.env.LOCALAPPDATA || '';
   const cache = win ? path.join(local, 'ms-playwright') : path.join(os.homedir(), 'Library/Caches/ms-playwright');
@@ -37,13 +37,13 @@ async function api() {
 }
 
 /** never beside a running game */
-function mayRun() {
+export function mayRun() {
   if (process.platform !== 'win32') return;
   if (/cs2\.exe/i.test(execSync('tasklist /FI "IMAGENAME eq cs2.exe"').toString())) throw new Error('cs2.exe is running: no browser now');
 }
 
 /** at most three of these browsers on the PC at once; the others wait for their turn. Gives what ends the turn */
-async function turn() {
+export async function turn() {
   const dir = path.join(os.tmpdir(), 'hotplot-browsers');
   fs.mkdirSync(dir, { recursive: true });
   const lives = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };

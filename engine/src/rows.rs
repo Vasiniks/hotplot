@@ -144,6 +144,7 @@ impl Row<'_, '_> {
                 self.pen.hit(hot, Act::Icon(id.clone(), 0), show);
             }
             "text" => self.pen.icon(Icon::Quote, 14.56, 18.8, (h + 1.0) / 2.0, faint(if sel { WHITE } else { ink(0.65) }, if sel { 0.6 } else { 0.25 })),
+            "image" if self.ui.failed.contains(self.json()["image_url"].as_str().unwrap_or("")) => {}
             "image" => {
                 if hidden {
                     self.hidden(x, y);
@@ -353,6 +354,19 @@ impl Row<'_, '_> {
     }
     fn image(&mut self, x: f32) -> f32 {
         let right = self.w;
+        let url = self.text("image_url");
+        if self.ui.failed.contains(&url) {
+            let left = x + 53.0;
+            self.pen.text(Face::Leaning, "Failed to load image.", 17.6, grey(136), left, 40.0);
+            // what is written into the graph stays as it is
+            if !url.starts_with("data:") {
+                let link = rgb(64, 123, 181);
+                let end = self.pen.text(Face::Plain, "Retry.", 17.6, link, left, 70.0);
+                self.pen.rect([left, 71.0, end - left, 1.0], link);
+                self.pen.hit([left, 54.0, end - left, 21.0], Act::Retry(self.id.clone()), "Retry.");
+            }
+            return 91.0;
+        }
         let name = self.text("name");
         let room = right - x - 53.0 - 60.0;
         let wide = self.pen.width(&name, 14.96).min(room - 90.0).max(20.0);

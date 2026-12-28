@@ -43,6 +43,21 @@ target/release/hotplot-engine draws graph.json                  # definitions th
 | `--mouse '[["move",400,250],["down"]]'` | `shot`: do this with the mouse first ([same-paper.md](same-paper.md)) |
 | `--partly` | run although the graph uses something the engine doesn't have |
 
+### In a web page
+
+`node engine/web/build.mjs` makes `engine/web/dist/` (WebAssembly; draws with WebGPU, or WebGL2 where that is missing). It wants the target `wasm32-unknown-unknown` and `wasm-bindgen-cli` in the version of `Cargo.lock`.
+The [Chrome extension](extension.md) uses it like this:
+
+```js
+import init, { start } from './dist/engine.js';
+await init();
+const engine = await start(canvas, stateJson, '{"list": true}');   // or "list": false: only the paper with its buttons; "buttons": false: only the paper
+engine.state()               // the graph as it is now, for Calc.setState
+engine.load(json); engine.update(items); engine.on_change(f); engine.on_error(f); engine.show_list(on); engine.value(latex); engine.stats(); engine.stop();
+```
+
+`node engine/web/test.mjs` compares it with the desktop program and tries the mouse, touch, typing and the clipboard in a Chromium.
+
 ### The window
 
 The window is Desmos's calculator: on the left the list, on the right the graph, with the same menus, fields, sliders, tables, keypad, undo and
@@ -52,7 +67,7 @@ settings. What is there and what isn't, feature by feature, is in [same-list.md]
 | | |
 |---|---|
 | Ctrl + S, Ctrl + Shift + S | saves the graph as JSON, as `Calc.getState()` gives it. The first time it asks where: the file the program was started with is never overwritten unasked |
-| Ctrl + O, a file dropped on the window | opens a graph. Changes that aren't saved are asked about first, and when the window is closed, too |
+| Ctrl + O | opens a graph. Changes that aren't saved are asked about first, and when the window is closed, too |
 | Ctrl + Alt + N | an empty graph |
 | Ctrl + / | the list of all these keys |
 

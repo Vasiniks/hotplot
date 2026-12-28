@@ -8,12 +8,15 @@ use wgpu::util::DeviceExt;
 /// as many places in each pixel are looked at for the edges of shapes
 const SAMPLES: u32 = 4;
 /// colours are mixed as they are written, as browsers do
-pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+/// the same in the other order, for WebGL
+const OTHER: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub name: String,
+    pub format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     how: wgpu::Sampler,
@@ -30,10 +33,15 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    pub fn new(instance: &wgpu::Instance, surface: Option<&wgpu::Surface>) -> Result<(Gpu, wgpu::Adapter), String> {
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: surface, ..Default::default() }))
+    pub async fn new(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<(Gpu, wgpu::Adapter), String> {
+        let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: surface, ..Default::default() }).await
             .map_err(|e| format!("no graphics card to draw with: {e}"))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: wgpu::Limits::default().using_resolution(adapter.limits()), ..Default::default() })).map_err(|e| e.to_string())?;
+        let format = match surface.map(|s| s.get_capabilities(&adapter).formats) {
+            Some(all) => [FORMAT, OTHER].into_iter().find(|f| all.contains(f)).ok_or(format!("the window doesn't take the colours as {FORMAT:?}"))?,
+            None => FORMAT,
+        };
+        let least = if cfg!(target_arch = "wasm32") && adapter.get_info().backend == wgpu::Backend::Gl { wgpu::Limits::downlevel_webgl2_defaults() } else { wgpu::Limits::default() };
+        let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor { required_limits: least.using_resolution(adapter.limits()), ..Default::default() }).await.map_err(|e| e.to_string())?;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()) });
         let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
         let screen_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -65,7 +73,7 @@ impl Gpu {
                 module: &shader,
                 entry_point: Some("pixel"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: FORMAT, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
             }),
             primitive: Default::default(),
             depth_stencil: None,
@@ -84,12 +92,9 @@ impl Gpu {
         let mut g = Gpu {
             white: Gpu::texture(&device, &queue, &layout, &how, &Picture { width: 1, height: 1, pixels: vec![255; 4] }, false),
             name: format!("{} ({})", info.name, info.backend),
-            device, queue, pipeline, layout, how, screens, vertices, indices, side: None, pictures: vec![], words: vec![], smooth: None,
+            format, device, queue, pipeline, layout, how, screens, vertices, indices, side: None, pictures: vec![], words: vec![], smooth: None,
         };
-        g.device.on_uncaptured_error(std::sync::Arc::new(|e| {
-            eprintln!("hotplot-engine: the graphics card: {e}");
-            std::process::exit(1);
-        }));
+        g.device.on_uncaptured_error(std::sync::Arc::new(|e| crate::give_up(&format!("the graphics card: {e}"))));
         g.words.clear();
         Ok((g, adapter))
     }
@@ -195,7 +200,7 @@ impl Gpu {
                 mip_level_count: 1,
                 sample_count: SAMPLES,
                 dimension: wgpu::TextureDimension::D2,
-                format: FORMAT,
+                format: self.format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
             texture_binding_view_dimension: None,
@@ -255,7 +260,7 @@ impl Gpu {
     pub fn times(&mut self, sheet: &mut Sheet, width: u32, height: u32, runs: usize) -> Vec<f64> {
         let view = self.canvas(width, height).create_view(&Default::default());
         let mut all: Vec<f64> = (0..runs).map(|_| {
-            let start = std::time::Instant::now();
+            let start = web_time::Instant::now();
             self.draw(sheet, None, &view, width, height);
             self.wait();
             start.elapsed().as_secs_f64() * 1e3
@@ -270,7 +275,7 @@ impl Gpu {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: FORMAT,
+            format: self.format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
             texture_binding_view_dimension: None,
@@ -290,7 +295,8 @@ impl Gpu {
         b.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
         self.wait();
         let data = b.slice(..).get_mapped_range().unwrap();
-        data.chunks(row as usize).flat_map(|r| r[..width as usize * 4].chunks(4).flat_map(|p| [p[2], p[1], p[0], p[3]])).collect()
+        let [red, blue] = if self.format == OTHER { [0, 2] } else { [2, 0] };
+        data.chunks(row as usize).flat_map(|r| r[..width as usize * 4].chunks(4).flat_map(|p| [p[red], p[1], p[blue], p[3]])).collect()
     }
 }
 

@@ -220,6 +220,16 @@ impl Hand {
         self.points.clear();
         Did { view: Some(look::wheel(g.viewport, g.size, g.log_axes(), at, out)), cursor: self.last, ..Did::default() }
     }
+    /// two fingers: what was between them at first is between them now, `by` times as large
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn pinch(&mut self, g: &Graph, from: P, to: P, by: f64) -> Did {
+        let mut did = self.wheel(g, from, false);
+        if did.view.is_some() {
+            let v = look::scaled(g.viewport, g.size, g.log_axes(), from, [1.0 / by, 1.0 / by]);
+            did.view = Some(look::pan(v, g.size, g.log_axes(), [to[0] - from[0], to[1] - from[1]]));
+        }
+        did
+    }
     /// where the view is on its way to
     pub fn goal(&self) -> Option<Area> {
         self.way.map(|w| w.1)

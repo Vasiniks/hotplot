@@ -5,7 +5,7 @@ use crate::print::{as_written, from_json, latex, to_json};
 use crate::value::{Ty, Val};
 use serde_json::{json, Map, Value as Json};
 use std::rc::Rc;
-use std::time::Instant;
+use web_time::Instant;
 
 pub struct Done {
     /// what was written, as Desmos would write it into the formulas
