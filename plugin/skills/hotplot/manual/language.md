@@ -24,7 +24,7 @@ Why a type in front, when an action can turn a number into a list? It tells a re
 
 ## Values
 
-`p.x`, `list.length`, `[0, 0.5...10]`, `f'(x)` (the slope of `f`), `clamp(a, 0, 10)`, and every [function of Desmos](functions.md). `2^3^2` is `2^(3^2)`.
+`p.x`, `list.length`, `[0, 0.5...10]`, `f'(x)` (the slope of `f`), `clamp(a, 0, 10)`, `log(x, 2)` (to the base 2), `nthroot(x, 3)`, and every [function of Desmos](functions.md). `2^3^2` is `2^(3^2)`.
 `(a + b) with a = 1, b = 2` names values for one formula.
 
 ## Lists
@@ -44,7 +44,7 @@ list grid = [(a, b) for a = [1...3], b = [1...2]]
 - Two lists in a formula go in pairs, as long as the shorter one.
 - `sort(list, by)` uses the order of another list: `cheapestFirst[1]` is the place of the lowest price.
 - A place that doesn't exist, `max([])` and a division by zero give no value.
-- A list holds one kind of thing, and no lists.
+- A list holds one kind of thing, and no lists: for rows and columns there are [matrices](matrices.md).
 - A yes/no *name* in brackets would be a place, 1 or 0: write `prices[isSold == 1]`.
 
 ## Functions that call themselves

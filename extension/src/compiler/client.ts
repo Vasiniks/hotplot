@@ -19,7 +19,7 @@ export interface Program {
 }
 export interface WrittenBack { files: Files; ids: Record<string, string>; left: { id: string; why: string }[]; lines: [string, number][] }
 export interface Words {
-  functions: string[]; hidden: string[]; options: string[]; values: string[]; keywords: string[]; types: string[];
+  functions: string[]; yields: string[]; hidden: string[]; options: string[]; values: string[]; keywords: string[]; types: string[];
   colors: Record<string, string>; letters: string; signs: Record<string, string>;
   cards: Record<string, { kind: string; template: string; text: string; example?: string; value?: string }>;
 }
