@@ -3,7 +3,6 @@
 source -> checks (check.py) -> the graph with its kept names and places (memory.json: ids, places, how a formula was
 spelled) -> the tools of "builds" -> the places of the source, and the names of the source if project.json says so.
 """
-import base64
 import hashlib
 import json
 import os
@@ -22,7 +21,7 @@ from .graphs import FORMULAS, Kinds, save, spots
 from .groups import apart, doings, joined
 from .names import Locals, desmos
 from .parts import put_in_place
-from .project import Project
+from .project import Project, data_address
 from .rename import rename
 from .short import expand_all, writes
 from .steps import Cannot, late, merged, nested
@@ -385,9 +384,8 @@ class Builder:
         path = self.project.path(pic)
         if ":" not in pic and (os.path.exists(path) or pic.startswith("pictures/") or not self.project.set["webPictures"]):
             if not os.path.exists(path):
-                raise Refused(f"{at}: no such file: {path}")
-            kind = {"jpg": "jpeg", "svg": "svg+xml"}.get(pic.rsplit(".", 1)[-1], pic.rsplit(".", 1)[-1])
-            return f"data:image/{kind};base64," + base64.b64encode(Path(path).read_bytes()).decode()
+                raise Refused(f"{at}: no such file: {pic}")
+            return data_address(pic, Path(path).read_bytes())
         return pic if ":" in pic else self.project.set["webPictures"] + pic
 
     def build(self, ticker, rest):

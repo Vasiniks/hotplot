@@ -5,12 +5,11 @@ program is compiled again. If that doesn't give the graph that was asked for, th
 import json
 import re
 import tempfile
-from pathlib import Path
 
 from .build import compile_project
 from .graphs import normal_state
 from .importer import Taker
-from .project import Project
+from .project import Project, lay_out
 from .graphs import whole
 from .short import shorten_all
 from .syntax import SYNTAX, SourceError, lines_of, write_one
@@ -26,10 +25,7 @@ class Source:
     def __init__(self, files, main):
         self.files, self.main = files, main
         with tempfile.TemporaryDirectory() as folder:
-            for name, text in files.items():
-                path = Path(folder, "main.plot" if name == main else name)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(text, "utf-8", newline="\n")
+            lay_out(files, folder, main)
             _, finish, _, b = compile_project(Project(folder))
             self.graph = finish()
         self.names, self.said = {graph: own for own, graph in b.names.items()}, b
@@ -130,6 +126,9 @@ class Back:
         self.ids, self.left, self.lines = {}, [], []
         with tempfile.TemporaryDirectory() as folder:
             self.takers = [Taker(Project(folder), s, True, self.source.names) for s in (self.before, self.after)]
+        known = {url: (f.removeprefix("pictures/"), b"") for f, url in files.items() if f.startswith("pictures/")}
+        for t in self.takers:
+            t.pictures = known                                # a new picture gets a name that is still free
         self.told = [self.declarations(t) for t in self.takers]
 
     @staticmethod
@@ -165,13 +164,17 @@ class Back:
             self.attempt("ticker", self.ticker)
         return {"files": self.source.files, "ids": self.ids, "left": self.left, "lines": self.lines}
 
+    def pictures(self, text):
+        """the files of the pictures a text speaks of"""
+        return {f"pictures/{n}": url for url, (n, _) in self.takers[1].pictures.items() if f'"pictures/{n}"' in text}
+
     def attempt(self, i, work):
         """one change, in the ways it could be written; the first that gives the right graph stays"""
         why = "the code can't say this"
         try:
             for file, text, line in work(i):
                 try:
-                    new = Source({**self.source.files, file: text}, self.source.main)
+                    new = Source({**self.source.files, **self.pictures(text), file: text}, self.source.main)
                 except SystemExit as e:
                     why = re.sub(r"^main\.plot:", "line ", str(e).split("\n")[0])
                     continue

@@ -132,6 +132,20 @@ const tests = {
     await f.locator('#crumbs button').first().click(); await f.getByText('Delete part2.plot').click();
     await until(sync, /1 item in Desmos/, 'the status after deleting'); assert.equal((await text()).trimEnd(), 'number tall = 2');
   },
+  async 'pictures'() {
+    await write('number tall = 2\n'); await until(sync, /1 item/, 'the status');
+    await b.real().evaluate(async () => {
+      const c = new OffscreenCanvas(40, 20), g = c.getContext('2d'); g.fillStyle = 'tomato'; g.fillRect(0, 0, 40, 20);
+      const files = new DataTransfer(); files.items.add(new File([await c.convertToBlob()], 'Red Box.png', { type: 'image/png' }));
+      document.getElementById('editor').dispatchEvent(new DragEvent('drop', { dataTransfer: files, bubbles: true, cancelable: true }));
+    });
+    await until(sync, /2 items in Desmos/, 'the picture in the graph');
+    assert.equal(await text(), 'number tall = 2\n\nimage "red-box"\n    picture: "pictures/red-box.png"\n    center: (0, 0)\n    width: 4\n    height: 2\n\n'.replace(/\n\n$/, '\n\n'));
+    assert.match(await page.evaluate(() => Calc.getState().expressions.list[1].image_url), /^data:image\/png;base64,/);
+    await sleep(300); await picture('picture');
+    await f.locator('#more').click(); await f.getByRole('menuitem', { name: 'Catch the star' }).click(); await until(sync, /items in Desmos/, 'the example with a picture');
+    assert.equal(await f.locator('#counts').textContent(), '00');
+  },
   async 'closing, opening, the same program again'() {
     const before = await text();
     await sleep(600);

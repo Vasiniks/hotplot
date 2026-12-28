@@ -7,7 +7,7 @@ concurrency: { group: "engine-${{ github.ref }}", cancel-in-progress: true }
 permissions: { contents: read }
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest                                   # the answers were recorded there: signs like ∓ come from the system's fonts
     timeout-minutes: 30
     defaults: { run: { working-directory: engine } }
     steps:

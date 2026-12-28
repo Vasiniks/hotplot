@@ -8,6 +8,7 @@ tidy          text, types (true, false or null: leave them)     {"text"} or {"er
 from_desmos   text          {"text", "left"}
 explain       files, main, name     {"text"}
 words         {}            everything the language knows by itself, for colours, completing and explaining
+files is {name: text}; the text of pictures/cat.png is its address, data:image/png;base64,...
 A mistake is {"file", "line", "text"}; file and line may be null."""
 import contextlib
 import io
@@ -24,20 +25,15 @@ from .check import OPTIONS
 from .fragile import FRAGILE
 from .functions import about
 from .importer import take_over
-from .project import Project
+from .project import Project, data_address, lay_out
 from .signs import GREEK, LETTER, SIGNS
 from .tidy import tell_types, tidy
-
-MADE = {"pictures"}                                           # folders of a project that hold no text
 
 
 @contextlib.contextmanager
 def folder_of(files, main="main.plot"):
     with tempfile.TemporaryDirectory() as folder:
-        for name, text in files.items():
-            path = Path(folder, "main.plot" if name == main else name)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, "utf-8", newline="\n")
+        lay_out(files, folder, main)
         yield folder
 
 
@@ -84,8 +80,9 @@ def taken_over(graph):
             take_over(str(file), str(Path(folder, "project")), True)
         out = {}
         for p in sorted(Path(folder, "project").rglob("*")):
-            if p.is_file() and p.relative_to(folder).parts[1] not in MADE:
-                out[p.relative_to(Path(folder, "project")).as_posix()] = p.read_text("utf-8")
+            if p.is_file():
+                name = p.relative_to(Path(folder, "project")).as_posix()
+                out[name] = data_address(name, p.read_bytes()) if name.startswith("pictures/") else p.read_text("utf-8")
         return {"files": out, "said": said.getvalue()}
 
 

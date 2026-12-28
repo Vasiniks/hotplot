@@ -22,6 +22,7 @@ import type { Loose, Status } from './sync.ts';
 import { Sync } from './sync.ts';
 import { defineThemes, wear } from './theme.ts';
 import { helpTyping } from './typing.ts';
+import { zip } from './zip.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const icon = (name: string) => Object.assign(document.createElement('span'), { className: `codicon codicon-${name}` });
@@ -58,7 +59,7 @@ class Window {
       quickSuggestions: { other: true, strings: true, comments: false }, suggest: { preview: true, showWords: false, showStatusBar: false }, wordBasedSuggestions: 'off', snippetSuggestions: 'inline',
       tabCompletion: 'on', parameterHints: { enabled: true, cycle: true }, inlayHints: { enabled: 'on' }, mouseWheelZoom: true, smoothScrolling: true, cursorSmoothCaretAnimation: 'explicit',
       wordWrap: set.wrap ? 'on' : 'off', placeholder: 'y = sin(x)', fixedOverflowWidgets: true, unicodeHighlight: { ambiguousCharacters: false, nonBasicASCII: false },
-      detectIndentation: false, tabSize: 4, insertSpaces: true, linkedEditing: false, ariaLabel: 'Hotplot program',
+      detectIndentation: false, tabSize: 4, insertSpaces: true, linkedEditing: false, dropIntoEditor: { enabled: false }, ariaLabel: 'Hotplot program',
     });
     wear(set.look);
     this.draw = new Decorations(this.view, this.project);
@@ -334,6 +335,13 @@ class Window {
     $('position').onclick = () => { this.view.focus(); void run('editor.action.gotoLine'); };
     $('look').onclick = () => this.change({ look: this.set.look === 'dark' ? 'light' : 'dark' });
     $('more').onclick = () => void this.more();
+    addEventListener('dragover', e => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
+    addEventListener('drop', e => {
+      const files = [...e.dataTransfer?.files ?? []];
+      if (!files.length) return;
+      e.preventDefault(); e.stopPropagation();
+      void (async () => { for (const f of files) await this.drop(f); })();
+    }, true);
 
     this.project.onEdit(() => { this.sync.typed(); this.redraw(); this.crumbs(); this.showValues(); });
     this.view.onDidChangeCursorPosition(() => { this.crumbs(); if (this.set.lists) this.draw.shortenLists(true); const p = this.view.getPosition(); if (p) $('position').textContent = `Ln ${p.lineNumber}, Col ${p.column}`; });
@@ -363,7 +371,7 @@ class Window {
       { label: 'Blocks tinted by kind', on: set.tint, run: () => this.change({ tint: !set.tint }) },
       { label: 'Long lines wrapped', on: set.wrap, run: () => this.change({ wrap: !set.wrap }) },
       'line', { head: 'Open an example' },
-      ...examples.map(e => ({ label: e.name, run: () => this.replace(e.text) })),
+      ...examples.map(e => ({ label: e.name, run: () => this.replace(e.files as Record<string, string>) })),
       ...(last ? ['line' as const, { label: 'Open the last unsaved program', run: () => { this.show(last.files); void this.sync.restart(); } }] : []),
       'line', { label: 'Download the code', run: () => this.download() },
       { label: 'Language manual', run: () => window.open('manual.html') },
@@ -372,19 +380,34 @@ class Window {
   }
 
   /** another text in the same file, so that Ctrl+Z brings the old one back */
-  private replace(text: string) {
+  private replace(files: Record<string, string>) {
     this.turnTo(MAIN);
-    this.project.write({ [MAIN]: text }, true);
+    this.project.write(files, true);
     this.redraw(); this.crumbs();
     void this.sync.restart(); this.view.setPosition({ lineNumber: 1, column: 1 }); this.view.revealLine(1); this.view.focus();
   }
 
+  /** a picture dropped on the text: a file of the program, and the lines that show it */
+  private async drop(file: File) {
+    const url = await new Promise<string>((done, failed) => { const r = new FileReader(); r.onload = () => done(r.result as string); r.onerror = () => failed(r.error); r.readAsDataURL(file); });
+    const size = await createImageBitmap(file).catch(() => null);
+    if (!size) return this.whisper(`${file.name} is no picture that Desmos can show`);
+    const [, stem, end] = file.name.toLowerCase().match(/^(.*?)\.?(\w*)$/)!, base = stem!.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'picture', has = this.project.files();
+    let name = `pictures/${base}.${end}`;
+    for (let n = 2; has[name] && has[name] !== url; n++) name = `pictures/${base}-${n}.${end}`;
+    const model = this.view.getModel()!, at = this.view.getPosition()!.lineNumber, block = this.project.blockAt(model, at), below = block ? block.to : at, last = model.getLineMaxColumn(below);
+    const pad = ' '.repeat(block?.home ? block.indent : 0), lines = [`image "${base}"`, `    picture: "${name}"`, '    center: (0, 0)', `    width: ${+(4 * Math.min(1, size.width / size.height)).toFixed(2)}`, `    height: ${+(4 * Math.min(1, size.height / size.width)).toFixed(2)}`];
+    this.project.write({ [name]: url }, true);
+    this.view.pushUndoStop();
+    this.view.executeEdits('picture', [{ range: { startLineNumber: below, startColumn: last, endLineNumber: below, endColumn: last }, text: (model.getLineContent(below).trim() ? '\n\n' : '') + lines.map(l => pad + l).join('\n') + '\n' }]);
+    this.view.pushUndoStop(); this.view.focus();
+  }
+
   private download() {
-    for (const f of this.project.names()) {
-      const a = document.createElement('a'), u = URL.createObjectURL(new Blob([this.project.model(f)!.getValue()], { type: 'text/plain' }));
-      a.href = u; a.download = f === MAIN ? `${this.title.replace(/[^\w -]+/g, '').trim() || 'graph'}.plot` : f; a.click();
-      setTimeout(() => URL.revokeObjectURL(u), 9000);
-    }
+    const files = this.project.files(), own = Object.entries(files), title = this.title.replace(/[^\w -]+/g, '').trim() || 'graph';
+    const blob = own.length > 1 ? zip(files) : new Blob([files[MAIN]!], { type: 'text/plain' }), a = document.createElement('a'), u = URL.createObjectURL(blob);
+    a.href = u; a.download = own.length > 1 ? `${title}.zip` : `${title}.plot`; a.click();
+    setTimeout(() => URL.revokeObjectURL(u), 9000);
   }
 }
 

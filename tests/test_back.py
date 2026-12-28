@@ -135,6 +135,21 @@ class Back(unittest.TestCase):
         self.assertEqual(r["left"], [])
         self.assertIn("center: (2, 0)", r["files"]["main.plot"])
 
+    def test_pictures_inside_the_graph(self):
+        dot = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        other = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+        image = lambda i, name, url: {"type": "image", "id": i, "name": name, "image_url": url, "width": "2", "height": "2", "center": "\\left(0,0\\right)"}  # noqa: E731
+        graph = {"version": 11, "graph": {}, "expressions": {"list": [image("1", "cat", dot)]}}
+        files = call({"do": "import", "graph": graph})["files"]
+        self.assertEqual([t for f, t in files.items() if f.startswith("pictures/")], [dot])
+        self.assertEqual(call({"do": "compile", "files": files})["graph"]["expressions"]["list"][0]["image_url"], dot)
+        now = copy.deepcopy(graph)
+        now["expressions"]["list"] += [image("2", "dog", other), image("3", "cat again", dot)]
+        r = call({"do": "back", "files": files, "before": graph, "after": now})
+        self.assertEqual(r["left"], [])
+        self.assertEqual(sorted(t for f, t in r["files"].items() if f.startswith("pictures/")), sorted([dot, other]))
+        self.assertEqual([e["image_url"] for e in call({"do": "compile", "files": r["files"]})["graph"]["expressions"]["list"]], [dot, other, dot])
+
     def test_graphs_with_mistakes(self):
         """what is half typed in Desmos is kept as it is"""
         for formulas in (["a=3", "b=4y=a"], ["s_{peed}=4.9y=s_{peed}"], ["a=a+1"], ["a=b", "b=a"], ["b=a>3", "a=2"], ["f(x)=x=2"], ["f\\left(x\\right)=f\\left(x\\right)"], ["a="], ["a=\\frac{1}{"],
