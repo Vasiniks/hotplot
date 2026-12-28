@@ -19,8 +19,8 @@ sec | sec(k) | \sec\left(k\right)
 cot | cot(k) | \cot\left(k\right)
 
 == keypad: Inverse Trig Functions
-sin^-1 | - | \sin^{-1}\left(0.5\right)
-sin^2 | - | \sin^{2}\left(0.5\right)
+sin^-1 | - arcsin(0.5) | \sin^{-1}\left(0.5\right)
+sin^2 | - sin(0.5)^2 | \sin^{2}\left(0.5\right)
 arcsin | arcsin(0.5) | \arcsin\left(0.5\right)
 arccos | arccos(0.5) | \arccos\left(0.5\right)
 arctan | arctan(k) | \arctan\left(k\right)
@@ -76,7 +76,7 @@ dot: random | L.random | L.\operatorname{random}
 dot, values | L.random(5) | L.\operatorname{random}\left(5\right)
 dot, values | L.sort(M) | L.\operatorname{sort}\left(M\right)
 dot, values | L.quantile(0.3) | L.\operatorname{quantile}\left(0.3\right)
-interval | - | \left(a,a\right)\operatorname{for}1<a<3
+interval | - (1 + 2 * t, 1 + 2 * t) | \left(a,a\right)\operatorname{for}1<a<3
 
 == keypad: Visualizations
 histogram | histogram(L, 1) | \operatorname{histogram}\left(L,1\right)
@@ -147,9 +147,9 @@ exp | exp(k) | \exp\left(k\right)
 ln | ln(k) | \ln\left(k\right)
 log | log(k) | \log\left(k\right)
 log, base | log(8, 2) | \log_{2}\left(8\right)
-d/dx | - | \left[\frac{d}{dx}x^{2}\operatorname{for}x=\left[3\right]\right]
+d/dx | - fcn f(x) = x^2, then f'(3) | \left[\frac{d}{dx}x^{2}\operatorname{for}x=\left[3\right]\right]
 f' | f'(3) | f'\left(3\right)
-f'' | - | f''\left(3\right)
+f'' | - fcn slope(x) = f'(x), then slope'(3) | f''\left(3\right)
 integral | integral(t = 0, 1, t^2) | \int_{0}^{1}t^{2}dt
 sum | sum(n = 1, 5, n^2) | \sum_{n=1}^{5}n^{2}
 product | product(n = 1, 5, n) | \prod_{n=1}^{5}n
@@ -223,23 +223,22 @@ transpose | transpose(B) | \operatorname{transpose}\left(B\right)
 sum of matrices | total([A, A]) | \operatorname{total}\left(\left[A,A\right]\right)
 
 == keypad: Advanced
--> | - | k\to 3
+-> | - k -> 3, in an action | k\to 3
 tone | tone(440, 0) | \operatorname{tone}\left(440,0\right)
 with | n + 1 with n = 3 | n+1\operatorname{with}n=3
 and | if k > 1 and k < 5 then 1 else 0 | \left\{k>1:\left\{k<5:1,0\right\},0\right\}
-and, word | - | \left\{k>1\operatorname{and}k<5:1,0\right\}
-or, word | - | \left\{k<1\operatorname{or}k>1:1,0\right\}
-degrees | - | 90\degree
+and, word | - if k > 1 and k < 5 then 1 else 0 | \left\{k>1\operatorname{and}k<5:1,0\right\}
+or, word | - if k < 1 or k > 1 then 1 else 0 | \left\{k<1\operatorname{or}k>1:1,0\right\}
+degrees | - 90 * pi / 180 | 90\degree
 
 == help: other notations
 abs | abs(k) | \left|k\right|
 sqrt | sqrt(k) | \sqrt{k}
 piecewise | if k > 3 then 1 else 2 | \left\{k>3:1,2\right\}
 .x | P.x | P.x
-factorial | - | 5!
-percent | - | 30\%\operatorname{of}50
-binom | - | \binom{5}{2}
-times | - | 3\times4
+factorial | - product(n = 1, 5, n) | 5!
+percent | - 0.3 * 50 | 30\%\operatorname{of}50
+times | - 3 * 4 | 3\times4
 pi | pi | \pi
 tau | tau | \tau
 e | e^2 | e^{2}
@@ -248,7 +247,7 @@ width | width | \operatorname{width}
 height | height | \operatorname{height}
 
 == mode: complex
-i | - | \sqrt{-1}
+i | sqrt(-1) | \sqrt{-1}
 real | real(sqrt(-4)) | \operatorname{real}\left(\sqrt{-4}\right)
 imag | imag(sqrt(-4)) | \operatorname{imag}\left(\sqrt{-4}\right)
 conj | conj(sqrt(-4)) | \operatorname{conj}\left(\sqrt{-4}\right)
@@ -259,15 +258,15 @@ segment | segment(P, Q) | \operatorname{segment}\left(P,Q\right)
 line | line(P, Q) | \operatorname{line}\left(P,Q\right)
 ray | ray(P, Q) | \operatorname{ray}\left(P,Q\right)
 vector | vector(P, Q) | \operatorname{vector}\left(P,Q\right)
-parallel | - | \operatorname{parallel}\left(\operatorname{line}\left(P,Q\right),P\right)
-perpendicular | - | \operatorname{perpendicular}\left(\operatorname{line}\left(P,Q\right),P\right)
-anglebisector | - | \operatorname{anglebisector}\left(P,Q,\left(5,6\right)\right)
+parallel | parallel(line(P, Q), P) | \operatorname{parallel}\left(\operatorname{line}\left(P,Q\right),P\right)
+perpendicular | perpendicular(line(P, Q), P) | \operatorname{perpendicular}\left(\operatorname{line}\left(P,Q\right),P\right)
+anglebisector | anglebisector(P, Q, (5, 6)) | \operatorname{anglebisector}\left(P,Q,\left(5,6\right)\right)
 circle | circle(P, 2) | \operatorname{circle}\left(P,2\right)
 arc | arc(P, Q, (5, 6)) | \operatorname{arc}\left(P,Q,\left(5,6\right)\right)
 angle | angle(P, Q, (5, 6)) | \operatorname{angle}\left(P,Q,\left(5,6\right)\right)
 directedangle | directedangle(P, Q, (5, 6)) | \operatorname{directedangle}\left(P,Q,\left(5,6\right)\right)
 triangle | triangle(P, Q, (5, 6)) | \operatorname{triangle}\left(P,Q,\left(5,6\right)\right)
-glider | - | \operatorname{glider}\left(\operatorname{segment}\left(P,Q\right),0.5\right)
+glider | glider(segment(P, Q), 0.5) | \operatorname{glider}\left(\operatorname{segment}\left(P,Q\right),0.5\right)
 intersection | intersection(line(P, Q), line(Q, (5, 6))) | \operatorname{intersection}\left(\operatorname{line}\left(P,Q\right),\operatorname{line}\left(Q,\left(5,6\right)\right)\right)
 center | center(circle(P, 2)) | \operatorname{center}\left(\operatorname{circle}\left(P,2\right)\right)
 radius | radius(circle(P, 2)) | \operatorname{radius}\left(\operatorname{circle}\left(P,2\right)\right)
@@ -275,10 +274,10 @@ area | area(polygon(P, Q, (5, 6))) | \operatorname{area}\left(\operatorname{poly
 perimeter | perimeter(polygon(P, Q, (5, 6))) | \operatorname{perimeter}\left(\operatorname{polygon}\left(P,Q,\left(5,6\right)\right)\right)
 vertices | vertices(polygon(P, Q, (5, 6))) | \operatorname{vertices}\left(\operatorname{polygon}\left(P,Q,\left(5,6\right)\right)\right)
 segments | segments(polygon(P, Q, (5, 6))) | \operatorname{segments}\left(\operatorname{polygon}\left(P,Q,\left(5,6\right)\right)\right)
-angles | - | \operatorname{angles}\left(\operatorname{polygon}\left(P,Q,\left(5,6\right)\right)\right)
-directedangles | - | \operatorname{directedangles}\left(\operatorname{polygon}\left(P,Q,\left(5,6\right)\right)\right)
+angles | angles(polygon(P, Q, (5, 6))) | \operatorname{angles}\left(\operatorname{polygon}\left(P,Q,\left(5,6\right)\right)\right)
+directedangles | directedangles(polygon(P, Q, (5, 6))) | \operatorname{directedangles}\left(\operatorname{polygon}\left(P,Q,\left(5,6\right)\right)\right)
 coterminal | coterminal(angle(P, Q, (5, 6))) | \operatorname{coterminal}\left(\operatorname{angle}\left(P,Q,\left(5,6\right)\right)\right)
-supplement | - | \operatorname{supplement}\left(\operatorname{angle}\left(P,Q,\left(5,6\right)\right)\right)
+supplement | supplement(angle(P, Q, (5, 6))) | \operatorname{supplement}\left(\operatorname{angle}\left(P,Q,\left(5,6\right)\right)\right)
 start | start(segment(P, Q)) | \operatorname{start}\left(\operatorname{segment}\left(P,Q\right)\right)
 end | end(segment(P, Q)) | \operatorname{end}\left(\operatorname{segment}\left(P,Q\right)\right)
 dilate | dilate(polygon(P, Q, (5, 6)), P, 2) | \operatorname{dilate}\left(\operatorname{polygon}\left(P,Q,\left(5,6\right)\right),P,2\right)
