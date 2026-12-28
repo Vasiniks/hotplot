@@ -1,5 +1,5 @@
 //! The lines of a source -> its declarations.
-use super::lines::{Line, Lines, is_title, lines_of, outside};
+use super::lines::{Line, Lines, is_title, lines_and_groups, outside};
 use super::reader::{OldLoops, Reader, bind, is_curve, summed, thousand_times};
 use super::token::{Token, What};
 use super::words::*;
@@ -23,7 +23,12 @@ pub struct File {
 }
 
 pub fn read(text: &str, file: &Str) -> Result<Vec<Decl>> {
-    File { file: file.clone(), given: None, old_loops: OldLoops::default(), old_words: vec![] }.declarations(&lines_of(text, file)?)
+    let (lines, groups) = lines_and_groups(text, file)?;
+    let mut out = File { file: file.clone(), given: None, old_loops: OldLoops::default(), old_words: vec![] }.declarations(&lines)?;
+    if let Some(d) = out.first_mut() {
+        d.words.extend(groups.iter().flat_map(|g| g.old.iter().map(|&sign| (g.first, sign.into()))));
+    }
+    Ok(out)
 }
 
 /// what stands behind `name =`, when its value stands in the lines under it
@@ -80,6 +85,12 @@ impl File {
             d.text = unwrap(note).into();
             return Ok(d);
         }
+        if matches!(&x.tokens[..], [one] if one.is_word("quote")) {
+            return self.fail(x, "write the text in quotes: quote \"text\", or under it if it has several lines");
+        }
+        if let (true, Some(under)) = (x.said.as_deref() == Some("quote"), x.under.first()) {
+            return self.fail(under, "nothing can stand indented under a quote");
+        }
         if let [part, n] = &x.tokens[..]
             && part.is("part")
             && !x.under.is_empty()
@@ -89,7 +100,7 @@ impl File {
             return self.fail(x, format!("a part needs brackets, also when it takes no values: part {n}()   (a folder with this title: \"part {n}\")"));
         }
         let mut tokens = x.tokens.clone();
-        if is_title(&tokens) && x.under.iter().any(|y| y.note.is_some() || !y.tokens.first().is_some_and(Token::is_name) || !y.tokens.get(1).is_some_and(|t| t.is(":"))) {
+        if is_title(&tokens) && x.under.iter().any(|y| y.is_quote() || !y.tokens.first().is_some_and(Token::is_name) || !y.tokens.get(1).is_some_and(|t| t.is(":"))) {
             let title = if tokens[0].what == What::Text {
                 tokens[0].clone()
             } else {
@@ -102,8 +113,12 @@ impl File {
         if r.what() == What::Text && r.what_at(1) == What::End {
             // "a text by itself" is a note, as in Desmos
             if let Some(under) = x.under.first() {
-                return self.fail(under, "nothing can stand indented under a note");
+                return self.fail(under, "nothing can stand indented under a quote");
             }
+            if x.said.is_none() {
+                self.old_words.push((x.number, "\"".into()));
+            }
+            d.type_word = None;
             d.text = r.string()?.into();
             return Ok(d);
         }
@@ -425,8 +440,8 @@ impl File {
         r.end()?;
         let (mut now, mut wait): (Lines, Option<Tree>) = (vec![], None);
         for y in &x.under {
-            if y.note.is_some() {
-                return self.fail(y, "a note can't stand inside a sequence (use # for a comment)");
+            if y.is_quote() {
+                return self.fail(y, "a quote can't stand inside a sequence: write it above");
             }
             let mut r = self.reader(y);
             if r.sees("repeat") && r.sees_at(1, ":") {
@@ -503,7 +518,7 @@ impl File {
         }
         r.end()?;
         for y in &x.under {
-            if y.note.is_some() {
+            if y.is_quote() {
                 let note = self.declaration(y)?;
                 d.items.push(note);
                 continue;
@@ -547,8 +562,8 @@ impl File {
         d.kind = Kind::Table;
         d.name = Some(r.ident("the name of the table")?);
         r.end()?;
-        if let Some(y) = x.under.iter().find(|y| y.note.is_some() || !y.under.is_empty()) {
-            return self.fail(y, "only rows stand in a table, all indented alike (use # for a comment)");
+        if let Some(y) = x.under.iter().find(|y| y.is_quote() || !y.under.is_empty()) {
+            return self.fail(y, "only rows stand in a table, all indented alike");
         }
         let [head, below @ ..] = &x.under[..] else { return self.fail(x, "a table needs a line with the names of its columns and rows under it") };
         if below.is_empty() {
@@ -728,8 +743,8 @@ impl File {
         let mut last = head;
         while let [x, after @ ..] = left {
             last = x;
-            if x.note.is_some() {
-                return self.fail(x, "a note can't stand between steps (use # for a comment)");
+            if x.is_quote() {
+                return self.fail(x, "a quote can't stand between steps: write it above");
             }
             let mut r = self.reader(x);
             if r.sees("return")
@@ -760,8 +775,8 @@ impl File {
     fn cases(&mut self, of: Tree, lines: &[Rc<Line>], head: &Line, act: bool) -> Result<Tree> {
         let (mut out, mut other, mut seen): (Vec<(Vec<Tree>, Tree)>, Option<Tree>, Vec<Tree>) = (vec![], None, vec![]);
         for x in lines {
-            if x.note.is_some() {
-                return self.fail(x, "a note can't stand inside a match (use # for a comment)");
+            if x.is_quote() {
+                return self.fail(x, "a quote can't stand inside a match: write it above");
             }
             if other.is_some() {
                 return self.fail(x, "nothing comes after the else of a match");
@@ -805,7 +820,7 @@ impl File {
         let mut x = x;
         if bare {
             let [only] = &x.under[..] else { return self.fail(x, "one value stands under this") };
-            if only.note.is_some() {
+            if only.is_quote() {
                 return self.fail(x, "one value stands under this");
             }
             x = only;
@@ -910,8 +925,8 @@ impl File {
         }
         let mut out = vec![];
         while let Some(x) = lines.first().cloned() {
-            if x.note.is_some() {
-                return self.fail(&x, "a note can't stand inside an action (use # for a comment)");
+            if x.is_quote() {
+                return self.fail(&x, "a quote can't stand inside an action: write it above");
             }
             let mut r = self.reader(&x);
             if r.sees("if") {

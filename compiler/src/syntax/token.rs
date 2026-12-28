@@ -61,6 +61,29 @@ pub fn scan(row: &str, at: usize) -> Option<(Raw, usize)> {
     Some((kind, at + size))
 }
 
+/// what stands in the quotes
+pub fn said(text: &str) -> String {
+    let (mut out, mut letters) = (String::new(), text[1..text.len() - 1].chars());
+    while let Some(c) = letters.next() {
+        out.push(match c {
+            '\\' => letters.next().map_or('\\', |c| if c == 'n' { '\n' } else { c }),
+            c => c,
+        });
+    }
+    out
+}
+
+/// does a \n stand in this text?
+pub fn has_break(text: &str) -> bool {
+    let mut letters = text.chars();
+    while let Some(c) = letters.next() {
+        if c == '\\' && letters.next() == Some('n') {
+            return true;
+        }
+    }
+    false
+}
+
 /// how long a text in quotes is that starts here
 fn closed_text(s: &str) -> Option<usize> {
     let size = open_text(s);

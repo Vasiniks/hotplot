@@ -176,7 +176,7 @@ class Back(unittest.TestCase):
         self.assertEqual(self.changed("histogram([1, 2])\n", "a\\to2")[1], [])
 
     def test_a_note(self):
-        self.assertEqual(self.changed("a = 1\n\n## hi\n", "hello", "text"), ("a = 1\n\n## hello\n", []))
+        self.assertEqual(self.changed("a = 1\n\n## hi\n", "hello", "text"), ('a = 1\n\nquote "hello"\n', []))
 
     def test_formulas_without_words(self):
         self.assertEqual(self.changed("var a = [1, 2]\n", "a=\\left[1,2\\le3\\right]"), ('var a = latex "\\\\left[1,2\\\\le 3\\\\right]"\n', []))

@@ -1,7 +1,7 @@
 //! The rows of a file as a tree of lines: those indented below a line belong to it, and rows that go on are joined.
 use super::Mistake;
-use super::token::{Raw, Token, What, open_text, scan, token};
-use super::words::{NOT_HERE, is_sum, is_syntax, is_type};
+use super::token::{Raw, Token, What, has_break, open_text, scan, token};
+use super::words::{NOT_HERE, STEP, is_sum, is_syntax, is_type};
 use crate::python::{head, repr, strip};
 use crate::tree::Str;
 use std::rc::Rc;
@@ -25,6 +25,11 @@ pub struct Line {
 impl Line {
     fn new(indent: usize, number: usize, tokens: Vec<Token>) -> Self {
         Line { indent, number, tokens, note: None, under: vec![], does: false, said: None }
+    }
+
+    /// quote "a text", or the text by itself
+    pub fn is_quote(&self) -> bool {
+        self.note.is_some() || self.said.as_deref() == Some("quote")
     }
 
     /// is its first word this one?
@@ -53,7 +58,29 @@ pub fn indent_of(row: &str) -> usize {
     row.len() - row.trim_start_matches(' ').len()
 }
 
+/// what is read in one piece
+pub struct Group {
+    pub first: usize,
+    pub last: usize,
+    /// its rows as one, without a \ at the end
+    pub row: String,
+    /// the old signs in it
+    pub old: Vec<&'static str>,
+    /// does it end with \ ?
+    pub goes_on: bool,
+}
+
+/// the rows that start in a text: nothing in them may change
+pub fn rows_in_texts(groups: &[Group]) -> std::collections::HashSet<usize> {
+    groups.iter().flat_map(|g| g.first + 1..=g.last).collect()
+}
+
 pub fn lines_of(text: &str, file: &Str) -> Result<Lines, Mistake> {
+    Ok(lines_and_groups(text, file)?.0)
+}
+
+pub fn lines_and_groups(text: &str, file: &Str) -> Result<(Lines, Vec<Group>), Mistake> {
+    let mut groups = vec![];
     let fail = |message: String, line: usize| Err(Mistake { message, file: file.clone(), line });
     let text = text.replace("\r\n", "\n");
     let rows: Vec<&str> = text.split('\n').collect();
@@ -84,25 +111,40 @@ pub fn lines_of(text: &str, file: &Str) -> Result<Lines, Mistake> {
                 _ => out.push(Line { note: Some(vec![note]), ..Line::new(indent, next, vec![]) }),
             }
             blank = false;
+            groups.push(Group { first: next, last: next, row: row.into(), old: vec!["##"], goes_on: false });
             continue;
         }
-        let (mut tokens, mut at) = (vec![], indent);
+        let (mut tokens, mut at, mut old) = (vec![], indent, vec![]);
         while at < row.len() {
             let Some((raw, end)) = scan(&row, at) else {
                 if !row[at..].starts_with('"') {
                     let say = NOT_HERE.iter().find(|(sign, _)| row[at..].starts_with(sign)).map(|(_, say)| say.to_string());
                     return fail(say.unwrap_or_else(|| format!("cannot read {}", repr(head(&row[at..], 20)))), next);
                 }
-                let end = at + open_text(&row[at..]); // "a text \  goes on in the next line, without its indentation
-                if strip(&row[end..]) != "\\" || next == rows.len() {
-                    return fail("this text has no closing \" (end the line with \\ to go on in the next one)".into(), next);
+                let end = at + open_text(&row[at..]);
+                if strip(&row[end..]) == "\\" && next < rows.len() {
+                    row = format!("{}{}", &row[..end], rows[next].trim_start_matches(' ')).into(); // "a text \  goes on in the next line, without its indentation
+                    next += 1;
+                    old.push("\\");
+                    continue;
                 }
-                row = format!("{}{}", &row[..end], rows[next].trim_start_matches(' ')).into();
+                let step = indent + if at > indent { STEP } else { 0 }; // a text goes on under its first line, one step further in than the row it starts in
+                if end < row.len() || next == rows.len() || !strip(rows[next]).is_empty() && indent_of(rows[next]) < step {
+                    let place = if at > indent { "four spaces further in" } else { "under its first one" };
+                    return fail(format!("this text has no closing \" (it may go on in the next line, {place})"), next);
+                }
+                row = format!("{row}\n{}", after(rows[next], step)).into();
                 next += 1;
                 continue;
             };
-            if raw == Raw::GoesOn {
-                break;
+            match raw {
+                Raw::GoesOn => {
+                    old.push("\\");
+                    break;
+                }
+                Raw::Comment => old.push("#"),
+                Raw::Text if has_break(&row[at..end]) => old.push("\\n"),
+                _ => {}
             }
             match token(raw, &row[at..end]) {
                 Ok(Some((what, text))) => tokens.push(Token { what, text, line: next }),
@@ -112,11 +154,26 @@ pub fn lines_of(text: &str, file: &Str) -> Result<Lines, Mistake> {
             at = end;
         }
         let goes_on = at < row.len();
+        groups.push(Group { first: first_row, last: next, row: row[..at].into(), old, goes_on });
         if tokens.is_empty() && !goes_on {
             continue;
         }
         blank = false;
-        let said = (depth == 0 && !more && is_typed(&tokens)).then(|| tokens.remove(0).text); // everything below reads the line as if it weren't there
+        let mut said = None;
+        if depth == 0 && !more && tokens.last().is_some_and(|t| t.what == What::Text) {
+            if tokens.len() == 2 && tokens[0].is_word("quote") {
+                said = Some(tokens.remove(0).text);
+            } else if tokens.len() == 1
+                && !goes_on
+                && let Some(last) = out.last_mut().filter(|last| matches!(&last.tokens[..], [one] if one.is_word("quote")) && indent > last.indent)
+            {
+                (last.tokens, last.said) = (tokens, Some("quote".into())); // quote  with its text under it
+                continue;
+            }
+        }
+        if depth == 0 && !more && is_typed(&tokens) {
+            said = Some(tokens.remove(0).text); // everything below reads the line as if it weren't there
+        }
         let mut on = depth > 0 || more;
         more = goes_on;
         if !on && !tokens.is_empty() && out.last().is_some_and(|last| !last.tokens.is_empty()) {
@@ -146,7 +203,12 @@ pub fn lines_of(text: &str, file: &Str) -> Result<Lines, Mistake> {
         let (line, what) = &opened[0];
         return fail(format!("{what} is never closed: there is a {} missing", if what.ends_with('(') { ')' } else { ']' }), *line);
     }
-    nested(out, file)
+    Ok((nested(out, file)?, groups))
+}
+
+/// a row without its first letters
+fn after(row: &str, size: usize) -> &str {
+    row.char_indices().nth(size).map_or("", |(at, _)| &row[at..])
 }
 
 /// does a row go on with the line above it, by how that ends or by how this starts? row, rest: this row and those after it
@@ -211,16 +273,40 @@ fn nested(flat: Vec<Line>, file: &Str) -> Result<Lines, Mistake> {
 
 /// does a -> stand in the lines that belong to a line indented by `indent`? (a click under a drawing is its option)
 fn writes_below<'a>(rows: impl Iterator<Item = &'a str>, indent: usize) -> bool {
+    let mut in_text = false; // a text that goes on from the row above
     for row in rows {
-        let bare = strip(row);
+        let mut row = std::borrow::Cow::from(row);
+        if in_text {
+            let whole = format!("\"{row}");
+            let end = open_text(&whole);
+            let Some(rest) = whole[end..].strip_prefix('"') else { continue };
+            row = format!("{}{rest}", " ".repeat(indent + 1)).into();
+        }
+        let bare = strip(&row);
+        in_text = ends_in_text(bare);
         if bare.is_empty() || bare.starts_with('#') {
             continue;
         }
-        if indent_of(row) <= indent || bare.strip_prefix("click").is_some_and(|rest| rest.trim_start_matches(crate::python::is_space).starts_with(':')) {
+        if indent_of(&row) <= indent || bare.strip_prefix("click").is_some_and(|rest| rest.trim_start_matches(crate::python::is_space).starts_with(':')) {
             return false;
         }
         if arrow_outside_texts(bare) {
             return true;
+        }
+    }
+    false
+}
+
+/// is there a text in this row that isn't closed in it?
+fn ends_in_text(mut row: &str) -> bool {
+    while let Some(at) = row.find(['"', '#']) {
+        row = &row[at..];
+        if row.starts_with('#') {
+            return false;
+        }
+        match row[open_text(row)..].strip_prefix('"') {
+            Some(rest) => row = rest,
+            None => return true,
         }
     }
     false

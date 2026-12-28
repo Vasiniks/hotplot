@@ -30,14 +30,14 @@ fcn wave(x) = sin(x) + sin(2 * x) / 2
     color: purple
     lineWidth: 4
 
-# only between 0 and 3: brackets around the `if`
+quote "only between 0 and 3: brackets around the `if`"
 y = (if 0 < x and x < 3 then x^2)
     color: blue
 
 x^2 + y^2 < 4
     color: orange
 
-# t goes from 0 to 1
+quote "t goes from 0 to 1"
 "half circle": (3 * cos(pi * t), 3 * sin(pi * t))
     color: green
 

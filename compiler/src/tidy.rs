@@ -6,7 +6,7 @@ use crate::json;
 use crate::project::{Files, Project, Texts};
 use crate::python::{is_space, len, plain_line_ends, rstrip, strip};
 use crate::signs::ALONE;
-use crate::syntax::{Line, Mistake, Raw, Result, Token, What, WIDE, heads_part, indent_of, is_curve, is_syntax, is_type, is_typed, lines_of, looks_defined, loops_with_equals, read, scan, today, token};
+use crate::syntax::{Line, Mistake, Raw, Result, Token, What, WIDE, heads_part, EMPTY, MARK, indent_of, is_curve, is_syntax, is_type, is_typed, lines_and_groups, lines_of, looks_defined, loops_with_equals, quote, quoted, read, rows_in_texts, said, scan, settled, today, token, unwrap};
 use crate::tree::Str;
 use indexmap::IndexMap;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -413,26 +413,28 @@ pub fn types_into(files: &dyn Files, folder: &str) -> std::result::Result<Vec<(S
     let project = Project::new(files)?;
     let mut done = compile(&project)?;
     let before = done.graph(&project, false)?;
-    let mut missing: IndexMap<Str, Vec<(usize, String)>> = done.parts.loops.iter().map(|(file, _)| file).chain(done.parts.words.iter().map(|(file, ..)| file)).map(|file| (file.clone(), vec![])).collect();
-    for (d, word) in done.untyped() {
-        missing.entry(d.at.file.clone()).or_default().push((d.at.line, word));
+    let mut missing: IndexMap<Str, Vec<(usize, String, bool)>> = done.parts.loops.iter().map(|(file, _)| file).chain(done.parts.words.iter().map(|(file, ..)| file)).map(|file| (file.clone(), vec![])).collect();
+    for (d, word) in done.untyped().into_iter().chain(done.changed().into_iter().map(|d| (d, "var".to_string()))) {
+        missing.entry(d.at.file.clone()).or_default().push((d.at.line, word, d.type_word.is_some()));
     }
     let mut new: IndexMap<Str, String> = IndexMap::new();
     for (file, those) in missing {
         let text = files.text(&file).unwrap_or_default();
         let mut rows: Vec<String> = text.split('\n').map(String::from).collect();
-        for (line, word) in those {
+        for (line, word, instead) in those {
             let row = &mut rows[line - 1];
-            row.insert_str(indent_of(row), &format!("{word} "));
+            let at = indent_of(row);
+            let old = if instead { row[at..].find(' ').map_or(0, |n| n + row[at + n..].len() - row[at + n..].trim_start_matches(' ').len()) } else { 0 };
+            row.replace_range(at..at + old, &format!("{word} "));
         }
-        let text = words_of_today(&loops_with_equals(&rows.join("\n")), &file)?;
+        let text = words_of_today(&texts_of_today(&loops_with_equals(&rows.join("\n")), &file)?, &file)?;
         new.insert(file, text);
     }
     let changed = Changed { files, new: &new };
     let project = Project::new(&changed)?;
     let mut done = compile(&project)?;
     let after = done.graph(&project, false)?;
-    if !json::equal(&after.into(), &before.into()) || !done.untyped().is_empty() || !done.parts.loops.is_empty() || !done.parts.words.is_empty() {
+    if !json::equal(&after.into(), &before.into()) || !done.untyped().is_empty() || !done.changed().is_empty() || !done.parts.loops.is_empty() || done.parts.words.iter().any(|(.., word)| &**word != "#") {
         return Err(Refused(format!("{folder}:1: the types would change the graph, so the files were left alone (please report this)")));
     }
     let many = |file: &Str, new: &str| {
@@ -440,6 +442,55 @@ pub fn types_into(files: &dyn Files, folder: &str) -> std::result::Result<Vec<(S
         old.split('\n').zip(plain_line_ends(new).split('\n')).filter(|(a, b)| a != b).count()
     };
     Ok(new.iter().map(|(file, text)| (file.clone(), text.clone(), many(file, text))).collect())
+}
+
+/// ## a note -> quote "a note"; a text goes on in the next line as it stands, without \n and without a \ at the end
+fn texts_of_today(text: &str, file: &Str) -> Result<String> {
+    let (mut open, groups) = lines_and_groups(text, file)?;
+    let (mut notes, mut bare) = (HashMap::new(), HashSet::new());
+    while let Some(x) = open.pop() {
+        open.extend(x.under.iter().cloned());
+        if x.note.is_some() {
+            notes.insert(x.number, x);
+        } else if x.said.is_none() && matches!(&x.tokens[..], [one] if one.what == What::Text) && x.under.is_empty() {
+            bare.insert(x.number);
+        }
+    }
+    let told = |text: &str, at: usize| quoted(text, at).map(|s| settled(&s)).map_err(|message| Mistake { message, file: file.clone(), line: 1 });
+    let mut new: HashMap<usize, Option<String>> = HashMap::new(); // row number -> what stands there now
+    let mut k = 0;
+    while let Some(group) = groups.get(k) {
+        k += 1;
+        let (first, mut last, mut goes_on) = (group.first, group.last, group.goes_on);
+        if group.old == ["##"] {
+            let note = notes.get(&first).and_then(|x| Some((x.note.as_ref()?, x.indent)));
+            new.insert(first, note.map(|(note, at)| told(&unwrap(note), at)).transpose()?); // the others have run on in the first one
+            continue;
+        }
+        if !group.old.iter().any(|&sign| sign == "\\" || sign == "\\n") && !bare.contains(&first) {
+            continue;
+        }
+        let mut row = group.row.clone();
+        while goes_on && let Some(more) = groups.get(k) {
+            row = format!("{} {}", rstrip(&row), more.row.trim_start_matches(' ')); // a line that went on is one line: `filled` breaks it where it is too long
+            (last, goes_on) = (more.last, more.goes_on);
+            k += 1;
+        }
+        let (pad, mut now, mut comment, mut at) = (indent_of(&row), String::new(), String::new(), 0);
+        while let Some((raw, end)) = scan(&row, at) {
+            match raw {
+                Raw::Text => now += &quote(&said(&row[at..end])),
+                Raw::Comment if bare.contains(&first) => comment = padded(pad, &row[at..end]) + "\n",
+                _ => now += &row[at..end],
+            }
+            at = end;
+        }
+        let laid = if bare.contains(&first) { told(&said(&strip(&now).replace(MARK, "\n")), pad)? } else { settled(&now) };
+        new.extend((first + 1..=last).map(|n| (n, None)));
+        new.insert(first, Some(comment + &laid));
+    }
+    let rows = text.split('\n').enumerate().filter_map(|(n, row)| new.remove(&(n + 1)).unwrap_or_else(|| Some(row.into())));
+    Ok(rows.collect::<Vec<_>>().join("\n"))
 }
 
 /// number a = 1 -> num a = 1, points p = [...] -> list p = [...]
@@ -569,8 +620,7 @@ impl Layout {
             self.heads.insert(x.number, Head { indent: 4 * depth, old_indent: x.indent, in_table });
             let is_folder = holds_lines(x);
             if folder && !(depth > 0 && x.tokens.len() > 1 && x.tokens[1].is(":") && x.tokens[0].is_name()) {
-                let is_note = x.note.is_some() || x.under.is_empty() && matches!(&x.tokens[..], [one] if one.what == What::Text);
-                self.stands.insert(x.number, Stands { before, is_note, is_folder, placed: (0, 0) });
+                self.stands.insert(x.number, Stands { before, is_note: x.is_quote(), is_folder: is_folder && !heads_part(&x.tokens), placed: (0, 0) });
                 before = Some(x.number);
             }
             self.walk(&x.under, depth + 1, x.starts("table") && x.tokens.len() == 2, is_folder);
@@ -619,19 +669,16 @@ impl Layout {
     }
 }
 
-/// is a row empty or a comment? (not a ## note)
-fn is_aside(row: &str) -> bool {
-    let row = strip(row);
-    row.is_empty() || row.starts_with('#') && !row.starts_with("##")
-}
-
 /// choices: every if ... then ... else gets its rows; breaks: long rows are broken, and empty lines stand around what is large
 fn laid_out(text: &str, file: &Str, choices: bool, breaks: bool) -> Result<String> {
     let before = read(text, file)?;
-    let text = shown(&words_of_today(&loops_with_equals(text), file)?, file)?;
-    let rows: Vec<&str> = text.split('\n').map(rstrip).collect();
+    let text = shown(&words_of_today(&texts_of_today(&loops_with_equals(&text.replace("\r\n", "\n")), file)?, file)?, file)?;
+    let (lines, groups) = lines_and_groups(&text, file)?;
+    let inside = rows_in_texts(&groups);
+    let is_whole = |n: usize| inside.contains(&n) || inside.contains(&(n + 1));
+    let rows: Vec<&str> = text.split('\n').enumerate().map(|(n, r)| if is_whole(n + 1) { r } else { rstrip(r) }).collect();
     let mut layout = Layout::default();
-    layout.walk(&lines_of(&text, file)?, 0, false, true);
+    layout.walk(&lines, 0, false, true);
     let starts: Vec<usize> = layout.heads.keys().copied().collect();
     let (mut out, mut comments): (Vec<String>, Vec<&str>) = (vec![], vec![]);
     let flush = |out: &mut Vec<String>, comments: &mut Vec<&str>, indent| {
@@ -654,18 +701,19 @@ fn laid_out(text: &str, file: &Str, choices: bool, breaks: bool) -> Result<Strin
         }
         let after = starts[starts.partition_point(|&h| h <= number)..].first().copied().unwrap_or(rows.len() + 1);
         let mut end = after - 1;
-        while end > number && is_aside(rows[end - 1]) {
+        while end > number && !inside.contains(&end) && (strip(rows[end - 1]).is_empty() || strip(rows[end - 1]).starts_with('#')) {
             end -= 1;
         }
         let block = &rows[number - 1..end];
         number = end;
-        if head.in_table || block[0].trim_start_matches(is_space).starts_with("##") {
+        if head.in_table {
             out.extend(block.iter().map(|r| if strip(r).is_empty() { String::new() } else { padded(new, strip(r)) }));
             continue;
         }
         let Some(parts) = block.iter().map(|r| tokens_of(r)).collect::<Option<Vec<Row>>>() else {
-            out.push(padded(new, strip(block[0]))); // a text over several rows
-            out.extend(block[1..].iter().map(|r| r.to_string()));
+            let far = |r: &&str| if strip(r).is_empty() { format!("{EMPTY}{r}") } else { padded((indent_of(r) + new).saturating_sub(head.old_indent), r.trim_start_matches(' ')) };
+            out.push(padded(new, block[0].trim_start_matches(' '))); // a text over several rows
+            out.extend(block[1..].iter().map(far));
             continue;
         };
         if parts.iter().all(|p| p.comment.is_empty()) {
@@ -716,7 +764,7 @@ fn laid_out(text: &str, file: &Str, choices: bool, breaks: bool) -> Result<Strin
     while out.last().is_some_and(String::is_empty) {
         out.pop();
     }
-    let done = out.join("\n") + "\n";
+    let done = out.join("\n").replace(EMPTY, "") + "\n";
     if !say_the_same(&read(&done, file)?, &before) {
         let message = "Tidy up would change what this program means, so it left it alone (please report this)";
         return Err(Mistake { message: message.into(), file: file.clone(), line: 1 });

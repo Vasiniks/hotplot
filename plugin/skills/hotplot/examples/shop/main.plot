@@ -1,4 +1,4 @@
-# A shop: a table of things, one `part` for all buttons, and money that is paid out step by step.
+quote "A shop: a table of things, one `part` for all buttons, and money that is paid out step by step."
 
 table snack
     name      price  gain  color
@@ -24,7 +24,7 @@ Game
         wait 500 ms
         paid -> 0
 
-# A button is grey, and does nothing, when it can't be used.
+quote "A button is grey, and does nothing, when it can't be used."
 part button(text, place, does, usable = 1, paint = blue)
     "box": polygon(place + (-2, -0.5), place + (2, -0.5), place + (2, 0.5), place + (-2, 0.5))
         color: if usable == 1 then paint else "#999999"
@@ -43,7 +43,7 @@ Drawing
     button("Pizza, 9", (5, 0), buy(snack."Pizza"), usable: money >= 9, paint: green)
     button("Work", (0, -3), work, usable: not work.running)
 
-    # One definition draws all that was bought, in rows of ten.
+    quote "One definition draws all that was bought, in rows of ten."
     list places = [0...49][[1...50] <= bought.length]
 
     list plate = (mod(places, 10) - 4.5, 2 + floor(places / 10))
@@ -57,7 +57,7 @@ Drawing
         labelSize: 2
         color: black
 
-    # No value, so nothing is seen, unless something was just paid.
+    quote "No value, so nothing is seen, unless something was just paid."
     point paidText =
         if paid > 0
             then (0, -1.5 - work.clock / 500)

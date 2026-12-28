@@ -8,7 +8,8 @@ python tests/same.py --web            asks the browser build (node web/build.mjs
 python tests/same.py --big FOLDER     and a large project as well (only read; without its hooks, extraNames and builds)
 python tests/same.py --record         writes tests/answers.json, which `cargo test` replays without Python: some of everything
 
-Groups: examples (the playground's, the manual's), docs (the blocks in the documentation and the manual), tests (every program and graph that
+Groups: examples (the playground's, the manual's), docs (the blocks in the documentation and the manual), texts (quotes and labels over
+several rows, today's way and the old one), tests (every program and graph that
 the Python tests touch), made (all of those with random mistakes in them), graphs (the graphs they make, taken over, and with
 random changes in them), back (such changes written back into the programs), deep (brackets in brackets), commands (the
 command line: what it says, the number it ends with, and the files it leaves)."""
@@ -30,7 +31,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 SKILL = ROOT / "plugin" / "skills" / "hotplot"
-GROUPS = ["examples", "docs", "tests", "made", "graphs", "back", "deep", "commands"]
+GROUPS = ["examples", "docs", "texts", "tests", "made", "graphs", "back", "deep", "commands"]
 PROGRAMS, EXE = Path(os.environ.get("HOTPLOT_PROGRAMS") or HERE.parent / "target" / "release"), ".exe" if os.name == "nt" else ""
 LONG = 1500                                                    # a recorded answer that is longer is only its sha1
 
@@ -154,7 +155,7 @@ def tests():
 
 WORDS = ["=", "->", "(", ")", "[", "]", ",", ":", ".", "...", "+", "-", "*", "/", "^", "if", "then", "else", "for", "in", "with", "match", "when", "draw", "var", "x", "y", "1", "2.5",
          "a", "b", "0", '"', "#", "##", "\\", "'", "<", ">=", "==", "and", "not", "or", "folder", "table", "enum", "record", "part", "sequence", "every", "ticker", "test", "action", "wait",
-         "show", "label", "color", "click", "red", "yes", "no", "to", "of", "sum", "total", "length", "polygon", "latex", "include", "layers", "point", "number", "φ", "@", "    ", "\n"]
+         "show", "label", "color", "click", "red", "yes", "no", "to", "of", "sum", "total", "length", "polygon", "latex", "include", "layers", "point", "number", "quote", "\\n", "\\\n", "φ", "@", "    ", "\n"]
 PIECE = re.compile(r"\w+|\s+|->|\.\.\.|[<>=!]=|.", re.S)
 
 
@@ -199,6 +200,20 @@ def made(seed=1, each=6):
         if q["do"] == "from_desmos":
             for _ in range(each):
                 yield {**q, "text": broken(q["text"], r)}
+
+
+def texts(seed=1, many=1500):
+    """quotes, notes and labels of random pieces, in every place where a text may stand"""
+    r = random.Random(seed)
+    pieces = ["one", "two words", "\n", "\n", "\n    ", "\n        ", "\n\n", "\\n", "\\\n", "\\\\", '\\"', " ", "  ", "# no comment", "## b", "a -> 1", "${a}", "click: ", "é", "\t", '"', "\\"]
+    heads = ["quote ", "quote\n    ", "## ", "", "point p = (1, a)\n    label: ", "folder ", "folder \"f\"\n    quote ", "folder \"f\"\n  quote\n      ", "go =\n    a -> 2\n    ", "enum e\n    b\n    quote ",
+             "table t\n    name v\n    ", "    quote ", "quote", "image ", "f(x) =\n    quote "]
+    for _ in range(many):
+        rows = ["var a = 1"] if r.random() < 0.5 else []
+        for _ in range(r.choice([1, 1, 2, 3])):
+            head, body = r.choice(heads), "".join(r.choice(pieces) for _ in range(r.randrange(6)))
+            rows.append(head + (body if head == "## " else f'"{body}"') + r.choice(["", "", "", ": (1, 1)", " # why", "\n    show: yes", "\n", " \\"]))
+        yield from asks_of({"main.plot": "\n".join(rows)})
 
 
 LATEX = [r"\left(", r"\right)", "+", "-", "=", ",", "x", "y", "a", "2", "0.5", r"\cdot ", r"\frac{1}{2}", r"\sin", "_{b}", "^{2}", r"\left\{", r"\right\}", r"\to ", "[", "]", "...", ">", r"\le ",

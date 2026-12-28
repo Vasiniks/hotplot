@@ -132,6 +132,7 @@ integral | integral(t = 0, 1, t^2) | The area under a formula between the two en
 ticker | ticker\n    period: 20\n    clock -> clock + dt | Runs its actions again and again.
 folder | folder "Title" | Keeps things together; what is in it stands four spaces further in. A title alone does the same.
 action | action buy\n    money -> money - 3 | Things that happen, all with the values from before.
+quote | quote "Tap a shell" | A text of its own, seen in the list of Desmos. If it has several lines, it stands under the word.
 match | match kind\n    1: ...\n    else: ... | Picks by the value of something.
 dt | clock -> clock + dt | Milliseconds since the last run of the ticker.
 index | click: chosen -> index | Which one of a drawn list was clicked, counting from 1.

@@ -3,7 +3,7 @@ program means the same: it is read again and compared."""
 import re
 
 from .signs import ALONE
-from .syntax import SYNTAX, TODAY, TOKEN, TYPES, WIDE, SourceError, heads_part, is_curve, loops_with_equals, lines_of, looks_defined, read, token, typed
+from .syntax import EMPTY, MARK, SYNTAX, TODAY, TOKEN, TYPES, WIDE, SourceError, heads_part, is_curve, loops_with_equals, lines_of, looks_defined, quote, quoted, read, said, settled, token, typed, unwrap
 
 TIGHT = {"^", ".", "...", "'"}
 KEYWORDS = SYNTAX
@@ -247,24 +247,63 @@ def types_into(folder):
     from .project import Project
     _, finish, _, b = compile_project(Project(folder))
     before, missing, old = finish(), {f: [] for f, *_ in b.loops + b.old_words}, {}
-    for d, w in b.untyped():
-        missing.setdefault(d["file"], []).append((d["line"], w))
+    for d, w in b.untyped() + [(d, "var") for d in b.changed()]:
+        missing.setdefault(d["file"], []).append((d["line"], w, bool(d.get("typeWord"))))
     try:
         for f, those in missing.items():
             path = Path(folder, f)
             old[path] = path.read_bytes()
             rows = old[path].decode("utf-8").split("\n")
-            for line, w in those:
-                rows[line - 1] = re.sub(r"^( *)", lambda m: m[1] + w + " ", rows[line - 1], count=1)
-            path.write_bytes(words_of_today(loops_with_equals("\n".join(rows)), f).encode("utf-8"))
+            for line, w, instead in those:
+                rows[line - 1] = re.sub(r"^( *)" + r"(?:\w+ +)" * instead, lambda m: m[1] + w + " ", rows[line - 1], count=1)
+            path.write_bytes(words_of_today(texts_of_today(loops_with_equals("\n".join(rows)), f), f).encode("utf-8"))
         _, finish, _, b = compile_project(Project(folder))
-        if finish() != before or b.untyped() or b.loops or b.old_words:
+        if finish() != before or b.untyped() or b.changed() or b.loops or any(w != "#" for *_, w in b.old_words):
             raise SourceError("the types would change the graph, so the files were left alone (please report this)", str(folder), 1)
     except BaseException:
         for path, was in old.items():
             path.write_bytes(was)
         raise
     return [(f, sum(x != y for x, y in zip(old[Path(folder, f)].decode("utf-8").split("\n"), Path(folder, f).read_text("utf-8").split("\n")))) for f in missing]
+
+
+def texts_of_today(text, file):
+    """## a note -> quote "a note"; a text goes on in the next line as it stands, without \\n and without a \\ at the end"""
+    groups, rows, notes, bare = [], text.split("\n"), {}, set()
+    open_ = lines_of(text, file, groups)
+    while open_:
+        x = open_.pop()
+        open_ += x.under
+        if x.note is not None:
+            notes[x.number] = x
+        elif x.said is None and [t[0] for t in x.tokens] == ["text"] and not x.under:
+            bare.add(x.number)
+    new, k = {}, 0                                            # row number -> what stands there now
+    while k < len(groups):
+        first, last, row, old, goes_on = groups[k]
+        k += 1
+        if old == ["##"]:
+            new[first] = settled(quoted(unwrap(notes[first].note), notes[first].indent)) if first in notes else None      # the others have run on in the first one
+            continue
+        if not {"\\", "\\n"} & {*old} and first not in bare:
+            continue
+        while goes_on:                                        # a line that went on is one line: `filled` breaks it where it is too long
+            _, last, more, _, goes_on = groups[k]
+            row = row.rstrip() + " " + more.lstrip(" ")
+            k += 1
+        at, now, comment = len(row) - len(row.lstrip(" ")), "", ""
+        while len(row) > 0:
+            m = TOKEN.match(row)
+            if m.lastgroup == "text":
+                now += quote(said(m.group()))
+            elif m.lastgroup == "comment" and first in bare:
+                comment = " " * at + m.group() + "\n"
+            else:
+                now += m.group()
+            row = row[m.end():]
+        new[first] = comment + settled(quoted(said(now.strip().replace(MARK, "\n")), at) if first in bare else now)
+        new.update(dict.fromkeys(range(first + 1, last + 1)))
+    return "\n".join(now for n, r in enumerate(rows, 1) if (now := new.get(n, r)) is not None)
 
 
 def words_of_today(text, file):
@@ -370,8 +409,11 @@ def aired(out, stands, placed, end):
 
 def laid_out(text, file, choices, breaks):
     before = read(text, file)
-    text = shown(words_of_today(loops_with_equals(text), file), file)
-    rows = [r.rstrip() for r in text.split("\n")]
+    text = shown(words_of_today(texts_of_today(loops_with_equals(text.replace("\r\n", "\n")), file), file), file)
+    groups = []
+    lines_of(text, file, groups)
+    inside = {n for a, b, *_ in groups for n in range(a + 1, b + 1)}      # rows that start in a text: nothing in them may change
+    rows = [r if n in inside or n + 1 in inside else r.rstrip() for n, r in enumerate(text.split("\n"), 1)]
     heads = {}                                                # row number -> (new indentation, old one, is it a row of a table)
     stands = {}                                               # row number of a definition -> (the one before it in its folder, is it a note, a folder)
 
@@ -384,7 +426,7 @@ def laid_out(text, file, choices, breaks):
                 word not in KEYWORDS | {"ticker"}
             option = folder and depth and len(x.tokens or ()) > 1 and x.tokens[1][1] == ":" and x.tokens[0][0] == "name"
             if folder and not option:
-                stands[x.number] = (before_, x.note is not None or bool(x.tokens) and [t[0] for t in x.tokens] == ["text"] and not x.under, is_folder)
+                stands[x.number] = (before_, x.is_quote, is_folder and not heads_part(x.tokens or ()))
                 before_ = x.number
             walk(x.under, depth + 1, word == "table" and len(x.tokens) == 2, is_folder)
     walk(lines_of(text, file), 0, False, True)
@@ -411,16 +453,17 @@ def laid_out(text, file, choices, breaks):
         this = number
         after = next((h for h in starts if h > number), len(rows) + 1)
         end = after - 1
-        while end > number and (not rows[end - 1].strip() or rows[end - 1].strip()[0] == "#" and rows[end - 1].strip()[:2] != "##"):
+        while end > number and end not in inside and (not rows[end - 1].strip() or rows[end - 1].strip()[0] == "#"):
             end -= 1
         block = rows[number - 1:end]
         number = end
-        if table or block[0].lstrip().startswith("##"):
+        if table:
             out += [" " * new + r.strip() if r.strip() else "" for r in block]
             continue
         parts = [tokens_of(r) for r in block]
         if any(p is None for p in parts):                     # a text over several rows
-            out += [" " * new + block[0].strip()] + block[1:]
+            far = lambda r: " " * max(len(r) - len(r.lstrip(" ")) + new - old, 0) + r.lstrip(" ") if r.strip() else EMPTY + r  # noqa: E731
+            out += [" " * new + block[0].lstrip(" ")] + [far(r) for r in block[1:]]
             continue
         whole = [t for p in parts for t in p[0]]
         clean = not any(p[1] for p in parts)
@@ -451,7 +494,7 @@ def laid_out(text, file, choices, breaks):
         out = aired(out, stands, placed, end)
     while out and not out[-1]:
         out.pop()
-    done = "\n".join(out) + "\n"
+    done = "\n".join(out).replace(EMPTY, "") + "\n"
     if meaning(read(done, file)) != meaning(before):
         raise SourceError("Tidy up would change what this program means, so it left it alone (please report this)", file, 1)
     return done

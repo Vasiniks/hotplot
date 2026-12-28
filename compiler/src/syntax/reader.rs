@@ -153,14 +153,7 @@ impl Reader {
         }
         let text = self.t[self.i].text.clone();
         self.i += 1;
-        let (mut out, mut letters) = (String::new(), text[1..text.len() - 1].chars());
-        while let Some(c) = letters.next() {
-            out.push(match c {
-                '\\' => letters.next().map_or('\\', |c| if c == 'n' { '\n' } else { c }),
-                c => c,
-            });
-        }
-        Ok(out)
+        Ok(super::token::said(&text))
     }
 
     pub fn properties_next(&self) -> bool {

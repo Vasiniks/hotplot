@@ -1,11 +1,11 @@
 //! Declarations and formulas -> the text of a source.
-use super::file::unwrap;
-use super::lines::{SIGNS_ON, lines_of, looks_defined};
+use super::lines::{SIGNS_ON, indent_of, lines_of, looks_defined};
 use super::reader::is_curve;
-use super::words::{STEP, WIDE, is_syntax};
+use super::token::open_text;
+use super::words::{MARK, STEP, WIDE, is_syntax};
 use crate::declaration::{Decl, Field, Kind, Var};
 use crate::json;
-use crate::python::{head, len, repr, rstrip, strip};
+use crate::python::{head, len, repr, rstrip};
 use crate::room;
 use crate::tree::{self, Binds, Node, Piece, Sign, Str, Tree, compare, each, names_in};
 use Node::*;
@@ -535,33 +535,39 @@ fn literal(v: &Value) -> String {
     }
 }
 
-fn quote(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"))
+pub fn quote(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', MARK.encode_utf8(&mut [0; 4])))
 }
 
-/// a text as the rows of a `##` note; Err: the source can't hold it
-fn wrap(text: &str, at: usize) -> Result<String, String> {
-    let mut rows: Vec<String> = vec![];
-    let paragraphs: Vec<&str> = text.split('\n').collect();
-    for (n, paragraph) in paragraphs.iter().enumerate() {
-        let mut words = paragraph.split(' ');
-        let mut row = words.next().unwrap_or("").to_string();
-        for w in words {
-            if at + len(&row) + len(w) + 4 > WIDE && !w.is_empty() && !row.ends_with("\\n") && !strip(&row).is_empty() {
-                rows.push(std::mem::replace(&mut row, w.into()));
-            } else {
-                row += " ";
-                row += w;
-            }
-        }
-        rows.push(row + if n < paragraphs.len() - 1 { "\\n" } else { "" });
+/// the text of a declaration, with the line breaks of its texts: they go on one step further in than the row they start in, or right under their beginning
+pub fn settled(text: &str) -> String {
+    if !text.contains(MARK) {
+        return text.into();
     }
-    let rows: Vec<String> = rows.into_iter().map(|r| if r.is_empty() { "##".into() } else { format!("## {r}") }).collect();
-    if unwrap(&rows.iter().map(|r| &r[2..]).collect::<Vec<_>>()) != text || rows.iter().any(|r| r.contains('\r') || r.ends_with('\t')) {
-        return Err(format!("a note the source can't hold: {}", repr(head(text, 80))));
+    let far = |s: &str, step: usize| {
+        let mut parts = s.split(MARK).peekable();
+        let mut out = String::from(parts.next().unwrap_or(""));
+        while let Some(part) = parts.next() {
+            let is_blank = part.is_empty() && parts.peek().is_some();
+            out += &format!("\n{}{part}", " ".repeat(if is_blank { 0 } else { step }));
+        }
+        out
+    };
+    let rows = text.split('\n').map(|row| {
+        let at = indent_of(row);
+        let n = at + if row[at..].starts_with('"') { open_text(&row[at..]) } else { 0 };
+        far(&row[..n], at) + &far(&row[n..], at + STEP)
+    });
+    rows.collect::<Vec<_>>().join("\n")
+}
+
+/// quote "a text", or under the word if it has several lines; Err: the source can't hold it
+pub fn quoted(text: &str, at: usize) -> Result<String, String> {
+    if text.contains('\r') {
+        return Err(format!("a text the source can't hold: {}", repr(head(text, 80))));
     }
     let pad = " ".repeat(at);
-    Ok(rows.into_iter().map(|r| pad.clone() + &r).collect::<Vec<_>>().join("\n"))
+    Ok(if text.contains('\n') { format!("{pad}quote\n{pad}    {}", quote(text)) } else { format!("{pad}quote {}", quote(text)) })
 }
 
 /// an option as it is written
@@ -671,7 +677,7 @@ fn write_group(d: &Decl, at: usize) -> Result<String, String> {
         out += "\n";
         out += &match r {
             Some(r) => more.clone() + &r,
-            None => format!("{}{}", if n > 0 { "\n" } else { "" }, wrap(&y.text, at + STEP)?),
+            None => format!("{}{}", if n > 0 { "\n" } else { "" }, quoted(&y.text, at + STEP)?),
         };
     }
     Ok(out)
@@ -757,6 +763,10 @@ pub fn not_a_value(x: &Tree) -> Option<String> {
 
 /// the text of a declaration that starts in column `at`
 pub fn write_one(d: &Decl, at: usize) -> Result<String, String> {
+    Ok(settled(&written_one(d, at)?))
+}
+
+fn written_one(d: &Decl, at: usize) -> Result<String, String> {
     let does = matches!(d.kind, Kind::Action | Kind::Every);
     let mut strange = d.body.as_ref().and_then(|x| if does { no_value_in(x) } else { no_value(x, true) });
     let mut fields = d.fields.iter().filter_map(|(k, v)| Some((k, v.tree()?)));
@@ -781,7 +791,7 @@ pub fn write_one(d: &Decl, at: usize) -> Result<String, String> {
     let params = d.params.as_ref().map_or(String::new(), |ps| format!("({})", ps.join(", ")));
     let mut unmatched_body;
     let s = match d.kind {
-        Kind::Note => return wrap(&d.text, at),
+        Kind::Note => return quoted(&d.text, at),
         Kind::Enum | Kind::Record | Kind::Table | Kind::When => return write_group(d, at),
         Kind::Part | Kind::Use | Kind::Sequence => return write_part(d, at),
         Kind::Include => return Ok(format!("{pad}include {}", quote(d.name()))),

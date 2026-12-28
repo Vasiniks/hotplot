@@ -1,4 +1,4 @@
-# Balls that bounce. Each list has one value a ball, so one formula moves them all.
+quote "Balls that bounce. Each list has one value a ball, so one formula moves them all."
 
 num count1 = 5
     slider: 1 to 9
@@ -12,7 +12,7 @@ Balls
     var speeds = [(k / 3, 0) for k = [1...9]]
     var playing = yes
 
-    # At a wall the speed turns round. `abs` makes sure that it points inwards, also when the ball is already outside.
+    quote "At a wall the speed turns round. `abs` makes sure that it points inwards, also when the ball is already outside."
     fcn bounced(place, speed, seconds) =
         sideways =
             if abs(place.x) > 9
@@ -31,8 +31,9 @@ Balls
         places -> next
         speeds -> [bounced(next[k], speeds[k], seconds) for k = [1...9]]
 
-# Nothing is written while it stands still, so Desmos has nothing to do.
-# `dt` is only known here. At most 50 ms at once, or a ball could jump through a wall.
+quote
+    "Nothing is written while it stands still, so Desmos has nothing to do.
+    `dt` is only known here. At most 50 ms at once, or a ball could jump through a wall."
 ticker
     if playing
         move(min(dt, 50) / 1000)

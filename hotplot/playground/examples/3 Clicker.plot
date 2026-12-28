@@ -1,6 +1,6 @@
 folder "Shop"
-    num coins = 0
-    num helpers = 0
+    var coins = 0
+    var helpers = 0
 
     num price = round(10 * 1.3^helpers)
     num wholeCoins = floor(coins)
@@ -25,7 +25,7 @@ folder "Drawing"
         fillOpacity: if canBuy then 0.8 else 0.2
         click: hire
 
-    # ${name} puts a value into a label.
+    quote "${name} puts a value into a label."
     point coinText = (-4, 0)
         label: "${wholeCoins} coins"
         color: black
@@ -41,6 +41,6 @@ folder "Drawing"
         color: black
         labelSize: 1.5
 
-# Each helper earns one coin a second.
+quote "Each helper earns one coin a second."
 ticker
     coins -> coins + helpers * dt / 1000

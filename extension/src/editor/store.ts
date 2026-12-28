@@ -14,8 +14,8 @@ export async function keep(graph: string, saved: Saved, title: string) {
   if (all.length > MOST) await chrome.storage.local.remove(all.sort((a, b) => a[1].at - b[1].at).slice(0, all.length - MOST).map(([k]) => k));
 }
 
-export interface Settings { look: 'dark' | 'light'; values: boolean; tint: boolean; files: boolean; wrap: boolean; lists: boolean; size: number }
-const FIRST: Settings = { look: 'dark', values: true, tint: false, files: true, wrap: false, lists: true, size: 14 };
+export interface Settings { theme: 'light' | 'dark'; values: boolean; tint: boolean; files: boolean; wrap: boolean; lists: boolean; size: number }
+const FIRST: Settings = { theme: 'light', values: true, tint: false, files: true, wrap: false, lists: true, size: 14 };
 
 export async function settings(): Promise<Settings> { return { ...FIRST, ...(await chrome.storage.local.get('settings')).settings as Partial<Settings> | undefined }; }
 export const setSettings = (s: Settings) => chrome.storage.local.set({ settings: s });

@@ -1,9 +1,9 @@
 //! What every definition of a program is: "point", "list", "fcn" ... The words stand in front of the names.
 use crate::build::{Compiled, lost, once};
-use crate::declaration::{Decl, Kind};
+use crate::declaration::{Decl, Kind, Var};
 use crate::graphs::{Kinds, Lists, What};
 use crate::short::{kinds_of, writes};
-use crate::syntax::today;
+use crate::syntax::{old_sign, today};
 use crate::tree::{Node, Str, names_in};
 use indexmap::IndexMap;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -41,11 +41,14 @@ impl Compiled {
         out
     }
 
-    /// the word for what a declaration is, for each one
+    /// the word for what a declaration is, for each one. "var": an action writes to it, and nothing in front of it says so
     pub fn type_words(&self) -> Vec<(&Decl, Option<String>)> {
         let types = self.types();
         let mut kinds = Kinds::new(self.definitions().filter_map(|d| Some((d.name().clone(), d.body.clone()?))).collect(), HashMap::new());
         let mut word = |d: &Decl| {
+            if d.var == Var::Found {
+                return Some("var".into());
+            }
             let t = types.get(d.name()).filter(|_| d.is_named())?;
             if t.what == What::Action {
                 return Some("action".into());
@@ -70,7 +73,10 @@ impl Compiled {
                 found.entry(d.at.line).or_default().insert(word);
             }
         }
-        let only = found.into_iter().filter(|(_, words)| words.len() == 1).flat_map(|(line, words)| words.into_iter().map(move |word| (line, word)));
+        let only = found.into_iter().filter_map(|(line, words)| {
+            let word = if words.len() == 1 { words.into_iter().next() } else { words.into_iter().find(|word| word == "var") };
+            Some((line, word?))
+        });
         let parts = self.parts.named.iter().filter(|d| *d.at.file == *file).map(|d| (d.at.line, "part".to_string()));
         only.chain(parts).collect()
     }
@@ -83,17 +89,32 @@ impl Compiled {
                 found.entry((&d.at.file, d.at.line)).or_default().push((d, word));
             }
         }
-        found.retain(|_, all| all.iter().all(|(_, word)| *word == all[0].1)); // a part that is used for a number and for a list says neither
+        for all in found.values_mut() {
+            if let Some(n) = all.iter().position(|(_, word)| word == "var") {
+                all.swap(0, n);
+            }
+        }
+        found.retain(|_, all| all[0].1 == "var" || all.iter().all(|(_, word)| *word == all[0].1)); // a part that is used for a number and for a list says neither
         let parts = self.parts.named.iter().filter(|d| d.bare).map(|d| (d, "part".into()));
         found.into_values().map(|mut all| all.swap_remove(0)).chain(parts).collect()
+    }
+
+    /// the declarations with a type in front, though an action writes to them
+    pub fn changed(&self) -> Vec<&Decl> {
+        let mut found: IndexMap<(&Str, usize), &Decl> = IndexMap::new();
+        for d in self.decls.iter().filter(|d| d.var == Var::Found && d.type_word.is_some()) {
+            found.insert((&d.at.file, d.at.line), d);
+        }
+        found.into_values().collect()
     }
 
     /// for check --strict: every definition says its type, in the words of today, and a loop is written in one way
     pub fn missing_types(&self) -> Vec<String> {
         let loops = self.parts.loops.iter().map(|(file, line)| format!("{file}:{line}: write a loop with =, `for k = list`, not `for k in list` (`in` asks: 3 in list)"));
         let types = self.untyped().into_iter().map(|(d, word)| d.told(&format!("{0} doesn't say its type: write {word} {0}", d.own_name())));
-        let words = self.parts.words.iter().filter_map(|(file, line, word)| Some(format!("{file}:{line}: write {}, not {word}", today(word)?)));
-        loops.chain(words).chain(types).chain(lost(&self.decls)).collect()
+        let words = self.parts.words.iter().filter_map(|(file, line, word)| Some(format!("{file}:{line}: {}", old_sign(word).map(String::from).or_else(|| Some(format!("write {}, not {word}", today(word)?)))?)));
+        let changed = self.changed().into_iter().map(|d| d.told(&format!("an action changes {0}: write var {0}, not {1}", d.own_name(), d.type_word.as_deref().unwrap_or(""))));
+        loops.chain(words).chain(types).chain(changed).chain(lost(&self.decls)).collect()
     }
 
     /// point P = 3 is a mistake: a type that is written must be right
@@ -104,7 +125,7 @@ impl Compiled {
         }
         for (d, right) in self.type_words() {
             let (Some(said), Some(right)) = (&d.type_word, right) else { continue };
-            if said[..] != right {
+            if said[..] != right && right != "var" {
                 let right = if right == "fcn" { "a function: write fcn".into() } else { format!("{}: write {right}", a(&right)) };
                 out.push(d.told(&format!("{} is called {}, but it is {right}", d.own_name(), a(said))));
             }

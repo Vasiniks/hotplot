@@ -10,7 +10,7 @@ use crate::json::{self, Object};
 use crate::project::{Project, Texts};
 use crate::python::strip;
 use crate::shorten::shorten_all;
-use crate::syntax::{Line, Mistake, is_syntax, lines_of, write_one};
+use crate::syntax::{Line, Mistake, is_syntax, lines_and_groups, lines_of, rows_in_texts, write_one};
 use crate::tree::Str;
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Value, json};
@@ -139,13 +139,14 @@ fn owned(rows: &[&str]) -> Vec<String> {
 impl Block {
     fn new(text: &str, line: usize) -> Try<Self> {
         let rows: Vec<&str> = text.split('\n').collect();
-        let every = all_lines(&lines_of(text, &"".into())?);
+        let (lines, groups) = lines_and_groups(text, &"".into())?;
+        let (every, texts) = (all_lines(&lines), rows_in_texts(&groups));
         let here = every.iter().position(|x| x.number == line).ok_or(Why::Wordless)?;
         let x = &every[here];
         // the last row that belongs to what stands before a line
         let end = |n: usize| {
             let mut last = every.get(n).map_or(rows.len(), |x| x.number - 1);
-            while last > 1 && is_aside(rows[last - 1]) {
+            while last > 1 && !texts.contains(&last) && is_aside(rows[last - 1]) {
                 last -= 1;
             }
             last

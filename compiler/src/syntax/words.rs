@@ -25,8 +25,8 @@ pub const SYNTAX: [&str; 31] = [
 ];
 /// may stand in front of a name
 #[rustfmt::skip]
-pub const TYPES: [&str; 12] = [
-    "action", "color", "colors", "list", "num", "number", "numbers", "part", "point", "points", "shape", "shapes",
+pub const TYPES: [&str; 13] = [
+    "action", "color", "colors", "list", "num", "number", "numbers", "part", "point", "points", "quote", "shape", "shapes",
 ];
 /// types as they were called until 2026-12-28: read, and `tidy` writes the new ones
 pub fn today(word: &str) -> Option<&'static str> {
@@ -36,6 +36,21 @@ pub fn today(word: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+/// what is read as well, but `check --strict` asks for what is written today
+pub fn old_sign(sign: &str) -> Option<&'static str> {
+    Some(match sign {
+        "##" => "write quote \"text\", not ##",
+        "\"" => "write quote in front of a text of its own",
+        "\\n" => "break the line in the text itself, without \\n",
+        "\\" => "leave out the \\: a line goes on inside of brackets, or when the next one starts with a sign",
+        "#" => "nobody sees a comment in Desmos: write quote \"text\" on a line of its own, or leave it out",
+        _ => return None,
+    })
+}
+/// stands for a line break in a text until its indentation is known
+pub const MARK: char = '\u{e000}';
+/// stands for an empty row of a text
+pub const EMPTY: char = '\u{e001}';
 pub const SUMS: [&str; 3] = ["integral", "product", "sum"];
 /// functions of the language that Desmos hasn't, with the number of values they take
 pub const OWN: [&str; 1] = ["clamp"];

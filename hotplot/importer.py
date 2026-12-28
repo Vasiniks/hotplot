@@ -269,7 +269,7 @@ class Taker:
         if t == "text" and set(rest) == {"text"}:
             d = {"kind": "note", "text": self.mention(e["text"])}
             try:
-                if syntax.read(syntax.write([d], 4).replace("    ##", "##"))[0]["text"] == d["text"] and self.unmention(d["text"]) == e["text"]:
+                if syntax.read(syntax.write([d]))[0]["text"] == d["text"] and self.unmention(d["text"]) == e["text"]:
                     return d, self.key_for("note", "#" + hashlib.sha1(d["text"].encode()).hexdigest()[:12]), keep
             except (ValueError, syntax.SourceError, IndexError):
                 pass

@@ -16,6 +16,9 @@ export function registerLanguage(words: Words) {
     onEnterRules: [
       { beforeText: /^\s*(folder|action|every|ticker|if|else|when|match|table|enum|record|image|for|with)\b(?!.*(->|=|\bthen\b))[^#]*$/, action: { indentAction: languages.IndentAction.Indent } },
       { beforeText: /^\s*(sequence +\w+|part +\w+ *\(.*\))\s*$/, action: { indentAction: languages.IndentAction.Indent } },
+      { beforeText: /^\s*quote\s*$/, action: { indentAction: languages.IndentAction.Indent } },
+      // a text goes on one step further in
+      { beforeText: /^\s*[^"\s#](?:[^"#]|"(?:[^"\\]|\\.)*")*"(?:[^"\\]|\\.)*$/, action: { indentAction: languages.IndentAction.Indent } },
       { beforeText: /=\s*$/, action: { indentAction: languages.IndentAction.Indent } },
       { beforeText: /^\s*\w+ *:\s*$/, action: { indentAction: languages.IndentAction.Indent } },
     ],
@@ -27,7 +30,8 @@ export function registerLanguage(words: Words) {
     options: words.options, colors: Object.keys(words.colors),
     tokenizer: {
       root: [
-        [/##.*$/, 'string'], [/#.*$/, 'comment'],
+        [/#.*$/, 'comment'],
+        [/^(\s*)(quote)(?=\s*(?:"|$))/, ['', 'type']],
         [/^\s*"(?:[^"\\]|\\.)*"\s*$/, 'title'],
         [/^(\s*)([A-Za-z]+)(?=\s*:(?!:))/, ['', { cases: { '@options': 'option', '@default': 'option' } }]],
         [/"/, 'string', '@text'],

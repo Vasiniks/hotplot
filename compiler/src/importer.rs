@@ -21,7 +21,7 @@ use crate::python::repr;
 use crate::shorten::{sayable, shorten_all};
 use crate::short::{actions_of, expand_all};
 use crate::steps::{endless, late};
-use crate::syntax::{self, BUILTINS, COLORS, is_block, is_reserved, write, write_one};
+use crate::syntax::{self, BUILTINS, COLORS, is_block, is_reserved, write};
 use crate::texts::in_note;
 use crate::tree::{self, Names, Node, Piece, Str, Tree, any, bound_in, each, is_action, is_constant, name, names_in, num, rename, word};
 use indexmap::{IndexMap, IndexSet};
@@ -509,8 +509,7 @@ impl<'a> Taker<'a> {
                 let mut d = blank(Kind::Note);
                 d.text = self.mention(text_of(e, "text")).into();
                 let is_same = || {
-                    let said = write_one(&d, 4).ok()? + "\n";
-                    let again = syntax::read(&said.replace("    ##", "##"), &"".into()).ok()?;
+                    let again = syntax::read(&syntax::write(std::slice::from_ref(&d)).ok()?, &"".into()).ok()?;
                     (again.first()?.text == d.text && self.unmention(&d.text) == text_of(e, "text")).then_some(())
                 };
                 if rest.len() != 1 || !rest.contains_key("text") || is_same().is_none() {

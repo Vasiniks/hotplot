@@ -7,11 +7,11 @@ folder "Settings"
         step: 0.01
 
 folder "Ball"
-    point place = (-8, 6)
-    point speed = (4, 0)
+    var place = (-8, 6)
+    var speed = (4, 0)
     num ground = -5
 
-    # All lines of an action happen at the same moment, with the values from before it.
+    quote "All lines of an action happen at the same moment, with the values from before it."
     action move(seconds) =
         if place.y <= ground and speed.y < 0
             speed -> (speed.x, -bounce * speed.y)
@@ -28,7 +28,7 @@ folder "Drawing"
         color: green
         fillOpacity: 0.5
 
-    # Click the ball to throw it up.
+    quote "Click the ball to throw it up."
     point ball = place
         show: yes
         color: orange

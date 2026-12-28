@@ -2,8 +2,20 @@
 
 ## Layout and names
 
-Four spaces make a block. A line goes on while a bracket is open, when the next one starts with an operator, or after a `\` at its end.
-`#` starts a comment. `##`, or a text alone on a line, is a note that people see in Desmos. A name or text alone, with things under it, is a folder; folders can't stand in folders.
+Four spaces make a block. A line goes on while a bracket is open, or when the next one starts with an operator.
+Explain with a `quote`: people see it in Desmos, too. It stands above what it is about, not inside of an action or a function. There are no comments; a line that starts with `#` is switched off, for a try. A text may go on in the next line, one step further in, also in a label:
+
+```
+quote "One line."
+quote
+    "Several lines.
+    This is the second."
+point hint = (0, 0)
+    label: "Tap a shell
+        to collect it"
+```
+
+A name or text alone, with things under it, is a folder; folders can't stand in folders.
 
 A name says what a thing is: `coinPrice`, not `cp`. A yes/no value reads like a statement: `canBuy`. Give parts of a long formula a name instead of more brackets. `hotplot tidy FILE` does the layout.
 Greek letters are letters: `φmax`. In the graph `money` is `m_{oney}`. Names in a function, a loop or an action are only known there.

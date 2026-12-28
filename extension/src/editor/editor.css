@@ -1,11 +1,16 @@
+@import '@fontsource/ibm-plex-mono/latin-400.css';
+@import '@fontsource/ibm-plex-mono/latin-400-italic.css';
+@import '@fontsource/ibm-plex-mono/latin-700.css';
+@import '@fontsource/ibm-plex-mono/latin-700-italic.css';
+
 :root {
-  --bar: #181818; --ground: #1f1f1f; --line: #2b2b2b; --text: #ccc; --dim: #9d9d9d; --strong: #fff; --accent: #0078d4;
-  --hover: rgb(90 93 94 / 31%); --chosen: #04395e; --error: #f14c4c; --warning: #cca700; --info: #3794ff; --menu: #1f1f1f; --menu-line: #454545;
+  --bar: #181818; --ground: #1f1f1f; --line: #2b2b2b; --text: #ccc; --dim: #9d9d9d; --strong: #fff; --accent: #d8381a;
+  --hover: rgb(90 93 94 / 31%); --chosen: #5a2416; --error: #f14c4c; --warning: #cca700; --info: #3794ff; --menu: #1f1f1f; --menu-line: #454545;
   color-scheme: dark;
 }
 :root[data-look='light'] {
-  --bar: #f8f8f8; --ground: #fff; --line: #e5e5e5; --text: #3b3b3b; --dim: #616161; --strong: #1f1f1f; --accent: #005fb8;
-  --hover: rgb(184 184 184 / 31%); --chosen: #e8e8e8; --error: #d1242f; --warning: #9a6700; --info: #1a85ff; --menu: #fff; --menu-line: #cecece;
+  --bar: #f2f2f2; --ground: #fff; --line: #d9d9d9; --text: #333; --dim: #616161; --strong: #222; --accent: #d13c20;
+  --hover: rgb(184 184 184 / 31%); --chosen: #fbe3dc; --error: #d1242f; --warning: #9a6700; --info: #1a85ff; --menu: #fff; --menu-line: #cecece;
   color-scheme: light;
 }
 * { box-sizing: border-box; }
@@ -85,10 +90,25 @@ button:focus-visible, li:focus-visible { outline: 1px solid var(--accent); outli
 .hp-gone { display: none; }
 .hp-more { color: var(--dim) !important; background: var(--hover); border-radius: 3px; cursor: pointer; font-style: normal !important; }
 .hp-flash { animation: hp-flash 1.4s ease-out; }
-@keyframes hp-flash { 0%, 40% { background: rgb(0 120 212 / 34%); } 100% { background: transparent; } }
-@media (prefers-reduced-motion: reduce) { .hp-flash { animation: none; background: rgb(0 120 212 / 20%); } }
+@keyframes hp-flash { 0%, 40% { background: rgb(242 84 45 / 30%); } 100% { background: transparent; } }
+@media (prefers-reduced-motion: reduce) { .hp-flash { animation: none; background: rgb(242 84 45 / 20%); } }
 .hp-kind { width: 3px !important; margin-left: 3px; border-radius: 1px; background: var(--kind); }
+.hp-dot { display: none; }
 .hp-tint { background: color-mix(in srgb, var(--kind) 9%, transparent); }
 .hp-value-kind { --kind: #3794ff; } .hp-function-kind { --kind: #d7ba7d; } .hp-color-kind { --kind: #d16dbb; } .hp-action-kind, .hp-sequence-kind { --kind: #e2803f; }
 .hp-include-kind { --kind: transparent; }
 .hp-shown-kind { --kind: #4fb286; } .hp-note-kind { --kind: #808080; } .hp-folder-kind, .hp-part-kind { --kind: #a884e0; }
+
+/* light: part of Desmos */
+[data-look='light'] body { font-family: Arial, sans-serif; border-right-color: #ccc; }
+[data-look='light'] #bar { height: 42px; background: linear-gradient(#fcfcfc, #eaeaea); }
+[data-look='light'] .tab { height: 42px; border: 0; font-size: 14px; }
+[data-look='light'] .tab.on { background: none; box-shadow: none; }
+[data-look='light'] .tab.on::before { inset: auto 10px 0; height: 3px; border-radius: 2px 2px 0 0; }
+[data-look='light'] #files-button { width: 42px; border: 0; }
+[data-look='light'] #crumbs { display: none; }
+[data-look='light'] #progress { top: 41px; }
+[data-look='light'] .hp-kind { display: none; }
+[data-look='light'] .hp-flash { animation-name: hp-flash-light; }
+@keyframes hp-flash-light { 0%, 40% { background: rgb(242 84 45 / 15%); } 100% { background: transparent; } }
+[data-look='light'] .hp-dot { display: block; width: 9px !important; height: 9px !important; margin: 6px 0 0 1px; border-radius: 50%; background: var(--kind); }

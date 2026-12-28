@@ -20,7 +20,7 @@ import type { Settings } from './store.ts';
 import { keep, kept, LAST, setSettings, settings } from './store.ts';
 import type { Loose, Status } from './sync.ts';
 import { Sync } from './sync.ts';
-import { defineThemes, wear } from './theme.ts';
+import { defineThemes, loadFont, wear } from './theme.ts';
 import { helpTyping } from './typing.ts';
 import { zip } from './zip.ts';
 
@@ -53,7 +53,7 @@ class Window {
     this.set = set;
     defineThemes(); registerLanguage(words);
     this.view = monaco.create($('editor'), {
-      model: null, automaticLayout: true, fontFamily: 'Consolas, "Cascadia Mono", Menlo, Monaco, "Courier New", monospace', fontSize: set.size, lineHeight: 1.36,
+      model: null, automaticLayout: true, fontSize: set.size,
       minimap: { enabled: false }, scrollBeyondLastLine: true, renderLineHighlight: 'line', lineNumbersMinChars: 3, lineDecorationsWidth: 12, padding: { top: 6 },
       'semanticHighlighting.enabled': true, bracketPairColorization: { enabled: true }, guides: { indentation: true, bracketPairs: 'active' }, stickyScroll: { enabled: true, maxLineCount: 3 },
       quickSuggestions: { other: true, strings: true, comments: false }, suggest: { preview: true, showWords: false, showStatusBar: false }, wordBasedSuggestions: 'off', snippetSuggestions: 'inline',
@@ -61,7 +61,7 @@ class Window {
       wordWrap: set.wrap ? 'on' : 'off', placeholder: 'y = sin(x)', fixedOverflowWidgets: true, unicodeHighlight: { ambiguousCharacters: false, nonBasicASCII: false },
       detectIndentation: false, tabSize: 4, insertSpaces: true, linkedEditing: false, dropIntoEditor: { enabled: false }, ariaLabel: 'Hotplot program',
     });
-    wear(set.look);
+    wear(set.theme, this.view); void loadFont();
     this.draw = new Decorations(this.view, this.project);
     this.draw.tint = set.tint;
     this.sync = new Sync(
@@ -214,14 +214,17 @@ class Window {
     $('files').querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
   }
 
+  private fileEntries(file: string): Entry[] {
+    return [{ label: 'New file…', run: () => this.newFile() }, ...(file === MAIN ? [] : [{ label: `Delete ${file}`, run: () => this.deleteFile(file) }])];
+  }
+
   private crumbs() {
     const model = this.view.getModel();
     if (!model) return;
     const file = this.project.fileOf(model), path: Block[] = [];
     for (let b = this.project.blockAt(model, this.view.getPosition()?.lineNumber ?? 1); b; b = b.home) path.unshift(b);
     const crumb = (text: string, title: string, press: (b: HTMLElement) => void) => { const b = Object.assign(document.createElement('button'), { type: 'button', textContent: text, title }); b.onclick = () => press(b); return b; };
-    const files = crumb(file, 'Files', b => openMenu(b, [...this.project.names().sort().map(f => ({ label: f, on: f === file, run: () => { this.turnTo(f); this.view.focus(); } })), 'line', { label: 'New file…', run: () => this.newFile() },
-      ...(file === MAIN ? [] : [{ label: `Delete ${file}`, run: () => this.deleteFile(file) }])]));
+    const files = crumb(file, 'Files', b => openMenu(b, [...this.project.names().sort().map(f => ({ label: f, on: f === file, run: () => { this.turnTo(f); this.view.focus(); } })), 'line', ...this.fileEntries(file)]));
     const beside = (b: Block) => this.project.blocks(model).filter(x => x.home === b.home).map(x => ({ label: x.title || 'Untitled', on: x === b, run: () => this.go(file, x.from, true, x.column) }));
     $('crumbs').replaceChildren(files, ...path.flatMap(b => [icon('chevron-right'), crumb(b.title || 'Untitled', b.title, at => openMenu(at, beside(b)))]));
   }
@@ -306,10 +309,10 @@ class Window {
 
   // ---- what you do
   private redraw() { this.draw.showKinds(); this.draw.shortenLists(this.set.lists); }
-  private look() { $('look').textContent = this.set.look === 'dark' ? 'Dark' : 'Light'; }
+  private look() { $('look').textContent = this.set.theme === 'dark' ? 'Dark' : 'Light'; }
   private change(s: Partial<Settings>) {
     this.set = { ...this.set, ...s }; void setSettings(this.set);
-    wear(this.set.look); this.look();
+    wear(this.set.theme, this.view); this.look();
     this.draw.tint = this.set.tint;
     this.view.updateOptions({ wordWrap: this.set.wrap ? 'on' : 'off' });
     this.redraw(); this.watch();
@@ -334,7 +337,7 @@ class Window {
     $('format').onclick = async () => { try { await run('editor.action.formatDocument'); } catch (e) { this.whisper(String((e as Error).message ?? e)); } this.view.focus(); };
     $('counts').onclick = problems; $('problems-shut').onclick = problems;
     $('position').onclick = () => { this.view.focus(); void run('editor.action.gotoLine'); };
-    $('look').onclick = () => this.change({ look: this.set.look === 'dark' ? 'light' : 'dark' });
+    $('look').onclick = () => this.change({ theme: this.set.theme === 'dark' ? 'light' : 'dark' });
     $('more').onclick = () => void this.more();
     addEventListener('dragover', e => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
     addEventListener('drop', e => {
@@ -367,11 +370,15 @@ class Window {
       { label: 'Commands', key: 'F1', run: () => run('editor.action.quickCommand') },
       { label: 'Go to name', key: 'Ctrl+Shift+O', run: () => run('editor.action.quickOutline') },
       { label: 'Find', key: 'Ctrl+F', run: () => run('actions.find') },
+      'line', ...this.fileEntries(this.project.fileOf(this.view.getModel()!)),
       'line', { head: 'Show' },
       { label: 'Values beside the lines', on: set.values, run: () => this.change({ values: !set.values }) },
       { label: 'Long lists shortened', on: set.lists, run: () => this.change({ lists: !set.lists }) },
       { label: 'Blocks tinted by kind', on: set.tint, run: () => this.change({ tint: !set.tint }) },
       { label: 'Long lines wrapped', on: set.wrap, run: () => this.change({ wrap: !set.wrap }) },
+      'line', { head: 'Look' },
+      { label: 'Light, like Desmos', on: set.theme === 'light', run: () => this.change({ theme: 'light' }) },
+      { label: 'Dark, like VS Code', on: set.theme === 'dark', run: () => this.change({ theme: 'dark' }) },
       'line', { head: 'Open an example' },
       ...examples.map(e => ({ label: e.name, run: () => this.replace(e.files as Record<string, string>) })),
       ...(last ? ['line' as const, { label: 'Open the last unsaved program', run: () => { this.show(last.files); void this.sync.restart(); } }] : []),

@@ -5,7 +5,12 @@
   font: 15px/33px Arial, sans-serif; cursor: pointer;
 }
 .hotplot-button:hover { border-color: #999; color: #fff; }
-.hotplot-button[aria-pressed='true'] { background: #ddd; border-color: #ddd; color: #222; }
+.hotplot-button[aria-pressed='true'] { background: #fff; border-color: #fff; color: #c22a12; }
+:root:not([data-hotplot-look='dark']) .hotplot-buttons { gap: 0; }
+:root:not([data-hotplot-look='dark']) .hotplot-buttons::before { margin-right: 9px; }
+:root:not([data-hotplot-look='dark']) .hotplot-button { border-radius: 4px 0 0 4px; }
+:root:not([data-hotplot-look='dark']) .hotplot-button + .hotplot-button { border-left: 0; border-radius: 0 4px 4px 0; }
+:root[data-hotplot-look='dark'] .hotplot-button[aria-pressed='true'] { background: #d8381a; border-color: #d8381a; color: #fff; }
 .hotplot-button:focus-visible { outline: 2px solid #6ea8ff; outline-offset: 1px; }
 .hotplot-button:disabled { opacity: 0.5; cursor: default; }
 .hotplot-room { position: fixed; inset: var(--hotplot-top) 0 0; pointer-events: none; z-index: 1; }
@@ -16,7 +21,7 @@
 .hotplot-engine { left: 0; right: 0; background: #fff; }
 .hotplot-coding .hotplot-engine { left: var(--hotplot-code); }
 .hotplot-split { left: calc(var(--hotplot-code) - 3px); width: 6px; cursor: col-resize; touch-action: none; }
-.hotplot-split:hover, .hotplot-split:focus-visible, .hotplot-split.hotplot-moving { background: #0078d4; outline: 0; }
+.hotplot-split:hover, .hotplot-split:focus-visible, .hotplot-split.hotplot-moving { background: #e0452a; outline: 0; }
 .hotplot-moving-now iframe { pointer-events: none; }
 .hotplot-coding #graph-container { margin-left: var(--hotplot-code); width: calc(100% - var(--hotplot-code)) !important; }
 .hotplot-running #graph-container { visibility: hidden; }

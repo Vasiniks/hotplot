@@ -1,4 +1,4 @@
-// What is drawn over the text: values beside the lines, the mark of each block's kind, long lists shortened, a flash where something changed.
+// What is drawn over the text: values beside the lines, the mark of each block's kind (dark: a line along it, light: a dot at its start), long lists shortened, a flash where something changed.
 import type { editor } from 'monaco-editor/editor';
 import { editor as monaco, Range } from 'monaco-editor/editor';
 import type { Shown } from '../shared/protocol.ts';
@@ -49,10 +49,10 @@ export class Decorations {
   showKinds() {
     const model = this.view.getModel();
     if (!model) return;
-    this.kinds.set(this.project.blocks(model).filter(b => b.kind !== 'folder' && b.kind !== 'part').map(b => ({
+    this.kinds.set(this.project.blocks(model).filter(b => b.kind !== 'folder' && b.kind !== 'part').flatMap(b => [{
       range: new Range(b.from, 1, b.to, 1),
       options: { isWholeLine: true, linesDecorationsClassName: `hp-kind hp-${b.kind}-kind`, ...(this.tint ? { className: `hp-tint hp-${b.kind}-kind` } : {}) },
-    })));
+    }, { range: new Range(b.from, 1, b.from, 1), options: { linesDecorationsClassName: `hp-dot hp-${b.kind}-kind` } }]));
   }
 
   /** lists of more than ten entries show three, except where the cursor is */

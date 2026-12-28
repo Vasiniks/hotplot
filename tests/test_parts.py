@@ -234,7 +234,7 @@ class Loops(Made):
         self.same(old, new)
         self.assertEqual(tidy(old), new)
         b = compile_project(project(self.dir, main_plot=tell_types(new, True).replace("k = b", "k in b").replace("j = [", "j in [")))[3]
-        self.assertEqual([m.split(": ")[1][:27] for m in b.missing_types()], ["write a loop with =, `for k"])
+        self.assertEqual([m.split(": ")[1][:27] for m in b.missing_types()][:1], ["write a loop with =, `for k"])
 
     def test_in_asks(self):
         for a, b in (("if 3 in o then 1 else 0", "if total(o == 3) > 0 then 1 else 0"), ("if 3 not in o then 1 else 0", "if total(o == 3) == 0 then 1 else 0"),
@@ -272,6 +272,26 @@ class Types(Made):
         self.lines("var a = 1\naction go = a -> [1, 2]\nlist b = [1]\nnum c = 2\naction set2(v) = c -> v\naction more =\n    b -> [],\n    c -> b[1] + total(b)\nlist d = []\naction e2 = d -> [(1, 2)]\n")
         self.assertIn("main.plot:1: a is called a num, but main.plot:2 writes a list to it: write var a", self.refused("num a = 1\naction go = a -> [1, 2]\n"))
         self.assertIn("a is called a num, but main.plot:2 writes a point to it", self.refused("num a = 1\npoint P = (1, 2)\n    show: yes\n    click: a -> (1, 2)\n"))
+
+    def test_strict_wants_var_for_what_an_action_changes(self):
+        import tempfile
+
+        from hotplot.build import compile_project
+        from hotplot.project import Project
+        from hotplot.tidy import types_into
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "main.plot")
+            path.write_text("num wall = 1\nnumbers l = [1, 2]\nscore = 0\nvar clock = 0\nnum fixed = 3\npart p(v)\n    num a = v\n    point b = (a, 0)\n        click: a -> 3, wall -> 2, l -> [3], score -> 1, clock -> 1\np(1)\np(2)\n", "utf-8")
+            said = "\n".join(compile_project(Project(folder))[3].missing_types())
+            for line in ("main.plot:1: an action changes wall: write var wall, not num", "main.plot:2: an action changes l: write var l, not list", "main.plot:3: score doesn't say its type: write var score", "main.plot:7: an action changes a: write var a, not num"):
+                self.assertIn(line, said)
+            self.assertNotIn("clock", said)
+            self.assertNotIn("fixed", said)
+            types_into(folder)
+            now = path.read_text("utf-8")
+            for line in ("var wall = 1\n", "var l = [1, 2]\n", "var score = 0\n", "    var a = v\n", "num fixed = 3\n"):
+                self.assertIn(line, now)
+            self.assertEqual(compile_project(Project(folder))[3].missing_types(), [])
 
     def test_words_of_other_languages(self):
         for text, message in (("int a = 1", "write num a"), ("let a = 1", "var a"), ("def f(x2) = 1", "write fcn f(a, b)"), ("f(k) =\n    return k + 1", "leave it out, the last line"), ("bool a = 1", "write var a = no")):

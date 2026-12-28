@@ -7,12 +7,12 @@ mod token;
 mod words;
 mod write;
 
-pub use file::{flat_group, read, settle};
-pub use lines::{Line, heads_part, indent_of, is_typed, lines_of, looks_defined, loops_with_equals};
+pub use file::{flat_group, read, settle, unwrap};
+pub use lines::{Line, heads_part, indent_of, is_typed, lines_and_groups, lines_of, looks_defined, loops_with_equals, rows_in_texts};
 pub use reader::{bind, is_curve};
-pub use token::{Raw, Token, What, colored, name_in_braces, scan, token};
+pub use token::{Raw, Token, What, colored, name_in_braces, said, scan, token};
 pub use words::*;
-pub use write::{flat, is_block, not_a_value, show, show_in, sum_parts, write, write_one};
+pub use write::{flat, is_block, not_a_value, quote, quoted, settled, show, show_in, sum_parts, write, write_one};
 
 use crate::tree::Str;
 

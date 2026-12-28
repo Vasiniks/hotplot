@@ -1,7 +1,7 @@
-# Change something: the graph on the right follows as you type.
+quote "Change something: the graph on the right follows as you type."
 
 folder "Try these"
-    # Options stand underneath, one a line. The word in front says what a name is: Tidy up writes it for you.
+    quote "Options stand underneath, one a line. The word in front says what a name is: Tidy up writes it for you."
     num size = 3
         slider: 0.5 to 6
         step: 0.1
@@ -11,10 +11,10 @@ folder "Try these"
         step: 1
 
 folder "Picture"
-    # A formula: always up to date.
+    quote "A formula: always up to date."
     num wide = size * 1.5
 
-    # A curve is always seen, a point only with `show: yes`.
+    quote "A curve is always seen, a point only with `show: yes`."
     y = sin(waves * x) + size
         color: blue
 

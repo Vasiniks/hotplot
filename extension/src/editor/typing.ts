@@ -2,7 +2,7 @@
 import type { editor } from 'monaco-editor/editor';
 import { KeyCode, Range } from 'monaco-editor/editor';
 import { ask, type Words } from '../compiler/client.ts';
-import { context } from './outline.ts';
+import { context, opening } from './outline.ts';
 
 interface Snippets { insert(text: string): void }
 
@@ -10,10 +10,12 @@ export function helpTyping(view: editor.IStandaloneCodeEditor, words: Words, tel
   const signs = words.signs, names = Object.keys(signs), snippet = (text: string) => (view.getContribution('snippetController2') as unknown as Snippets).insert(text);
   const before = () => { const p = view.getPosition()!; return view.getModel()!.getLineContent(p.lineNumber).slice(0, p.column - 1); };
 
+  const inText = () => opening(view.getModel()!.getLinesContent(), view.getPosition()!.lineNumber);
+
   /** `over`: the word has ended, so \sin can no longer become \sinh */
   const sign = (over: boolean, text: string, line: number) => {
     const m = text.match(/\\([A-Za-z]+)$/);
-    if (!m || !Object.hasOwn(signs, m[1]!) || context(text) !== 'code' || !over && names.some(n => n !== m[1] && n.startsWith(m[1]!))) return;
+    if (!m || !Object.hasOwn(signs, m[1]!) || context(inText() + text) !== 'code' || !over && names.some(n => n !== m[1] && n.startsWith(m[1]!))) return;
     view.executeEdits('sign', [{ range: new Range(line, text.length - m[0].length + 1, line, text.length + 1), text: signs[m[1]!]! }]);
   };
   view.onDidChangeModelContent(e => {
@@ -40,7 +42,7 @@ export function helpTyping(view: editor.IStandaloneCodeEditor, words: Words, tel
 
   view.getContainerDomNode().addEventListener('paste', e => {
     const text = e.clipboardData?.getData('text/plain') ?? '', model = view.getModel(), s = view.getSelection();
-    if (!model || !s || !/\\left|\\frac|\\operatorname|\\cdot|\\right|_\{\w+\}|\\to\b/.test(text) || context(before()) !== 'code') return;
+    if (!model || !s || !/\\left|\\frac|\\operatorname|\\cdot|\\right|_\{\w+\}|\\to\b/.test(text) || context(inText() + before()) !== 'code') return;
     e.preventDefault(); e.stopPropagation();
     const version = model.getVersionId(), put = (t: string) => { view.pushUndoStop(); view.executeEdits('paste', [{ range: s, text: t }]); view.pushUndoStop(); };
     ask('from_desmos', { text }).then(r => {

@@ -28,12 +28,13 @@ Complete programs: `examples/shop` (table, part, sequence), `examples/motion` (t
    | Word | For |
    |---|---|
    | `var` | what actions change. It may even become another type |
-   | `num` `point` `color` `shape` | a formula or a fixed value: no action writes it. Yes/no is a `num` |
+   | `num` `point` `color` `shape` | a formula or a fixed value: no action writes it (`check --strict` makes sure). Yes/no is a `num` |
    | `list` | the same with several values |
    | `fcn` `action` | takes values in brackets; makes something happen |
+   | `quote` | `quote "why"` explains what stands under it, and is seen in Desmos. Not inside of a function or an action. There are no comments |
 
 2. `=` is a formula, always up to date, in any order. `->` changes a `var`, only in an action, a click or the ticker.
-3. All changes of one action happen at once, with the values from before. It sets each `var` at most once.
+3. All changes of one action happen at once, with the values from before. It sets each `var` at most once. Commas stand between them; `open -> 1 - open` switches a yes/no.
 4. Lists count from 1. Make one with `[k^2 for k = list]`, pick with `list[list > 3]`, ask with `3 in list`.
 5. `2 * x`, not `2x`. `==` `!=` `<=`, `and` `or` `not`, `yes` `no`. Angles are in radians.
 6. Names are camelCase without `_`. Not `x`, `y`, `e`, nor a word of the language or a Desmos function (`total`, `count`, `center`, `width`).
@@ -57,7 +58,7 @@ num prize =
     else
         4
 
-# a longer function: named steps, then the value as the last line
+quote "a longer function: named steps, then the value as the last line"
 fcn star(corners, turn) =
     k = [0...2 * corners]
     angle1 = turn + k * pi / corners
@@ -66,7 +67,7 @@ fcn star(corners, turn) =
 ```
 
 A point or shape that is nothing but a call of your own function makes desmos.com slow: `check` asks for `place(3) + (0, 0)`.
-In an option or a formula an `if` stays in its line: `2 * (if open then 1 else 0)`. Without `else` there is no value, and nothing is drawn.
+In an option or a formula an `if` stays in its line: `2 * (if open then 1 else 0)`. Without `else` there is no value, and nothing is drawn. With a list in it, it gives one value for each entry, also in `color:`.
 `[1...n]` for n = 0 is `[1, 0]`: for "as many as there are" pick instead, `places[[1...9] <= bought.length]`.
 
 ## Things to see
@@ -85,13 +86,14 @@ point ball = (1, size)
     pointSize: 12
     dragMode: "NONE"
 
-# a label without `show:` is only text
+quote "a label without `show:` is only text"
 point title = (0, 5)
-    label: "Size ${size}"
+    label: "Size ${size}
+        and a second row"
     labelSize: 1.5
     color: black
 
-# a list in the corners: one shape for each value
+quote "a list in the corners: one shape for each value"
 list left = [1...3]
 
 "bars": polygon((left, 0), (left + 0.8, 0), (left + 0.8, left), (left, left))
@@ -117,14 +119,14 @@ action buy(kind) =
         then money -> money - snack.price[kind],
         bought -> join(bought, kind)
 
-# one after the other
+quote "one after the other"
 sequence work
     popup -> 1
     money -> money + 3
     wait 350 ms
     popup -> 0
 
-# a group of things, used several times
+quote "a group of things, used several times"
 part button(text, place, does, usable = 1)
     "box": polygon(place + (-1, 0), place + (1, 0), place + (1, 1), place + (-1, 1))
         color: if usable == 1 then blue else "#999999"
@@ -140,7 +142,7 @@ part button(text, place, does, usable = 1)
 button("Cake", (-2, -3), buy(snack."Cake"), usable: money >= 5)
 button("Work", (2, -3), work, usable: not work.running)
 
-# one list, many things: `index` is the one that was clicked
+quote "one list, many things: `index` is the one that was clicked"
 list apples = [(k, 3) for k = [1...5]]
     show: yes
     pointSize: 20

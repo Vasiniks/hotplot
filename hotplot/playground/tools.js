@@ -133,16 +133,18 @@ const in_=v.slice(v.lastIndexOf('\n',s-1)+1,s).match(/^ *$/)?.[0]||'';write(s,z,
 
 // ---- each block tinted by what it is
 // a title alone on its line, with more than options under it, is a folder
-const isFolder=(L,i)=>{const t=L[i].trim();if(!/^(?:"(?:[^"\\]|\\.)*"|(?:[^\s\d\W]|[^\x00-\x7f])\w*(?: +\w+)*)$/.test(t)||/^(ticker|every tick|if|then|else|with|for|action|when|match|table|record|enum|image|sequence|part)\b/.test(t))return false;const to=lastUnder(L,i),d=deep(L[i]);let e=0;for(let j=i+1;j<=to;j++){const n=deep(L[j]);if(n<0||/^ *#(?!#)/.test(L[j]))continue;e||=n;if(n===e&&!/^ *\w+ *:/.test(L[j]))return e>d}return false};
+const isFolder=(L,i)=>{const t=L[i].trim();if(!/^(?:"(?:[^"\\]|\\.)*"|(?:[^\s\d\W]|[^\x00-\x7f])\w*(?: +\w+)*)$/.test(t)||/^(ticker|every tick|if|then|else|with|for|action|when|match|table|record|enum|image|sequence|part)\b|^quote$/.test(t))return false;const to=lastUnder(L,i),d=deep(L[i]);let e=0;for(let j=i+1;j<=to;j++){const n=deep(L[j]);if(n<0||/^ *#(?!#)/.test(L[j]))continue;e||=n;if(n===e&&!/^ *\w+ *:/.test(L[j]))return e>d}return false};
 const layer=document.createElement('div');layer.id='blocks';layer.setAttribute('aria-hidden','true');$('pad').prepend(layer);
 let tinted=localStorage.hotplotBlocks!=='no';
 // [{from, to (lines from 0, last one included), depth, kind}] of a program
-function blocksOf(text){const L=text.split('\n'),plain=L.map(l=>l.replace(/"(?:[^"\\]|\\.)*"/g,'""').replace(/#.*$/,'')),depth=l=>l.search(/\S/),out=[],body=new Map(),heads=[...text.matchAll(HEADS)].filter(m=>m[2]==='part').map(m=>m[3]).join('|');
+// the rows a text goes on in: as an option, so every row reads right by itself
+const flatTexts=t=>t.replace(/#.*$|"(?:[^"\\]|\\.)*"/gm,m=>m[0]==='#'||!m.includes('\n')?m:m.split('\n').map((r,i)=>i?' '.repeat(99)+'x: 0':m.slice(0,m.indexOf('\n')).trimEnd()+'"').join('\n'));
+function blocksOf(text){text=flatTexts(text);const L=text.split('\n'),plain=L.map(l=>l.replace(/"(?:[^"\\]|\\.)*"/g,'""').replace(/#.*$/,'')),depth=l=>l.search(/\S/),out=[],body=new Map(),heads=[...text.matchAll(HEADS)].filter(m=>m[2]==='part').map(m=>m[3]).join('|');
 for(let i=0;i<L.length;i++){const l=L[i],d=depth(l);if(d<0)continue;const t=l.slice(d);if(/^#(?!#)/.test(t))continue;let to=i;
 if(/^folder\b/.test(t)||/^part +\w+ *\(.*\)\s*(?:#.*)?$/.test(t)||isFolder(L,i)){while(to+1<L.length&&/^\s+(open|hidden|showInFront|hideFromStudents) *:/.test(L[to+1])&&depth(L[to+1])>d)to++;out.push({from:i,to,depth:d,kind:'folder'});i=to;continue}
 for(let j=i+1;j<L.length;j++){const e=depth(L[j]);if(e>=0&&e<=d)break;if(e>d)to=j}
 const all=plain.slice(i,to+1).join('\n').slice(d),m=all.match(/^(?:draw +)?(?:var +|fcn +|action +|(?:num|number|numbers|list|point|points|color|colors|shape|shapes|part) +)?([^\s\d\W]\w*|[^\x00-\x7f\s]\w*) *(\([^()]*\))? *=(?!=)([^]*)$/),shown=/\n *show *: *yes\b/.test(all)||/^draw\b/.test(all);let kind='value';
-if(/^##/.test(t)||/^"(?:[^"\\]|\\.)*"\s*$/.test(t))kind='note';else if(/^part +\w+ *=/.test(all)||new RegExp(`^(?:${heads||'-'}) *\\(`).test(all))kind='shown';else if(/^(sequence|action|every|ticker(?=\s))\b/.test(all)||/->/.test(all.replace(/\n *\w+ *:[^]*$/,'')))kind='action';else if(/^(image\b|"")/.test(all))kind='shown';else if(/^(include|raw)\b/.test(all))kind='folder';else if(/^(table|record|enum)\b/.test(all))kind='value';
+if(/^##/.test(t)||/^(?:quote +)?"(?:[^"\\]|\\.)*"\s*$|^quote\s*$/.test(t))kind='note';else if(/^part +\w+ *=/.test(all)||new RegExp(`^(?:${heads||'-'}) *\\(`).test(all))kind='shown';else if(/^(sequence|action|every|ticker(?=\s))\b/.test(all)||/->/.test(all.replace(/\n *\w+ *:[^]*$/,'')))kind='action';else if(/^(image\b|"")/.test(all))kind='shown';else if(/^(include|raw)\b/.test(all))kind='folder';else if(/^(table|record|enum)\b/.test(all))kind='value';
 else if(!m||/^[xyr]$/.test(m[1])&&!m[2])kind='shown';else if(m[2])kind='function';else if(shown)kind='shown';else if(/^\s*(?:[^]*\b)?(?:rgb|hsv|okhsv|oklab|oklch|lab)\s*\(/.test(m[3]))kind='color';
 const b={from:i,to,depth:d,kind};out.push(b);if(m)body.set(m[1],{b,text:m[3]});else{const a=all.match(/^action +(\w+)/);if(a)body.set(a[1],{b,text:''})}i=to}
 // UAll = Uwall, Cycle: made of actions, so an action; one that is only colours is a colour

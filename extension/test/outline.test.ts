@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
-import { bare, blockAt, callAt, context, difference, locals, longLists, outline, uses } from '../src/editor/outline.ts';
+import { bare, blockAt, callAt, context, difference, inTexts, locals, longLists, outline, uses } from '../src/editor/outline.ts';
 
 const PROGRAM = `# comment
 num money = 4
@@ -71,6 +71,19 @@ test('calls and contexts', () => {
   assert.equal(context('label: "money" + '), 'code');
   assert.equal(context('label: "money"'), 'code');
   assert.equal(bare('a = "x # y" # z').length, 'a = "x # y" # z'.length);
+});
+
+test('texts over several lines', () => {
+  const text = 'quote\n    "START a = 1\n\n    end"\nvar a = 1\npoint p = (a, 0)\n    label: "x ${a}\n        b = ${a}"\n    show: yes\nquote "one\n    a -> 2"\nnum b = a\n';
+  assert.deepEqual(outline(text).map(b => [b.from, b.to, b.kind, b.title]),
+    [[1, 4, 'note', 'START a = 1'], [5, 5, 'value', 'a'], [6, 9, 'shown', 'p'], [10, 11, 'note', 'one'], [12, 12, 'value', 'b']]);
+  assert.deepEqual(uses(text, 'a'), [{ line: 5, column: 5 }, { line: 6, column: 12 }, { line: 7, column: 17 }, { line: 8, column: 15 }, { line: 12, column: 9 }]);
+  assert.deepEqual(locals(text, outline(text)[2]!), []);
+  // half typed: it ends where a line stands too far left
+  assert.deepEqual(outline('p = (1, 0)\n    label: "no end\n    color: red\nb = 2\n').map(b => [b.from, b.to, b.name]), [[1, 3, 'p'], [4, 4, 'b']]);
+  assert.deepEqual(inTexts(['quote "a', 'b = 1']), [false, false]);
+  assert.deepEqual(inTexts(['"a', '    b', '', '    c"', 'x = "y" # "']), [false, true, true, true, false]);
+  assert.deepEqual(outline('folder "f"\n    quote\n        "a\n        b"\n    c = 1\n').map(b => b.kind), ['folder', 'note', 'value']);
 });
 
 test('long lists', () => {

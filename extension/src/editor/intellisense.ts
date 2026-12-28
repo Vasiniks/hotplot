@@ -6,7 +6,7 @@ import { ask } from '../compiler/client.ts';
 import type { Shown } from '../shared/protocol.ts';
 import { ID } from './language.ts';
 import type { Block, Kind, Place } from './outline.ts';
-import { callAt, context, uses } from './outline.ts';
+import { callAt, context, opening, uses } from './outline.ts';
 import type { Project } from './project.ts';
 
 type Model = editor.ITextModel;
@@ -22,7 +22,7 @@ const SYMBOL: Record<Kind, languages.SymbolKind> = {
   value: SymbolKind.Variable, function: SymbolKind.Function, color: SymbolKind.Constant, action: SymbolKind.Event, shown: SymbolKind.Object, note: SymbolKind.String,
   folder: SymbolKind.Namespace, part: SymbolKind.Class, sequence: SymbolKind.Event, include: SymbolKind.File,
 };
-const SAYS: Record<Kind, string> = { value: 'value', function: 'function', color: 'colour', action: 'action', shown: 'drawing', note: 'note', folder: 'folder', part: 'part', sequence: 'sequence', include: 'file' };
+const SAYS: Record<Kind, string> = { value: 'value', function: 'function', color: 'colour', action: 'action', shown: 'drawing', note: 'quote', folder: 'folder', part: 'part', sequence: 'sequence', include: 'file' };
 
 /** whole blocks, offered at the start of a line */
 const BLOCKS: [string, string, string][] = [
@@ -35,6 +35,7 @@ const BLOCKS: [string, string, string][] = [
   ['table', 'table ${1:name}\n    $0', 'Lists that belong together, row by row'],
   ['record', 'record ${1:name}\n    $0', 'Values that belong together'],
   ['enum', 'enum ${1:name}\n    $0', 'Names for numbers'],
+  ['quote', 'quote "$0"', 'A text of its own; it may go on in the next line'],
   ['num', 'num ${1:name} = ${0:1}', 'A number'],
   ['point', 'point ${1:name} = (${2:0}, ${3:0})\n    show: yes', 'A point you see'],
   ['list', 'list ${1:name} = [$0]', 'A list'],
@@ -69,7 +70,7 @@ export function registerIntellisense(project: Project, words: Words, live: Live)
   const wordAt = (model: Model, p: { lineNumber: number; column: number }) => {
     const w = model.getWordAtPosition(p);
     if (!w || /^-?\d/.test(w.word)) return null;
-    const where = context(model.getLineContent(p.lineNumber).slice(0, w.startColumn - 1));
+    const where = context(opening(model.getLinesContent(), p.lineNumber) + model.getLineContent(p.lineNumber).slice(0, w.startColumn - 1));
     return where === 'code' || where === 'hole' ? { name: w.word, range: new Range(p.lineNumber, w.startColumn, p.lineNumber, w.endColumn), before: model.getLineContent(p.lineNumber).slice(0, w.startColumn - 1) } : null;
   };
   /** its definition: a place in a file, and the block it belongs to */
@@ -104,7 +105,7 @@ export function registerIntellisense(project: Project, words: Words, live: Live)
     triggerCharacters: ['.', ':', '\\', '{'],
     provideCompletionItems(model, p) {
       if (!mine(model)) return { suggestions: [] };
-      const line = model.getLineContent(p.lineNumber), before = line.slice(0, p.column - 1), where = context(before);
+      const line = model.getLineContent(p.lineNumber), before = line.slice(0, p.column - 1), where = context(opening(model.getLinesContent(), p.lineNumber) + before);
       if (where === 'comment' || where === 'text') return { suggestions: [] };
       const w = model.getWordUntilPosition(p), range = new Range(p.lineNumber, w.startColumn, p.lineNumber, p.column), lead = before.slice(0, w.startColumn - 1), out: languages.CompletionItem[] = [];
       const add = (label: string, kind: languages.CompletionItemKind, detail: string, sort: string, more: Partial<languages.CompletionItem> = {}) =>

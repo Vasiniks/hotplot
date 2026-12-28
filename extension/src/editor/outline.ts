@@ -28,7 +28,7 @@ export const NAME = new RegExp(WORD, 'g');
 const TYPES = 'num|number|numbers|list|point|points|color|colors|shape|shapes|part';
 const HEAD = new RegExp(`^(?:draw +)?(?:var +|fcn +|action +|(?:${TYPES}) +(?=[^=]*=))?(${WORD}) *(\\([^()]*\\))? *(=(?!=)|$)`);
 const TITLE = new RegExp(`^(?:"(?:[^"\\\\]|\\\\.)*"|${WORD}(?: +\\w+)*)$`);
-const NO_TITLE = /^(ticker|every|if|then|else|with|for|action|when|match|table|record|enum|image|sequence|part|include|raw)\b/;
+const NO_TITLE = /^(?:(?:ticker|every|if|then|else|with|for|action|when|match|table|record|enum|image|sequence|part|include|raw)\b|quote$)/;
 const OPTION = /^[A-Za-z]+ *:(?!:)/;
 const TOKEN = /#.*$|"(?:[^"\\]|\\.)*"?|(?:[A-Za-z]|[\u0370-\u03ff])[A-Za-z0-9_]*|\d+(?:\.\d+)?|./gm;
 
@@ -36,12 +36,36 @@ const depth = (line: string) => line.search(/\S/);
 /** without comments, and texts emptied, every sign in its place */
 export const bare = (line: string) => line.replace(/"(?:[^"\\]|\\.)*"?|#.*$/g, m => m[0] === '#' ? ' '.repeat(m.length) : `"${' '.repeat(Math.max(m.length - 2, 0))}${m.length > 1 ? '"' : ''}`);
 
+/** which lines start in a text that began above them. One that is never closed ends where a line stands too far left, as the compiler reads it */
+export function inTexts(lines: string[]): boolean[] {
+  const out: boolean[] = [];
+  let step = -1;                                               // how far in a text has to stand to go on; -1: none is open
+  lines.forEach((line, i) => {
+    if (step >= 0) {
+      const next = lines.slice(i).find(l => /\S/.test(l));
+      if (!next || depth(next) < step) step = -1;
+    }
+    out.push(step >= 0);
+    const plain = (step >= 0 ? '"' : '') + line, open = plain.replace(/"(?:[^"\\]|\\.)*"|#.*$/g, m => m[0] === '#' ? '' : ' '.repeat(m.length)).indexOf('"');
+    if (open < 0) step = -1;
+    else if (step < 0) step = depth(line) + (open > depth(line) ? 4 : 0);
+  });
+  return out;
+}
+
+/** a quote, if this line (from 1) starts in a text: put in front, the line reads right by itself */
+export const opening = (lines: string[], line: number) => inTexts(lines.slice(0, line))[line - 1] ? '"' : '';
+
+/** bare() of every line, knowing which of them start in a text */
+const bareLines = (lines: string[], inside = inTexts(lines)) => lines.map((l, i) => inside[i] ? bare('"' + l).slice(1) : bare(l));
+
 export function outline(text: string): Block[] {
-  const lines = text.split(/\r?\n/), plain = lines.map(bare), out: Block[] = [];
+  const lines = text.split(/\r?\n/), inside = inTexts(lines), plain = bareLines(lines, inside), out: Block[] = [];
+  const depth = (line: string, i = -1) => i >= 0 && inside[i] ? Infinity : line.search(/\S/);      // the rows of a text belong to where it began
   const last = (i: number) => {
     const d = depth(lines[i]!);
     let to = i;
-    for (let j = i + 1; j < lines.length; j++) { const e = depth(lines[j]!); if (e >= 0 && e <= d) break; if (e > d) to = j; }
+    for (let j = i + 1; j < lines.length; j++) { const e = depth(lines[j]!, j); if (e >= 0 && e <= d) break; if (e > d) to = j; }
     return to;
   };
   /** a title alone on its line, with more than options under it */
@@ -52,7 +76,7 @@ export function outline(text: string): Block[] {
     let step = 0;
     for (let j = i + 1; j <= to; j++) {
       const e = depth(lines[j]!);
-      if (e < 0 || /^\s*#(?!#)/.test(lines[j]!)) continue;
+      if (e < 0 || inside[j] || /^\s*#(?!#)/.test(lines[j]!)) continue;
       step ||= e;
       if (e === step && !OPTION.test(plain[j]!.trim())) return e > d;
     }
@@ -61,7 +85,7 @@ export function outline(text: string): Block[] {
   const walk = (from: number, to: number, home: Block | null) => {
     for (let i = from; i <= to; i++) {
       const line = lines[i]!, indent = depth(line);
-      if (indent < 0) continue;
+      if (indent < 0 || inside[i]) continue;
       const t = plain[i]!.slice(indent).trimEnd(), end = last(i);
       if (/^#/.test(line.slice(indent)) && !/^##/.test(line.slice(indent))) continue;
       const block = (kind: Kind, title: string, name: string | null = null, at = 0, params: string[] = []): Block =>
@@ -76,10 +100,10 @@ export function outline(text: string): Block[] {
         const b = block('folder', line.trim().replace(/^folder +/, '').replace(/^"([^"]*)".*$/, '$1') || 'Folder');
         out.push(b);
         let j = i + 1;
-        while (j <= end && (depth(lines[j]!) < 0 || OPTION.test(plain[j]!.trim()))) j++;
+        while (j <= end && (depth(lines[j]!) < 0 || inside[j] || OPTION.test(plain[j]!.trim()))) j++;
         walk(j, end, b); i = end; continue;
       }
-      out.push(one(block, line.slice(indent), t, plain.slice(i, end + 1).join('\n').slice(indent)));
+      out.push(one(block, t === 'quote' && end > i ? lines[i + 1]!.trim() : line.slice(indent), t, plain.slice(i, end + 1).join('\n').slice(indent)));
       i = end;
     }
   };
@@ -98,7 +122,7 @@ function named(list: string) {
 function one(block: (kind: Kind, title: string, name?: string | null, at?: number, params?: string[]) => Block, line: string, t: string, all: string): Block {
   const short = line.length > 48 ? line.slice(0, 47) + '…' : line;
   if (/^##/.test(line)) return block('note', short.slice(2).trim());
-  if (/^"[^"]*"$/.test(t)) return block('note', short.replace(/"/g, ''));
+  if (/^(quote *)?"[^"]*"?$|^quote$/.test(t)) return block('note', short.replace(/^quote */, '').replace(/"/g, ''));
   if (/^(ticker|every)\b/.test(t)) return block('action', 'ticker');
   const sequence = t.match(new RegExp(`^sequence +(${WORD})`));
   if (sequence) return block('sequence', sequence[1]!, sequence[1]!, t.indexOf(sequence[1]!, 8));
@@ -144,14 +168,14 @@ export function blockAt(blocks: Block[], line: number): Block | null {
 
 /** names that hold only inside a block: its parameters, those of a part around it, names of steps, loops */
 export function locals(text: string, block: Block | null): Local[] {
-  const lines = text.split(/\r?\n/), out: Local[] = [];
+  const lines = text.split(/\r?\n/), plain = bareLines(lines), out: Local[] = [];
   const add = (name: string, line: number, column: number, what: Local['what'], until: number) => { if (!out.some(x => x.name === name && x.line === line)) out.push({ name, line, column, what, until }); };
   for (let b: Block | null = block; b; b = b.home) {
-    const head = bare(lines[b.from - 1] ?? ''), open = head.indexOf('(', b.column - 1);
+    const head = plain[b.from - 1] ?? '', open = head.indexOf('(', b.column - 1);
     for (const p of b.params) add(p, b.from, open + head.slice(open).search(new RegExp(`(?<![A-Za-z0-9_])${escape(p)}(?![A-Za-z0-9_])`)) + 1, 'parameter', b.to);
     if (b.kind === 'folder' || b.kind === 'part') continue;
     for (let n = b.from; n <= b.to; n++) {
-      const line = bare(lines[n - 1] ?? '');
+      const line = plain[n - 1] ?? '';
       if (n > b.from) {
         const m = line.match(new RegExp(`^( +)(${WORD}) *=(?!=)`));
         if (m) {
@@ -171,12 +195,13 @@ export function locals(text: string, block: Block | null): Local[] {
 
 /** every place of a name in the code; in texts only inside ${ } */
 export function uses(text: string, name: string): Place[] {
-  const out: Place[] = [];
-  text.split(/\r?\n/).forEach((line, i) => {
-    for (const m of line.matchAll(TOKEN)) {
-      if (m[0] === name) out.push({ line: i + 1, column: m.index + 1 });
+  const out: Place[] = [], lines = text.split(/\r?\n/), inside = inTexts(lines);
+  lines.forEach((line, i) => {
+    const before = inside[i] ? 1 : 0;                          // a line in a text is read with a quote in front
+    for (const m of ((before ? '"' : '') + line).matchAll(TOKEN)) {
+      if (m[0] === name) out.push({ line: i + 1, column: m.index + 1 - before });
       else if (m[0][0] === '"') for (const hole of m[0].matchAll(/\$\{([^}]*)\}/g))
-        for (const n of hole[1]!.matchAll(TOKEN)) if (n[0] === name) out.push({ line: i + 1, column: m.index + hole.index + 2 + n.index + 1 });
+        for (const n of hole[1]!.matchAll(TOKEN)) if (n[0] === name) out.push({ line: i + 1, column: m.index + hole.index + 2 + n.index + 1 - before });
     }
   });
   return out;

@@ -1,4 +1,4 @@
-# Desmos can calculate with these functions, but you can't type them there. Here you can.
+quote "Desmos can calculate with these functions, but you can't type them there. Here you can."
 
 folder "Try these"
     num angle1 = 0.6
@@ -24,14 +24,14 @@ folder "A turned shape"
         color: red
         fillOpacity: 0.4
 
-    # A point that walks along the edge.
+    quote "A point that walks along the edge."
     walker = polygonGlider(turned, along)
         show: yes
         color: black
         label: "${along}"
 
 folder "Lists"
-    # The positions in sorted order, counted from 0, and the values there.
+    quote "The positions in sorted order, counted from 0, and the values there."
     order = sortPerm(numbers)
 
     sorted = elementsAt(numbers, order)

@@ -49,7 +49,7 @@ main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,var(--share
 <dt>Engine ↗</dt><dd>Runs the program in Hotplot’s own engine, in a window of its own: no Desmos, much faster. It looks and works like Desmos: change formulas, sliders, tables, colours and settings there, with the keypad or by typing. Ctrl+F searches, Ctrl+/ lists the shortcuts, Ctrl+S saves the graph as a file that Desmos loads too, Ctrl+O opens one. What you change there doesn’t go back into the program here.</dd>
 <dt>Hover</dt><dd>Rest the mouse on any word (or double-click it): what it is, its value, where it comes from. <b>→ Show me</b> goes there.</dd>
 <dt>Tab, F12, F2</dt><dd>Tab takes the suggested word. F12 or Ctrl+click goes to where a name is defined. F2 renames it everywhere.</dd>
-<dt>Ctrl+F, D, /</dt><dd>Find and replace; double the line; make it a comment or not. Alt+↑ and Alt+↓ move it.</dd>
+<dt>Ctrl+F, D, /</dt><dd>Find and replace; double the line; switch it off (<code>#</code>) or on. Alt+↑ and Alt+↓ move it.</dd>
 <dt>Paste</dt><dd>Formulas copied from Desmos turn into Hotplot.</dd>
 <dt>"any words"</dt><dd>A text by itself is a note in the graph.</dd>
 <dt>\phi</dt><dd>Turns into φ while you type; so do the other Greek letters, <code>\le</code>, <code>\pi</code> …</dd>
@@ -90,7 +90,7 @@ part sell = button("Sell", (2, -3), sellCard)</dt><dd>Written once, used often. 
     popup -> 0</dt><dd>Things that happen one after the other. <code>pay</code> in an action or a click starts it; <code>pay.running</code> asks, <code>pay.stop</code> ends it. <code>repeat: yes</code> under its name: again and again.</dd>
 <dt>if 3 in owned</dt><dd>Is it in the list? Also <code>3 not in owned</code>. After <code>for k</code>, <code>in</code> goes through the list.</dd>
 <dt><span class="f">clamp</span>(x, 0, 10)</dt><dd>x, but never below 0 or above 10.</dd>
-<dt># words</dt><dd>A comment.</dd></dl></div></div><div id="split" role="separator" tabindex="0" aria-label="Width of the code" aria-valuemin="15" aria-valuemax="85" title="Drag to resize; double-click to reset"></div><div id="graph"></div></main>
+<dt>quote "Words"</dt><dd>A text of its own, seen in the list of Desmos, too. It may go on in the next line, one step further in.</dd></dl></div></div><div id="split" role="separator" tabindex="0" aria-label="Width of the code" aria-valuemin="15" aria-valuemax="85" title="Drag to resize; double-click to reset"></div><div id="graph"></div></main>
 <script>
 const $=i=>document.getElementById(i),code=$('code'),post=async(u,d)=>{const r=await fetch(u,{method:'POST',body:JSON.stringify(d)}),j=await r.json();if(!r.ok)throw new Error(j.error);return j};
 const calc=Desmos.Calculator($('graph'),{actions:true,expressionsCollapsed:true,border:false});

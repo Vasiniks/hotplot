@@ -485,14 +485,14 @@ class Builder:
         return out
 
     def type_words(self):
-        """[(declaration, the word for what it is: "point", "list", "fcn" ... or None)] of every definition"""
+        """[(declaration, the word for what it is: "point", "list", "fcn" ... or None)] of every definition. "var": an action writes to it, and nothing in front of it says so"""
         types, out = self.types(), []
         kinds = Kinds({d["name"]: d["body"] for d in self.decls if d["kind"] in ("define", "action") and d["name"] in types}, {})
         for d in self.decls:
             is_, many, params = types.get(d.get("name"), (None, False, None)) if d["kind"] in ("define", "action") and named(d) else (None, False, None)
             if is_ not in (None, "action") and params is None and kinds.unsure(d["body"]):
                 is_ = None
-            out.append((d, None if is_ in (None, "equation") else "action" if is_ == "action" else "fcn" if params is not None else a_type(is_, many)))
+            out.append((d, "var" if d.get("var") == "found" else None if is_ in (None, "equation") else "action" if is_ == "action" else "fcn" if params is not None else a_type(is_, many)))
         return out
 
     def words_by_line(self, file):
@@ -501,7 +501,7 @@ class Builder:
         for d, w in self.type_words():
             if w and d.get("file") == file and not d.get("made") and not (d["kind"] == "action" and d["name"] in {s["name"] for s in self.parts.sequences}):
                 found.setdefault(d["line"], set()).add(w)
-        return {**{n: next(iter(ws)) for n, ws in found.items() if len(ws) == 1}, **{d["line"]: "part" for d in self.parts.named if d["file"] == file}}
+        return {**{n: "var" if "var" in ws else next(iter(ws)) for n, ws in found.items() if len(ws) == 1 or "var" in ws}, **{d["line"]: "part" for d in self.parts.named if d["file"] == file}}
 
     def untyped(self):
         """[(declaration, the word that is missing in front of it)]"""
@@ -509,12 +509,16 @@ class Builder:
         for d, w in self.type_words():
             if w and d.get("bare"):
                 found.setdefault((d["file"], d["line"]), []).append((d, w))
-        out = [ws[0] for ws in found.values() if len({w for _, w in ws}) == 1]        # a part that is used for a number and for a list says neither
+        out = [next((x for x in ws if x[1] == "var"), ws[0]) for ws in found.values() if len({w for _, w in ws}) == 1 or "var" in {w for _, w in ws}]        # a part that is used for a number and for a list says neither
         return out + [(d, "part") for d in self.parts.named if d.get("bare")]
+
+    def changed(self):
+        """[declaration] with a type in front, though an action writes to it"""
+        return list({(d["file"], d["line"]): d for d, w in self.type_words() if w == "var" and d.get("typeWord")}.values())
 
     def missing_types(self):
         """for check --strict: every definition says its type, in the words of today, and a loop is written in one way"""
-        return [f"{f}:{n}: write a loop with =, `for k = list`, not `for k in list` (`in` asks: 3 in list)" for f, n in self.loops] + [f"{f}:{n}: write {syntax.TODAY[w]}, not {w}" for f, n, w in self.old_words] + [told(d, f"{d.get('own') or d['name']} doesn't say its type: write {w} {d.get('own') or d['name']}") for d, w in self.untyped()] + lost(self.decls)
+        return [f"{f}:{n}: write a loop with =, `for k = list`, not `for k in list` (`in` asks: 3 in list)" for f, n in self.loops] + [f"{f}:{n}: " + (syntax.OLD_SIGNS.get(w) or f"write {syntax.TODAY[w]}, not {w}") for f, n, w in self.old_words] + [told(d, f"{d.get('own') or d['name']} doesn't say its type: write {w} {d.get('own') or d['name']}") for d, w in self.untyped()] + [told(d, f"an action changes {d.get('own') or d['name']}: write var {d.get('own') or d['name']}, not {d['typeWord']}") for d in self.changed()] + lost(self.decls)
 
     def wrong_types(self):
         """point P = 3 is a mistake: a type that is written must be right"""
@@ -522,7 +526,7 @@ class Builder:
         a = lambda w: ("an " if w[0] == "a" else "a ") + w  # noqa: E731
         for d, right in self.type_words() if any(d.get("typeWord") for d in self.decls) else ():
             said = d.get("typeWord")
-            if said and right and said != right:
+            if said and right not in (None, "var", said):
                 out.append(told(d, f"{d.get('own') or d['name']} is called {a(said)}, but it is {'a function: write fcn' if right == 'fcn' else f'{a(right)}: write {right}'}"))
         words = {d["name"]: d for d in self.decls if d.get("typeWord") not in (None, "action") and d["kind"] == "define"}
         kinds = Kinds({d["name"]: d["body"] for d in self.decls if d["kind"] == "define"}, {d["name"]: d.get("params") for d in self.decls if d["kind"] == "define"})

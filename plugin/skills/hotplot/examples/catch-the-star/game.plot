@@ -1,6 +1,6 @@
 Settings
     open: yes
-    ## A note: people see it in Desmos. A line that starts with one # is only for readers of this file.
+    quote "A text of its own, for people who read this: here, and in the list of Desmos."
 
     var starSize = 1
         slider: 0.5 to 2
@@ -15,7 +15,7 @@ Game
     var star = (0, 0)
     var caught = []
 
-    # A formula is always up to date. The star stays shorter the better you play, but at least 400 ms.
+    quote "A formula is always up to date. The star stays shorter the better you play, but at least 400 ms."
     num stayTime = max(400, startTime * 0.93^score)
 
     num best =
@@ -26,7 +26,7 @@ Game
 
     fcn inField(place) = (clamp(place.x, -8, 8), clamp(place.y, -5, 5))
 
-    # All lines of an action happen at the same moment, with the values from before it.
+    quote "All lines of an action happen at the same moment, with the values from before it."
     action moveStar =
         clock -> 0
         star -> inField((random() * 18 - 9, random() * 12 - 6))

@@ -113,6 +113,20 @@ const tests = {
     await f.locator('#format').click();
     await until(text, 'point P = (1, 2)\n    show: yes\n', 'the formatted text');
   },
+  async 'a text over several lines'() {
+    const note = () => page.evaluate(() => Calc.getState().expressions.list.find(e => e.type === 'text')?.text ?? null);
+    await write(''); await put(1, 1);
+    await page.keyboard.type('quote "hello', { delay: 20 }); await page.keyboard.press('Escape'); await page.keyboard.press('Enter');
+    await page.keyboard.type('this did not end', { delay: 20 });
+    await until(text, 'quote "hello\n    this did not end"', 'the lines as they are typed');
+    await until(note, 'hello\nthis did not end', 'the note in Desmos');
+    await write('num a = 1\n\nquote\n    "START quote\n    end quote"\npoint p = (a, 1)\n    label: "two\n        lines"\n    show: yes\n');
+    await until(note, 'START quote\nend quote', 'the note under its word');
+    await until(() => page.evaluate(() => Calc.getState().expressions.list.at(-1).label), 'two\nlines', 'the label');
+    await sleep(400); await picture('quote');
+    await page.evaluate(() => { const s = Calc.getState(); s.expressions.list.find(e => e.type === 'text').text = 'changed\n\nin Desmos'; Calc.setState(s, { allowUndo: true }); });
+    await until(text, 'num a = 1\n\nquote\n    "changed\n\n    in Desmos"\npoint p = (a, 1)\n    label: "two\n        lines"\n    show: yes\n', 'the note back in the code');
+  },
   async 'the engine runs and hands the graph back'() {
     await write('num clock = 0\npoint ball = (clock, 2)\n    show: yes\n    color: orange\n    pointSize: 30\n\nticker\n    period: 20\n    clock -> clock + 0.01\n');
     await until(sync, /2 items in Desmos/, 'the status');
@@ -153,21 +167,26 @@ const tests = {
     await page.evaluate(() => Calc.updateSettings({ expressionsCollapsed: false })); await sleep(600);
     await page.locator('.dcg-action-undo').click(); await until(text, 'num b = 7\n', 'the undone change in the code'); await page.evaluate(() => Calc.updateSettings({ expressionsCollapsed: true }));
   },
-  async 'the light look'() {
-    await write('# A wave that you can bend\nfolder "Wave"\n    num tall = 2\n        slider: 0 to 5\n\n    fcn wave(x) = tall * sin(x)\n\n    "the wave": y = wave(x)\n        color: purple\n        lineWidth: 4\n\nlist dots = [(k, wave(k)) for k = [1...12]]\nlist many = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]\n\npart star(place, size)\n    "star": polygon([place + size * (cos(t), sin(t)) for t = [0, 2.5...12.5]])\n        color: orange\n\nstar((3, 3), 1)\n');
+  async 'both looks'() {
+    await write('quote\n    "A wave that you can bend.\n    Drag tall in the list, or change it here."\n\nfolder "Wave"\n    num tall = 2\n        slider: 0 to 5\n\n    fcn wave(x) = tall * sin(x)\n\n    "the wave": y = wave(x)\n        color: purple\n        lineWidth: 4\n\nlist dots = [(k, wave(k)) for k = [1...12]]\nlist many = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]\n\npart star(place, size)\n    "star": polygon([place + size * (cos(t), sin(t)) for t = [0, 2.5...12.5]])\n        color: orange\n\nstar((3, 3), 1)\n');
     await until(sync, /items in Desmos/, 'the status'); await sleep(500);
-    await f.locator('#look').click(); await sleep(400); await picture('light'); await f.locator('#look').click(); await sleep(300); await picture('dark');
+    const said = () => f.locator('html').getAttribute('data-look'), worn = () => page.evaluate(() => document.documentElement.dataset.hotplotLook), font = () => f.locator('.view-lines').evaluate(e => getComputedStyle(e).fontFamily.split(',')[0]);
+    assert.deepEqual([await said(), await worn()], ['light', 'light'], 'light is the first look');
+    assert.match(await font(), /IBM Plex Mono/); assert.ok(await b.real().evaluate(() => document.fonts.check('italic 14px "IBM Plex Mono"')), 'the font is there');
+    await picture('light');
+    await f.locator('#look').click(); await until(said, 'dark', 'the editor'); await until(worn, 'dark', 'the buttons on the page'); assert.match(await font(), /Consolas/); await sleep(300); await picture('dark');
+    await f.locator('#more').click(); await picture('menu'); await f.getByText('Light, like Desmos').click(); await until(said, 'light', 'the editor again'); await until(worn, 'light', 'the buttons again');
   },
   async 'more files'() {
     await write('num tall = 2\n\ninclude "waves.plot"\n'); await until(sync, /waits/, 'a missing file is a mistake');
     await write('num tall = 2\n'); await until(sync, /1 item/, 'the status');
-    await f.locator('#crumbs button').first().click(); await f.getByText('New file').click();
+    await f.locator('#more').click(); await f.getByText('New file').click();
     await until(() => f.locator('.tab.on').textContent(), 'part2.plot', 'the new file');
     await write('"wave": y = tall * sin(x)\n'); await until(sync, /2 items in Desmos/, 'the item of the new file');
     await f.locator('#files button').first().click(); assert.equal(await text(), 'num tall = 2\n\ninclude "part2.plot"\n'); await sleep(600); await picture('files');
     await page.keyboard.down('Control'); await f.locator('.view-line').nth(2).getByText('part2.plot').click(); await page.keyboard.up('Control');
     await until(() => f.locator('.tab.on').textContent(), 'part2.plot', 'the file behind the link');
-    await f.locator('#crumbs button').first().click(); await f.getByText('Delete part2.plot').click();
+    await f.locator('#more').click(); await f.getByText('Delete part2.plot').click();
     await until(sync, /1 item in Desmos/, 'the status after deleting'); assert.equal((await text()).trimEnd(), 'num tall = 2');
   },
   async 'pictures'() {

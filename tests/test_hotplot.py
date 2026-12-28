@@ -690,7 +690,7 @@ class Language(Folder):
 
     def test_tidy_leaves_notes_and_names(self):
         from hotplot.tidy import tidy
-        for text in ('folder "a"\n    b = 1\n\n    ## one\\n\n    ## two\n', "enum phase\n    draw\n    play\n", "a = [1...5]\n"):
+        for text in ('folder "a"\n    b = 1\n\n    quote\n        "one\n        two"\n', "enum phase\n    draw\n    play\n", "a = [1...5]\n"):
             self.assertEqual(tidy(text), text)
         self.assertEqual(tidy("a = [1..5]\n"), "a = [1...5]\n")
 
@@ -724,9 +724,44 @@ class Language(Folder):
         self.assertEqual([e.get("text") for e in a if e["type"] == "text"], ["this is a quote", "one\ntwo", "three four"])
         self.assertEqual([e.get("folderId") is not None for e in a if e["type"] == "text"], [False, True, True])
         self.assertEqual(len(a), 6)
-        self.assertEqual(tidy(text), text.replace('folder', '\nfolder', 1).replace('"bar"', '\n"bar"'))
+        now = 'quote "this is a quote"\n\nfolder "a"\n    quote\n        "one\n        two"\n    b = 1\n    quote "three four"\n\n"bar": (1, 1)\n'
+        self.assertEqual(tidy(text), now)
+        self.assertEqual(self.built(now), a)
         self.assertEqual(self.built('"hi"'), self.built("## hi"))
+        self.assertEqual(self.built('"hi"'), self.built('quote "hi"'))
         self.assertIn("nothing can stand indented under a note", self.refused('## hi\n    a = 1'))
+        self.assertIn("nothing can stand indented under a quote", self.refused('quote "hi"\n    a = 1'))
+
+    def test_a_text_over_several_lines(self):
+        from hotplot.syntax import read, write
+        from hotplot.tidy import tidy
+        texts = lambda s: [e["text"] for e in self.built(s) if e["type"] == "text"]  # noqa: E731
+        self.assertEqual(texts('quote\n    "START\n    end"\nquote "one\n    two\n      further\n\n    # no comment, a -> b"\n'), ["START\nend", "one\ntwo\n  further\n\n# no comment, a -> b"])
+        p = 'p = (1, 0)\n    label: "first\n        second"\n    color: red\n'
+        self.assertEqual(self.built(p)[0]["label"], "first\nsecond")
+        self.assertEqual(tidy(p), p)
+        self.assertEqual(tidy('p = (1, 0)\n    label: "first\\nsecond"\n    color: red\n'), p)
+        self.assertEqual(tidy('p = (1, 0)\n    label: "first\\n\\\n   second"\n    color: red\n'), p)
+        self.assertEqual(tidy("a = 1 + \\\n  2\n"), "a = 1 + 2\n")
+        self.assertEqual(tidy('folder "f"\n  quote\n      "x\n      a -> b\n\n\n        y"\n  a = 1\n'), 'folder "f"\n    quote\n        "x\n        a -> b\n\n\n          y"\n    a = 1\n')
+        for s in ("a", "a\nb", "a\n  b\n\n\nc\n", "\n", 'a\\nb "q" \\', "a \n b ", "  x\n   \n#z", "${a}\n->"):
+            for told, got in (([{"kind": "note", "text": s}], lambda d: d), ([{"kind": "folder", "name": "f", "fields": {}, "items": [{"kind": "note", "text": s}]}], lambda d: d["items"][0])):
+                self.assertEqual(got(read(write(told))[0])["text"], s)
+        for text, line in (('p = (1, 0)\n    label: "no end\n    color: red\n', 2), ('quote "no end\na = 1\n', 1), ('a = 1\nquote\n    "no end\nb = 2\n', 3)):
+            self.assertIn(f'main.plot:{line}: this text has no closing "', self.refused(text))
+        self.assertIn("write the text in quotes", self.refused("quote\n    hello\n"))
+        self.assertIn("a quote can't stand inside an action", self.refused('a = 1\ngo =\n    quote "x"\n    a -> 2\n'))
+        self.built("quote = 3\nb = quote")                    # still a name, too
+
+    def test_strict_wants_a_quote(self):
+        from hotplot.tidy import types_into
+        old = '## why\\n\n## so\nnum a = 1\n"alone"\npoint p = (a, \\\n    1)\n    show: yes\n    label: "x\\ny"\n# seen by nobody\n'
+        b = compile_project(project(self.dir, main_plot=old))[3]
+        self.assertEqual([m.split(": ", 1)[0] for m in b.missing_types()], [f"main.plot:{n}" for n in (1, 2, 4, 5, 8, 9)])
+        folder = b.project.folder
+        types_into(folder)
+        left = compile_project(b.project.__class__(folder))[3].missing_types()
+        self.assertEqual([m.split(": ")[1] for m in left], ["nobody sees a comment in Desmos"])
 
     def test_folder_without_the_word(self):
         from hotplot.tidy import tidy
@@ -781,7 +816,7 @@ class Language(Folder):
     def test_strict(self):
         bare = "a = 1\nT = (1, 2)\nf(x) = 2 * x\ngo = a -> 2\nvar b = 3\nnum c = 4\naction stop\n    a -> 1\nenum mode\n    on\n    off\ny = x\n"
         b = compile_project(project(self.dir, main_plot=bare))[3]
-        self.assertEqual([m.split("write ")[1] for m in b.missing_types()], ["num a", "point T", "fcn f", "action go"])
+        self.assertEqual([m.split("write ")[1] for m in b.missing_types()], ["var a", "point T", "fcn f", "action go"])
         from hotplot.tidy import tell_types
         self.assertEqual(compile_project(project(self.dir, main_plot=tell_types(bare, True)))[3].missing_types(), [])
 
@@ -789,7 +824,7 @@ class Language(Folder):
         """number, numbers, points ... are read, tidy writes num and list, and check --strict asks for them"""
         from pathlib import Path
         from hotplot.tidy import tidy, types_into
-        old = 'number a = 1  # one\nnumbers b = [1, 2]\n\nfolder "f"\n    points p = [(1, 2)]\n        show: yes\n\n    colors c = [red]\n    shapes s = [polygon((0, 0), (1, 0), (1, 1))]\n\nnumber(q) = q\npoints2 = number(3)\n'
+        old = 'number a = 1\nnumbers b = [1, 2]\n\nfolder "f"\n    points p = [(1, 2)]\n        show: yes\n\n    colors c = [red]\n    shapes s = [polygon((0, 0), (1, 0), (1, 1))]\n\nnumber(q) = q\npoints2 = number(3)\n'
         new = old.replace("number a", "num a").replace("numbers b", "list b").replace("points p", "list p").replace("colors c", "list c").replace("shapes s", "list s")
         self.assertEqual(tidy(old), new)
         self.assertEqual(self.built(old), self.built(new))
@@ -812,7 +847,7 @@ class Language(Folder):
     def test_tidy_gives_air(self):
         from hotplot.tidy import tidy
         self.assertEqual(tidy("a = 1\nb = 2\np = (1, 2)\n    color: red\n\n\n\nc = 3\n\"why\"\ngo = a -> 1, b -> 2\n"),
-                         "a = 1\nb = 2\n\np = (1, 2)\n    color: red\n\nc = 3\n\n\"why\"\ngo =\n    a -> 1,\n    b -> 2\n")
+                         "a = 1\nb = 2\n\np = (1, 2)\n    color: red\n\nc = 3\n\nquote \"why\"\ngo =\n    a -> 1,\n    b -> 2\n")
         long = "q = [" + ", ".join(["123456"] * 40) + "]\n"
         self.assertTrue(all(len(r) <= 100 for r in tidy(long).split("\n")))
         self.assertEqual(tidy(tidy(long)), tidy(long))

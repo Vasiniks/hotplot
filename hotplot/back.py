@@ -55,7 +55,9 @@ class Block:
     """the rows of one declaration, in pieces: its head, the lines of its formula or steps, and its options"""
 
     def __init__(self, text, line):
-        rows, every = text.split("\n"), list(nodes(lines_of(text, "")))
+        groups = []
+        rows, every = text.split("\n"), list(nodes(lines_of(text, "", groups)))
+        texts = {n for a, b, *_ in groups for n in range(a + 1, b + 1)}      # rows that start in a text
         here = next((n for n, x in enumerate(every) if x.number == line), None)
         if here is None:
             raise LookupError(line)
@@ -64,7 +66,7 @@ class Block:
         def end(n):
             """the last row that belongs to what stands before node n"""
             last = every[n].number - 1 if n < len(every) else len(rows)
-            while last > 1 and re.match(r"\s*(#(?!#)|$)", rows[last - 1]):
+            while last > 1 and last not in texts and re.match(r"\s*(#(?!#)|$)", rows[last - 1]):
                 last -= 1
             return last
         self.indent, self.first, self.last, self.under = x.indent, line, end(here + 1 + inside), x.under
