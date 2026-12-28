@@ -1,6 +1,6 @@
 # Chrome Web Store: what goes where
 
-The zip is `extension/hotplot-extension.zip` (`node build.mjs --zip`). Name and short description come from the manifest.
+The zip is the one GitHub built and tested: `gh run download -n hotplot-extension`, or from the page of a run of the workflow *Extension*. One built at home works the same, but Rust writes the folders of that computer into it. Name and short description come from the manifest.
 
 ## Store listing
 
