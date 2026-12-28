@@ -83,6 +83,9 @@ const tests = {
     await f.locator('.view-line').nth(1).getByText('speed').hover(); await sleep(900);
     assert.match(await f.locator('.monaco-hover:visible').first().textContent(), /number speed = 3/);
     await picture('hover');
+    await put(6, 1); await f.locator('.view-line').nth(1).getByText('speed').hover();
+    await f.locator('.monaco-hover:visible a', { hasText: 'show me' }).click(); await until(() => f.locator('#position').textContent(), /^Ln 1, /, 'the line that `show me` goes to');
+    await f.locator('.hp-flash').first().waitFor({ timeout: 1000 });
     await put(6, 22); await page.keyboard.press('F12'); await until(() => f.locator('#position').textContent(), /^Ln 1, /, 'the place of the definition');
     await page.keyboard.press('F2'); await f.locator('.rename-box input, .rename-input').first().waitFor({ timeout: 4000 }); await sleep(250); await page.keyboard.press('Control+a'); await page.keyboard.type('pace'); await picture('rename'); await page.keyboard.press('Enter');
     await until(text, 'number pace = 3\npoint ball = (pace, 2)\n    show: yes\n\nfcn twice(speed) = 2 * speed\n"ring": x^2 + y^2 = pace\n', 'the renamed program');

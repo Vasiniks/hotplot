@@ -10,7 +10,7 @@ import type { Graph } from '../shared/graph.ts';
 import { blank } from '../shared/graph.ts';
 import examples from './examples.json' with { type: 'json' };
 import { Decorations } from './decorate.ts';
-import { registerIntellisense } from './intellisense.ts';
+import { registerIntellisense, SHOW } from './intellisense.ts';
 import { registerLanguage } from './language.ts';
 import type { Entry } from './menu.ts';
 import { openMenu } from './menu.ts';
@@ -350,6 +350,7 @@ class Window {
     this.view.onDidScrollChange(() => { clearTimeout(this.due.watch); this.due.watch = window.setTimeout(() => this.watch(), 120); });
     this.view.onDidChangeConfiguration(() => { const size = this.view.getOption(monaco.EditorOption.fontInfo).fontSize; if (size !== this.set.size) { this.set.size = size; void setSettings(this.set); } });
     monaco.registerLinkOpener({ open: (at: Uri) => { if (at.scheme !== 'hotplot') return false; this.go(at.path.slice(1), 1); return true; } });
+    monaco.registerCommand(SHOW, (_accessor, file: string, n: number) => { this.go(file, n); this.flash(file, n); });
     monaco.registerEditorOpener({
       openCodeEditor: (_source, resource: Uri, at?: IRange | { lineNumber: number; column: number }) => {
         if (resource.scheme !== 'hotplot') return false;

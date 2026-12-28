@@ -1,5 +1,5 @@
 // Completing, explaining, going to, renaming: everything the editor knows about the words of a program.
-import type { editor, IRange } from 'monaco-editor/editor';
+import type { editor, IMarkdownString, IRange } from 'monaco-editor/editor';
 import { languages, Range } from 'monaco-editor/editor';
 import type { Words } from '../compiler/client.ts';
 import { ask } from '../compiler/client.ts';
@@ -10,6 +10,8 @@ import { callAt, context, uses } from './outline.ts';
 import type { Project } from './project.ts';
 
 type Model = editor.ITextModel;
+/** the command behind `show me`: (file, line) */
+export const SHOW = 'hotplot.show';
 const { CompletionItemKind: Icon, SymbolKind } = languages;
 const Snippet = languages.CompletionItemInsertTextRule.InsertAsSnippet;
 
@@ -182,7 +184,7 @@ export function registerIntellisense(project: Project, words: Words, live: Live)
     provideHover(model, p) {
       const w = wordAt(model, p);
       if (!w) return null;
-      const contents: { value: string }[] = [], c = words.cards[w.name];
+      const contents: IMarkdownString[] = [], c = words.cards[w.name];
       const isOption = /^\s+$/.test(w.before) && /^\s*:(?!:)/.test(model.getLineContent(p.lineNumber).slice(w.range.endColumn - 1));
       const owner = w.before.match(/((?:[A-Za-z]|[\u0370-\u03ff])\w*)\.$/)?.[1], of = owner ? project.card(owner) : null;
       if (of?.holds?.includes(w.name)) contents.push({ value: `**${w.name}** of ${owner}` }, { value: of.about?.[w.name] ?? '' });
@@ -191,7 +193,9 @@ export function registerIntellisense(project: Project, words: Words, live: Live)
       else if (found) {
         const value = live.value(w.name);
         contents.push({ value: fence(textOf(found.model, found.block)) });
-        contents.push({ value: about(w.name, found.block) + (value ? `, now \`${value.text}\`` : '') + (found.model === model ? '' : `, in ${project.fileOf(found.model)}`) });
+        const file = project.fileOf(found.model)!, here = found.model === model && p.lineNumber === found.block.from;
+        const link = here ? '' : ` [show me](command:${SHOW}?${encodeURIComponent(JSON.stringify([file, found.block.from]))} "Go to where it is defined")`;
+        contents.push({ value: about(w.name, found.block) + (value ? `, now \`${value.text}\`` : '') + (found.model === model ? '' : `, in ${file}`) + link, isTrusted: { enabledCommands: [SHOW] } });
       } else if (!contents.length && c) contents.push({ value: fence(c.template) }, { value: c.text + (hidden.has(w.name) ? '\n\nA function Desmos’s own editor doesn’t know. Don’t edit this line in Desmos.' : '') });
       else if (!contents.length && functions.has(w.name)) contents.push({ value: `**${w.name}**, a function of Desmos` });
       return contents.length ? { range: w.range, contents } : null;
