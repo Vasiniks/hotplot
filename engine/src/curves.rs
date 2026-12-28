@@ -486,6 +486,7 @@ fn plane(g: &mut Graph, f: &mut dyn FnMut(&mut Graph, P) -> Vec<f64>, line_only:
     let mut known: HashMap<(i32, i32), Rc<Vec<f64>>> = HashMap::new();
     let mut value = |g: &mut Graph, f: &mut dyn FnMut(&mut Graph, P) -> Vec<f64>, x: i32, y: i32| known.entry((x, y)).or_insert_with(|| Rc::new(f(g, at(x, y)))).clone();
     let mut todo: Vec<(i32, i32, i32)> = (-1..h).flat_map(|y| (-1..w).map(move |x| (x * WIDE, y * WIDE, WIDE))).collect();
+    let mut crossings: HashMap<((i32, i32), (i32, i32), usize), Rc<(P, Vec<f64>, bool)>> = HashMap::new();
     // pieces of the border, by their ends
     let mut pieces: Vec<[P; 2]> = vec![];
     while let Some((x, y, s)) = todo.pop() {
@@ -523,24 +524,34 @@ fn plane(g: &mut Graph, f: &mut dyn FnMut(&mut Graph, P) -> Vec<f64>, line_only:
         }
         // small enough: two triangles, cut where each condition is zero
         for t in [[0, 1, 2], [0, 2, 3]] {
-            let mut shape: Vec<(P, Vec<f64>)> = t.iter().map(|&c| (at(corners[c].0, corners[c].1), v[c].to_vec())).collect();
-            let mut borders: Vec<[(P, Vec<f64>); 2]> = vec![];
+            // place, values, and which corner of the square it is
+            type Corner = (P, Vec<f64>, Option<usize>);
+            let mut shape: Vec<Corner> = t.iter().map(|&c| (at(corners[c].0, corners[c].1), v[c].to_vec(), Some(c))).collect();
+            let mut borders: Vec<[Corner; 2]> = vec![];
             for k in 0..n {
-                let cut = |a: &(P, Vec<f64>), b: &(P, Vec<f64>)| {
-                    // the same from both sides
+                // where it is zero between two places, and whether it jumps there
+                let mut cut = |a: &Corner, b: &Corner| -> (Corner, bool) {
+                    if let (Some(i), Some(j)) = (a.2, b.2) {
+                        // the same from both sides
+                        let (i, j) = if corners[i] <= corners[j] { (i, j) } else { (j, i) };
+                        let c = crossings.entry((corners[i], corners[j], k)).or_insert_with(|| Rc::new(crossing(&mut |p| f(g, p), [at(corners[i].0, corners[i].1), at(corners[j].0, corners[j].1)], [&v[i], &v[j]], k)));
+                        return ((c.0, c.1.clone(), None), c.2);
+                    }
                     let (a, b) = if a.0 <= b.0 { (a, b) } else { (b, a) };
                     let m = a.1[k] / (a.1[k] - b.1[k]);
-                    ([a.0[0] + (b.0[0] - a.0[0]) * m, a.0[1] + (b.0[1] - a.0[1]) * m], a.1.iter().zip(&b.1).map(|(a, b)| a + (b - a) * m).collect::<Vec<f64>>())
+                    (([a.0[0] + (b.0[0] - a.0[0]) * m, a.0[1] + (b.0[1] - a.0[1]) * m], a.1.iter().zip(&b.1).map(|(a, b)| a + (b - a) * m).collect(), None), false)
                 };
                 let mut next = vec![];
                 let mut ends = vec![];
+                let mut jumps = false;
                 for j in 0..shape.len() {
                     let (a, b) = (&shape[j], &shape[(j + 1) % shape.len()]);
                     if a.1[k] >= 0.0 {
                         next.push(a.clone());
                     }
                     if (a.1[k] >= 0.0) != (b.1[k] >= 0.0) {
-                        let c = cut(a, b);
+                        let (c, jump) = cut(a, b);
+                        jumps |= jump;
                         ends.push(c.clone());
                         next.push(c);
                     }
@@ -549,16 +560,12 @@ fn plane(g: &mut Graph, f: &mut dyn FnMut(&mut Graph, P) -> Vec<f64>, line_only:
                 borders = borders.into_iter().filter_map(|[a, b]| match (a.1[k] >= 0.0, b.1[k] >= 0.0) {
                     (true, true) => Some([a, b]),
                     (false, false) => None,
-                    (true, false) => { let c = cut(&a, &b); Some([a, c]) }
-                    (false, true) => { let c = cut(&a, &b); Some([c, b]) }
+                    (true, false) => { let c = cut(&a, &b).0; Some([a, c]) }
+                    (false, true) => { let c = cut(&a, &b).0; Some([c, b]) }
                 }).collect();
                 // zero, not a jump from one side to the other
-                let steep = t.iter().map(|&c| v[c][k].abs()).fold(0.0, f64::max);
-                if let [a, b] = &ends[..] {
-                    let m = f(g, [(a.0[0] + b.0[0]) / 2.0, (a.0[1] + b.0[1]) / 2.0]);
-                    if m[k].abs() <= steep * 0.75 {
-                        borders.push([a.clone(), b.clone()]);
-                    }
+                if let ([a, b], false) = (&ends[..], jumps) {
+                    borders.push([a.clone(), b.clone()]);
                 }
                 shape = next;
                 if shape.is_empty() {
@@ -574,6 +581,31 @@ fn plane(g: &mut Graph, f: &mut dyn FnMut(&mut Graph, P) -> Vec<f64>, line_only:
         }
     }
     out.lines = joined(pieces);
+}
+
+/// Where one of the values is zero between two places at which it has different signs, all values there, and whether it jumps past zero.
+/// A straight line between both is only the first guess: with it alone the border of \sin(20x)\sin(20y)>0 went to and fro by half a pixel.
+fn crossing(f: &mut dyn FnMut(P) -> Vec<f64>, ends: [P; 2], [a, b]: [&[f64]; 2], k: usize) -> (P, Vec<f64>, bool) {
+    let place = |t: f64| [0, 1].map(|i| ends[0][i] + (ends[1][i] - ends[0][i]) * t);
+    let guess = |[(s, a), (t, b)]: [(f64, f64); 2]| { let m = s + (t - s) * (a / (a - b)); if m.is_finite() { m } else { (s + t) / 2.0 } };
+    let whole = (a[k] - b[k]).abs();
+    let mut within = [(0.0, a[k]), (1.0, b[k])];
+    let mut v = vec![];
+    for step in 0..7 {
+        // two guesses are enough for a line that is anything like straight; then halves tell whether it is one
+        let t = if step < 2 { guess(within) } else { (within[0].0 + within[1].0) / 2.0 };
+        v = f(place(t));
+        if v[k].is_nan() {
+            return (place(t), v, true);
+        }
+        within[((v[k] >= 0.0) != (a[k] >= 0.0)) as usize] = (t, v[k]);
+        if step == 1 && v[k].abs() <= whole * 0.02 {
+            return (place(guess(within)), v, false);
+        }
+    }
+    // the nearer both sides, the steeper a jump
+    let steep = (within[0].1 - within[1].1).abs() / (within[1].0 - within[0].0);
+    (place(guess(within)), v, !(steep <= whole * 8.0))
 }
 
 /// one line from many small pieces that share their ends

@@ -22,8 +22,10 @@ pub struct Gpu {
     how: wgpu::Sampler,
     /// how large the graph is, and the whole window
     screens: [(wgpu::Buffer, wgpu::BindGroup); 2],
-    vertices: wgpu::Buffer,
-    indices: wgpu::Buffer,
+    /// corners and triangles of the graph: more than one pair only when they are too many for a buffer
+    rooms: Vec<(wgpu::Buffer, wgpu::Buffer)>,
+    /// that a picture has too much in it was said
+    told: bool,
     /// the list beside the graph: its triangles, and the picture with its letters; None until there is a list
     side: Option<(wgpu::Buffer, wgpu::Buffer, wgpu::Texture, wgpu::BindGroup)>,
     white: wgpu::BindGroup,
@@ -87,12 +89,12 @@ impl Gpu {
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &screen_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: b.as_entire_binding() }] });
             (b, group)
         });
-        let (vertices, indices) = (room(&device, 1 << 20, wgpu::BufferUsages::VERTEX), room(&device, 1 << 18, wgpu::BufferUsages::INDEX));
+        let rooms = vec![(room(&device, 1 << 20, wgpu::BufferUsages::VERTEX), room(&device, 1 << 18, wgpu::BufferUsages::INDEX))];
         let info = adapter.get_info();
         let mut g = Gpu {
             white: Gpu::texture(&device, &queue, &layout, &how, &Picture { width: 1, height: 1, pixels: vec![255; 4] }, false),
             name: format!("{} ({})", info.name, info.backend),
-            format, device, queue, pipeline, layout, how, screens, vertices, indices, side: None, pictures: vec![], words: vec![], smooth: None,
+            format, device, queue, pipeline, layout, how, screens, rooms, told: false, side: None, pictures: vec![], words: vec![], smooth: None,
         };
         g.device.on_uncaptured_error(std::sync::Arc::new(|e| crate::give_up(&format!("the graphics card: {e}"))));
         g.words.clear();
@@ -182,17 +184,34 @@ impl Gpu {
         for (k, (w, h)) in [(graph, high), (width, height)].into_iter().enumerate() {
             self.queue.write_buffer(&self.screens[k].0, 0, bytemuck::cast_slice(&[w as f32, h as f32, sheet.inverted as u32 as f32, 0.0]));
         }
-        let (v, i): (&[u8], &[u8]) = (bytemuck::cast_slice(&sheet.vertices), bytemuck::cast_slice(&sheet.indices));
-        if v.len() as u64 > self.vertices.size() {
-            self.vertices = room(&self.device, v.len() * 2, wgpu::BufferUsages::VERTEX);
+        let mut loads = loads(&sheet.vertices, &sheet.indices, self.device.limits().max_buffer_size.min(LARGEST) as usize);
+        if loads.len() > MOST_ROOMS {
+            loads.truncate(MOST_ROOMS);
+            if !std::mem::replace(&mut self.told, true) {
+                crate::tell("this picture has more in it than fits on the graphics card: the rest isn't drawn");
+            }
         }
-        if i.len() as u64 > self.indices.size() {
-            self.indices = room(&self.device, i.len() * 2, wgpu::BufferUsages::INDEX);
+        for (k, l) in loads.iter().enumerate() {
+            let own: Vec<u32>;
+            let indices = &sheet.indices[l.indices.clone()];
+            // counted from the first corner of this buffer
+            let indices = if l.vertices.start == 0 { indices } else { own = indices.iter().map(|i| i - l.vertices.start as u32).collect(); &own };
+            let (v, i): (&[u8], &[u8]) = (bytemuck::cast_slice(&sheet.vertices[l.vertices.clone()]), bytemuck::cast_slice(indices));
+            // room for twice as much, so that it isn't made anew all the time
+            let new = |bytes: &[u8], usage| room(&self.device, (bytes.len() * 2).min(self.device.limits().max_buffer_size.min(LARGEST) as usize).max(bytes.len()), usage);
+            if self.rooms.len() == k {
+                self.rooms.push((new(v, wgpu::BufferUsages::VERTEX), new(i, wgpu::BufferUsages::INDEX)));
+            }
+            if v.len() as u64 > self.rooms[k].0.size() {
+                self.rooms[k].0 = new(v, wgpu::BufferUsages::VERTEX);
+            }
+            if i.len() as u64 > self.rooms[k].1.size() {
+                self.rooms[k].1 = new(i, wgpu::BufferUsages::INDEX);
+            }
+            self.queue.write_buffer(&self.rooms[k].0, 0, v);
+            self.queue.write_buffer(&self.rooms[k].1, 0, i);
         }
-        if !i.is_empty() {
-            self.queue.write_buffer(&self.vertices, 0, v);
-            self.queue.write_buffer(&self.indices, 0, i);
-        }
+        self.rooms.truncate(loads.len().max(1));
         if self.smooth.as_ref().is_none_or(|s| (s.0, s.1) != (width, height)) {
             let t = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
@@ -221,13 +240,11 @@ impl Gpu {
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.screens[0].1, &[]);
-        pass.set_vertex_buffer(0, self.vertices.slice(..));
-        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         if (left > 0 || high < height) && graph > 0 {
             pass.set_viewport(left as f32, 0.0, graph as f32, high as f32, 0.0, 1.0);
             pass.set_scissor_rect(left, 0, graph, high);
         }
-        let mut from = 0;
+        let (mut from, mut k) = (0, usize::MAX);
         for &(paint, to) in sheet.parts.iter().filter(|_| graph > 0) {
             let group = match paint {
                 Paint::Plain => &self.white,
@@ -235,7 +252,18 @@ impl Gpu {
                 Paint::Words(i) => self.words[i].as_ref().unwrap(),
             };
             pass.set_bind_group(1, group, &[]);
-            pass.draw_indexed(from..to, 0, 0..1);
+            while from < to {
+                // the buffer in which the next triangle lies
+                let Some(n) = loads.iter().position(|l| (from as usize) < l.indices.end) else { break };
+                if n != k {
+                    k = n;
+                    pass.set_vertex_buffer(0, self.rooms[k].0.slice(..));
+                    pass.set_index_buffer(self.rooms[k].1.slice(..), wgpu::IndexFormat::Uint32);
+                }
+                let (first, end) = (loads[k].indices.start as u32, to.min(loads[k].indices.end as u32));
+                pass.draw_indexed(from - first..end - first, 0, 0..1);
+                from = end;
+            }
             from = to;
         }
         if let (Some(s), Some((vertices, indices, _, letters))) = (side.filter(|s| !s.indices.is_empty()), &self.side) {
@@ -300,6 +328,39 @@ impl Gpu {
     }
 }
 
+/// one buffer is at most so large, whatever the card says it can, and there are at most so many
+const LARGEST: u64 = 256 << 20;
+const MOST_ROOMS: usize = 8;
+
+/// what goes into one pair of buffers
+#[derive(Debug, PartialEq)]
+struct Load {
+    vertices: std::ops::Range<usize>,
+    indices: std::ops::Range<usize>,
+}
+/// Corners and triangles in as many parts as it takes for each to fit into a buffer. Triangles come in the order of their corners, so that each
+/// part has a stretch of these.
+fn loads(vertices: &[Vertex], indices: &[u32], most: usize) -> Vec<Load> {
+    let (corners, triangles) = (most / size_of::<Vertex>(), most / 12);
+    if vertices.len() <= corners && indices.len() <= triangles * 3 {
+        return if indices.is_empty() { vec![] } else { vec![Load { vertices: 0..vertices.len(), indices: 0..indices.len() }] };
+    }
+    let mut out = vec![];
+    let (mut from, mut low, mut high) = (0, usize::MAX, 0);
+    for (k, t) in indices.chunks_exact(3).enumerate() {
+        let (a, b) = (*t.iter().min().unwrap() as usize, *t.iter().max().unwrap() as usize + 1);
+        if k * 3 > from && (high.max(b) - low.min(a) > corners || k - from / 3 >= triangles) {
+            out.push(Load { vertices: low..high, indices: from..k * 3 });
+            (from, low, high) = (k * 3, usize::MAX, 0);
+        }
+        (low, high) = (low.min(a), high.max(b));
+    }
+    if from < indices.len() {
+        out.push(Load { vertices: low..high, indices: from..indices.len() });
+    }
+    out
+}
+
 fn room(device: &wgpu::Device, size: usize, usage: wgpu::BufferUsages) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor { label: None, size: size.next_multiple_of(4) as u64, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
 }
@@ -324,4 +385,29 @@ fn halves(data: &mut Vec<u8>, mut w: usize, mut h: usize) -> u32 {
         (w, h, from, levels) = (nw, nh, to, levels + 1);
     }
     levels
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn too_much_for_one_buffer_goes_into_several() {
+        let v = |n: usize| vec![Vertex { at: [0.0; 2], uv: [0.0; 2], size: [0.0; 3], color: [0.0; 4] }; n];
+        // squares of four corners, as the scene makes them
+        let squares = |n: u32| (0..n).flat_map(|k| [0, 1, 2, 0, 2, 3].map(|c| 4 * k + c)).collect::<Vec<u32>>();
+        assert_eq!(loads(&v(0), &[], 1000), vec![]);
+        assert_eq!(loads(&v(8), &squares(2), 1000), vec![Load { vertices: 0..8, indices: 0..12 }]);
+        let (corners, triangles) = (v(4000), squares(1000));
+        let all = loads(&corners, &triangles, 10_000);
+        assert!(all.len() > 10);
+        let mut next = 0;
+        for l in &all {
+            assert_eq!(l.indices.start, next, "every triangle once");
+            next = l.indices.end;
+            assert!(l.vertices.len() * size_of::<Vertex>() <= 10_000 && l.indices.len() * 4 <= 10_000 && l.indices.len() % 3 == 0);
+            assert!(triangles[l.indices.clone()].iter().all(|&i| l.vertices.contains(&(i as usize))));
+        }
+        assert_eq!(next, triangles.len());
+    }
 }

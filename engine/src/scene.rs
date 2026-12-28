@@ -1180,22 +1180,27 @@ fn convex(p: &[[f32; 2]]) -> bool {
     turns <= 2
 }
 
-/// lines cut where they turn back, each from left to right
+/// Lines cut where they turn back, each from left to right. A line straight up goes to and fro by a little: that is no turn.
 fn rightwards(lines: Vec<Vec<[f32; 2]>>) -> Vec<Vec<[f32; 2]>> {
+    const NOTHING: f32 = 0.05;
     let mut out: Vec<Vec<[f32; 2]>> = vec![];
     for l in lines {
         let from = out.len();
-        let mut way = 0.0;
-        for p in l.windows(2) {
-            let d = p[1][0] - p[0][0];
-            if out.len() == from || d * way < 0.0 {
-                out.push(vec![p[0]]);
-                way = 0.0;
+        // where this piece begins, how far it has come, and which way it goes
+        let (mut start, mut far, mut way) = (0, 0, 0.0);
+        for (k, p) in l.iter().enumerate() {
+            let on = p[0] - l[far][0];
+            if way == 0.0 && on.abs() > NOTHING {
+                (way, far) = (on.signum(), k);
+            } else if on * way > 0.0 {
+                far = k;
+            } else if on * way < -NOTHING {
+                out.push(l[start..=far].to_vec());
+                (start, far, way) = (far, k, -way);
             }
-            if d != 0.0 {
-                way = d;
-            }
-            out.last_mut().unwrap().push(p[1]);
+        }
+        if l.len() > start + 1 {
+            out.push(l[start..].to_vec());
         }
         // a round line can begin anywhere
         if l.len() > 2 && l[0] == l[l.len() - 1] && out.len() - from > 2 {
@@ -1246,4 +1251,37 @@ fn seen(line: &[[f32; 2]], b: [f32; 4], axis: Option<usize>) -> Vec<Vec<[f32; 2]
         inside = leave >= 1.0;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// what one formula puts on the paper
+    fn sheet_of(latex: &str, view: f64) -> (Sheet, Vec<crate::curves::Drawn>) {
+        let mut g = Graph::load(&json!({ "expressions": { "list": [{ "type": "expression", "id": "1", "latex": latex, "color": "#c74440" }] },
+            "graph": { "viewport": { "xmin": -view, "xmax": view, "ymin": -view, "ymax": view } } }), (1000.0, 600.0)).unwrap();
+        let mut scene = Scene::new(&g, (vec![[None; 3]; 1], vec![]), 1.0);
+        let mut sheet = Sheet::default();
+        scene.draw(&mut g, &mut sheet);
+        let What::Curves(all) = &g.shown[0].as_ref().unwrap().what else { panic!() };
+        (sheet, all.clone())
+    }
+
+    /// Its borders stand straight up and down: rounding made them turn back at every other step, and each turn began a dash with two round ends
+    #[test]
+    fn upright_borders_are_dashed_like_others() {
+        let (sheet, all) = sheet_of("\\sin\\left(20x\\right)\\sin\\left(20y\\right)>0", 10.0);
+        let long: f64 = all[0].lines.iter().flat_map(|l| l.windows(2)).map(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]) * 50.0).sum();
+        // 127 lines up and 76 across
+        assert!((140_000.0..170_000.0).contains(&long), "{long} pixels long");
+        let border = sheet.vertices.len() - all[0].area.len() * 3;
+        assert!((border as f64) < long * 6.0, "{border} corners for a border of {long:.0} pixels");
+        // straight: no place is off its line by more than a tenth of a pixel, but beside the corners
+        let step = std::f64::consts::PI / 20.0;
+        let off = |v: f64| ((v / step).round() * step - v).abs() * 50.0;
+        let far = all[0].lines.iter().flatten().filter(|p| off(p[0]).min(off(p[1])) > 0.1).count();
+        assert!(far * 100 < all[0].lines.iter().flatten().count(), "{far} places beside the line");
+    }
 }
