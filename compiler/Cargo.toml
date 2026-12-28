@@ -1,6 +1,7 @@
 [package]
 name = "hotplot-compiler"
 version = "0.1.0"
+license = "Apache-2.0"
 edition = "2024"
 description = "Hotplot source to Desmos graphs, in memory: for the command line and for the browser"
 

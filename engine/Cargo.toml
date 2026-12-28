@@ -1,6 +1,7 @@
 [package]
 name = "hotplot-engine"
 version = "0.1.0"
+license = "Apache-2.0"
 edition = "2021"
 description = "Runs a Desmos graph (the JSON of Calc.getState) without Desmos"
 

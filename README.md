@@ -68,4 +68,4 @@ claude plugin install hotplot@hotplot
 
 ---
 
-[Privacy](docs/privacy.md). Hotplot is not made by or connected with Desmos Studio PBC. Whose work is in the extension: [third-party.txt](extension/third-party.txt).
+[Apache License 2.0](LICENSE). [Privacy](docs/privacy.md). Hotplot is not made by or connected with Desmos Studio PBC. Whose work is in the extension: [third-party.txt](extension/third-party.txt).
