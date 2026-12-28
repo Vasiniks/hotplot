@@ -39,7 +39,7 @@ npm run check && npm test          types; outline, comparing graphs, two-way cha
 npm run e2e -- pictures            a Chromium with the extension on the real desmos.com (npx playwright-core install chromium)
 ```
 
-`npm run dev` builds it with the Python compiler instead of the WebAssembly one: start `python extension/dev/compiler.py` first.
+`npm run dev` builds it into `dist-dev/` with the Python compiler instead of the WebAssembly one (`DIST=dist-dev npm run e2e` tests that): start `python extension/dev/compiler.py` first.
 
 | Folder | |
 | --- | --- |

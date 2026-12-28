@@ -1,0 +1,354 @@
+"""Does the Rust compiler answer exactly as the Python one (hotplot/service.py)?
+
+python tests/same.py                  asks both everything below, and shows where they differ
+python tests/same.py made docs        only these groups
+python tests/same.py --without back   without these requests
+python tests/same.py --web            asks the browser build (node web/build.mjs)
+python tests/same.py --big FOLDER     and a large project as well (only read)
+python tests/same.py --record         writes tests/answers.json, which `cargo test` replays without Python
+
+Groups: examples (the playground's, example/), docs (the blocks in the documentation), tests (every program and graph that
+the Python tests touch), made (all of those with random mistakes in them), graphs (the graphs they make, taken over, and with
+random changes in them), back (such changes written back into the programs), deep (brackets in brackets)."""
+import base64
+import contextlib
+import hashlib
+import io
+import json
+import os
+import random
+import re
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+GROUPS = ["examples", "docs", "tests", "made", "graphs", "back", "deep"]
+LONG = 1500                                                    # a recorded answer that is longer is only its sha1
+
+if os.environ.get("PYTHONHASHSEED") != "0":                    # some mistakes are told in the order of a set
+    sys.exit(subprocess.run([sys.executable, *sys.argv], env={**os.environ, "PYTHONHASHSEED": "0", "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"}).returncode)
+sys.modules["PIL"] = None                                      # the Python importer names pictures of one colour by that, the Rust one doesn't
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+
+from hotplot import project, service, syntax  # noqa: E402
+from hotplot.playground import EXAMPLES  # noqa: E402
+
+
+def dump(x):
+    return json.dumps(x, ensure_ascii=False)
+
+
+def files_in(folder):
+    """a project as {name: text}, as the service takes it"""
+    out = {}
+    for p in sorted(Path(folder).rglob("*")):
+        name = p.relative_to(folder).as_posix()
+        if name.endswith(".plot") or name in ("project.json", "names.txt"):
+            out[name] = p.read_bytes().decode("utf-8", "replace").replace("\r\n", "\n")
+        elif name.startswith("pictures/") and p.is_file():
+            out[name] = project.data_address(name, p.read_bytes())
+    return out
+
+
+def names_of(files):
+    """some names that can be explained, and one that can't"""
+    found = dict.fromkeys(re.findall(r"^ *(?:[a-z]+ )?([A-Za-z]\w*)(?:\(.*?\))? =", files.get("main.plot", ""), re.M))
+    return [*list(found)[:4], "nothing"]
+
+
+def asks_of(files, all_of_it=True):
+    yield {"do": "compile", "files": files}
+    for name, text in files.items():
+        if name.endswith(".plot"):
+            yield {"do": "tidy", "text": text, "types": None}
+    if all_of_it and [f for f in files if f.endswith(".plot")] == ["main.plot"]:
+        yield {"do": "tidy", "text": files["main.plot"], "types": True}
+        yield {"do": "tidy", "text": files["main.plot"], "types": False}
+    if all_of_it:
+        for name in names_of(files):
+            yield {"do": "explain", "files": files, "name": name}
+
+
+def examples():
+    pictures = {k: v for k, v in files_in(EXAMPLES).items() if k.startswith("pictures/")}
+    for p in sorted(Path(EXAMPLES).glob("*.plot")):
+        yield from asks_of({"main.plot": p.read_text("utf-8"), **pictures})
+    yield from asks_of(files_in(ROOT / "example"))
+    yield {"do": "words"}
+    yield {"do": "sing"}
+
+
+def docs():
+    for p in [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]:
+        for block in re.findall(r"^```\w*\n(.*?)^```", p.read_text("utf-8"), re.M | re.S):
+            yield from asks_of({"main.plot": block})
+            yield {"do": "from_desmos", "text": block}
+
+
+def tests():
+    """what the Python tests give to the compiler"""
+    import hotplot.importer
+    import hotplot.playground
+    import hotplot.tidy
+    seen, was = {}, {}
+
+    def ask(q):
+        seen.setdefault(json.dumps(q), q)
+
+    def spy(module, name, note):
+        real = was[module, name] = getattr(module, name)
+
+        def instead(*args, **more):
+            with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
+                note(*args, **more)
+            return real(*args, **more)
+        for m in [module, *[m for n, m in list(sys.modules.items()) if n.startswith(("hotplot", "test_"))]]:
+            if getattr(m, name, None) is real:
+                was[m, name] = real
+                setattr(m, name, instead)
+
+    def project_seen(self, folder):
+        for q in asks_of(files_in(folder)):
+            ask(q)
+
+    def tidy_seen(text, *_):
+        ask({"do": "tidy", "text": text, "types": None})
+
+    def types_seen(text, on, *_):
+        ask({"do": "tidy", "text": text, "types": on})
+
+    suite = unittest.defaultTestLoader.discover(str(ROOT / "tests"))
+    spy(project.Project, "__init__", project_seen)
+    spy(hotplot.tidy, "tidy", tidy_seen)
+    spy(hotplot.tidy, "tell_types", types_seen)
+    spy(hotplot.playground, "from_desmos", lambda text: ask({"do": "from_desmos", "text": text}))
+    spy(syntax, "read", lambda text, *_: tidy_seen(text))
+    spy(service, "call", lambda q: ask(q))
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            unittest.TextTestRunner(io.StringIO()).run(suite)
+    finally:
+        for (m, name), real in was.items():
+            setattr(m, name, real)
+    yield from seen.values()
+
+
+WORDS = ["=", "->", "(", ")", "[", "]", ",", ":", ".", "...", "+", "-", "*", "/", "^", "if", "then", "else", "for", "in", "with", "match", "when", "draw", "var", "x", "y", "1", "2.5",
+         "a", "b", "0", '"', "#", "##", "\\", "'", "<", ">=", "==", "and", "not", "or", "folder", "table", "enum", "record", "part", "sequence", "every", "ticker", "test", "action", "wait",
+         "show", "label", "color", "click", "red", "yes", "no", "to", "of", "sum", "total", "length", "polygon", "latex", "include", "layers", "point", "number", "φ", "@", "    ", "\n"]
+PIECE = re.compile(r"\w+|\s+|->|\.\.\.|[<>=!]=|.", re.S)
+
+
+def broken(text, r):
+    """the text with one to three small things wrong"""
+    for _ in range(r.choice([1, 1, 1, 2, 3])):
+        rows, how = text.split("\n"), r.randrange(8)
+        n = r.randrange(len(rows))
+        if how == 0:
+            del rows[n]
+        elif how == 1:
+            rows.insert(r.randrange(len(rows) + 1), rows[n])
+        elif how == 2:
+            rows[n] = r.choice(["    " + rows[n], rows[n][4:], rows[n][1:], " " + rows[n]])
+        elif how == 3:
+            m = r.randrange(len(rows))
+            rows[n], rows[m] = rows[m], rows[n]
+        text = "\n".join(rows)
+        pieces = PIECE.findall(text)
+        if how > 3 and pieces:
+            n = r.randrange(len(pieces))
+            if how == 4:
+                del pieces[n]
+            elif how == 5:
+                pieces[n] = r.choice(WORDS)
+            elif how == 6:
+                pieces.insert(n, " " + r.choice(WORDS) + " ")
+            else:
+                pieces[n] = r.choice(pieces)
+            text = "".join(pieces)
+    return text
+
+
+def made(seed=1, each=6):
+    r = random.Random(seed)
+    for q in [q for g in (examples, docs, tests) for q in g()]:
+        if q["do"] == "compile" and "main.plot" in q["files"]:
+            size = len(q["files"]["main.plot"])
+            for _ in range(each if size < 3000 else 2):
+                files = {**q["files"], "main.plot": broken(q["files"]["main.plot"], r)}
+                yield from asks_of(files, r.random() < 0.2)
+        if q["do"] == "from_desmos":
+            for _ in range(each):
+                yield {**q, "text": broken(q["text"], r)}
+
+
+LATEX = [r"\left(", r"\right)", "+", "-", "=", ",", "x", "y", "a", "2", "0.5", r"\cdot ", r"\frac{1}{2}", r"\sin", "_{b}", "^{2}", r"\left\{", r"\right\}", r"\to ", "[", "]", "...", ">", r"\le ",
+         ":", r"\operatorname{for}", r"\operatorname{with}", r"\operatorname{length}", ".x", ".y", r"\sqrt{2}", r"\pi ", " ", "'", "!", r"\left|", r"\right|", "S_{hown}", r"\phi", "R", "}", "{"]
+
+
+def changed(graph, r):
+    """a graph with some formulas, texts or fields of it changed"""
+    graph = json.loads(json.dumps(graph))
+    items = graph["expressions"]["list"]
+    for _ in range(r.choice([1, 1, 2, 4])):
+        if not items:
+            break
+        e, how = r.choice(items), r.randrange(12)
+        if how == 0:
+            items.remove(e)
+        elif how == 1:
+            items.insert(r.randrange(len(items) + 1), {**e, "id": str(r.randrange(10 ** 6))})
+        elif how == 2:
+            e["color"] = r.choice(["#c74440", "#123456"])
+        elif how == 3:
+            e["hidden"] = r.choice([True, False])
+        elif how == 4:
+            e.update(r.choice([{"label": "a ${a} ${b_{c}}", "showLabel": True}, {"label": "plain"}, {"showLabel": True}, {"secret": True}, {"readonly": True}, {"pointSize": "9"}, {"lineWidth": "a+1"},
+                               {"fillOpacity": "0.5"}, {"colorLatex": "C_{olor}"}, {"slider": {"hardMin": True, "min": "0", "max": "9", "step": "1"}}, {"slider": {"isPlaying": True, "min": "1"}},
+                               {"clickableInfo": {"enabled": True, "latex": r"a\to a+1"}}, {"clickableInfo": {"latex": "", "description": "hm"}}, {"text": "see a_b and R_{ound}\nnext"}, {"collapsed": True}]))
+        elif how == 5 and len(items) > 1:
+            items.append(items.pop(r.randrange(len(items))))
+        elif how == 6:
+            items.append({"type": "expression", "id": str(r.randrange(10 ** 6)), "latex": "".join(r.choice(LATEX) for _ in range(r.randrange(1, 9)))})
+        elif how == 7:
+            items.append(r.choice([{"type": "expression", "id": "empty"}, {"type": "folder", "id": "f1", "title": "New one"}, {"type": "text", "id": "t1", "text": "a note $a _b_"},
+                                   {"type": "table", "id": "tab", "columns": [{"latex": "x_{1}", "values": ["1", "2"], "id": "c1"}, {"latex": "y_{1}", "values": ["a", ""], "id": "c2"}]},
+                                   {"type": "regression", "id": "r1", "title": "Odd"}, {"type": "image", "id": "i1", "image_url": "https://example.com/a.png", "name": "far"}]))
+        elif isinstance(e.get("latex"), str):
+            pieces = re.findall(r"\\[A-Za-z]+|_\{\w+\}|.", e["latex"], re.S)
+            n = r.randrange(len(pieces) + 1)
+            pieces[n:n + r.randrange(2)] = [r.choice(LATEX)] if r.random() < 0.7 else []
+            e["latex"] = "".join(pieces)
+    return graph
+
+
+def programs():
+    """the programs of the other groups that make a graph, with that graph"""
+    seen = set()
+    for q in [q for g in (examples, docs, tests) for q in g()]:
+        if q["do"] == "compile" and dump(q) not in seen:
+            seen.add(dump(q))
+            graph = python(q).get("graph")
+            if graph:
+                yield q["files"], graph
+
+
+def graphs(seed=2, each=3):
+    r = random.Random(seed)
+    for _, graph in programs():
+        yield {"do": "import", "graph": graph}
+        for _ in range(each):
+            yield {"do": "import", "graph": changed(graph, r)}
+
+
+def back(seed=3, each=3):
+    r = random.Random(seed)
+    for files, graph in programs():
+        for _ in range(each):
+            yield {"do": "back", "files": files, "main": "main.plot", "before": graph, "after": changed(graph, r)}
+
+
+def deep():
+    for n in (10, 100, 300, 20000):
+        for a, b in (("(", ")"), ("sin(", ")"), ("[", "]"), ("-", ""), ("not ", ""), ("1 + ", ""), ("2^", ""), ("if a > 1 then 2 else ", "")):
+            text = "a = 1\nb = " + a * n + "a" + b * n + "\n"
+            yield {"do": "compile", "files": {"main.plot": text}}
+            yield {"do": "tidy", "text": text, "types": None}
+        yield {"do": "from_desmos", "text": r"\left(" * n + "a" + r"\right)" * n}
+
+
+class Rust:
+    def __init__(self, web=False, build=True):
+        self.web = web
+        if web:
+            self.p = subprocess.Popen(["node", str(HERE / "requests.mjs")], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            return
+        if build:
+            subprocess.run(["cargo", "build", "--release", "--quiet", "--example", "requests"], cwd=HERE.parent, check=True)
+        exe = HERE.parent / "target" / "release" / "examples" / ("requests.exe" if os.name == "nt" else "requests")
+        self.p = subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def call(self, q):
+        self.p.stdin.write(json.dumps(q).encode() + b"\n")
+        self.p.stdin.flush()
+        return self.p.stdout.readline().decode().rstrip("\n")
+
+
+def python(q):
+    with contextlib.redirect_stderr(io.StringIO()):
+        return service.call(q)
+
+
+def is_crash(answer):
+    return str(answer.get("error", "")).startswith("The compiler itself failed")
+
+
+def difference(a, b, at=""):
+    """where two answers differ first"""
+    if isinstance(a, dict) and isinstance(b, dict):
+        for k in [*a, *b]:
+            if k not in a or k not in b:
+                return f"{at}/{k}", a.get(k, "(nothing)"), b.get(k, "(nothing)")
+            if dump(a[k]) != dump(b[k]):
+                return difference(a[k], b[k], f"{at}/{k}")
+        return f"{at} order", list(a), list(b)
+    if isinstance(a, list) and isinstance(b, list):
+        for n, (x, y) in enumerate(zip(a, b)):
+            if dump(x) != dump(y):
+                return difference(x, y, f"{at}/{n}")
+        return f"{at} length", a[len(b):], b[len(a):]
+    return at, a, b
+
+
+def compare(groups, big=None, skip=(), web=False, show=15):
+    rust, wrong, counts, spent = Rust(web), [], {}, [0, 0]
+    every = {g: globals()[g] for g in groups}
+    if big:
+        every["big"] = lambda: [{"do": "compile", "files": files_in(big)}]
+    for group, asks in every.items():
+        n = same = crashed = 0
+        for q in asks():
+            if q["do"] in skip:
+                continue
+            a = time.perf_counter()
+            p = python(q)
+            b = time.perf_counter()
+            if b - a > 5:
+                print(f"{group}: the Python compiler took {b - a:.0f} s for {dump(q)[:300]}", file=sys.stderr, flush=True)
+            text = rust.call(q)
+            if n % 5000 == 4999:
+                print(group, n + 1, file=sys.stderr, flush=True)
+            spent[0], spent[1], n = spent[0] + b - a, spent[1] + time.perf_counter() - b, n + 1
+            if not text:
+                wrong.append((group, q, p, "(ended)"))
+                rust = Rust(web, False)
+                continue
+            r = json.loads(text)
+            if is_crash(p):
+                crashed += 1
+            elif dump(p) == text or q["do"] == "words" and p == r:
+                same += 1
+            else:
+                wrong.append((group, q, p, r))
+        counts[group] = n, same, crashed
+    for group, q, p, r in wrong[:show]:
+        print("-" * 100, "\n", group, {k: v for k, v in q.items() if k not in ("files", "text", "graph")})
+        text = q.get("text") or q.get("files", {}).get("main.plot") or dump(q.get("graph"))
+        print(text if len(text) < 1500 else text[:300] + " ...")
+        where, x, y = difference(json.loads(dump(p)), r) if isinstance(r, dict) else ("", p, r)
+        print(">>", where, "\npython:", str(x)[:600], "\nrust:  ", str(y)[:600])
+    for group, (n, same, crashed) in counts.items():
+        print(f"{group}: {n} requests, {same} the same, {n - same - crashed} not" + (f", {crashed} where the Python compiler itself fails" if crashed else ""))
+    print(f"Python {spent[0]:.1f} s, Rust {spent[1]:.1f} s")
+    return not wrong
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    big = args.pop(args.index("--big") + 1) if "--big" in args else None
+    skip = args.pop(args.index("--without") + 1).split(",") if "--without" in args else ()
+    sys.exit(0 if compare([a for a in args if a in GROUPS] or ([] if big else GROUPS), big, skip, "--web" in args) else 1)

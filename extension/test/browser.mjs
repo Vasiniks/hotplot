@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 
-// ALSO=folder of another extension that shall be there as well
-const dist = [fileURLToPath(new URL('../dist', import.meta.url)), process.env.ALSO].filter(Boolean).join(',');
+// DIST=dist-dev for the development build, ALSO=folder of another extension that shall be there as well
+const dist = [fileURLToPath(new URL(`../${process.env.DIST ?? 'dist'}`, import.meta.url)), process.env.ALSO].filter(Boolean).join(',');
 
 function program() {                                          // the Chromium of this playwright, or any other that is installed
   if (process.env.CHROMIUM) return process.env.CHROMIUM;

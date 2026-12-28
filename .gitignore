@@ -8,5 +8,7 @@ compiler/target/
 compiler/web/dist/
 extension/node_modules/
 extension/dist/
+extension/dist-dev/
+extension/pictures/
 extension/*.zip
 extension/src/editor/examples.json

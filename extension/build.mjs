@@ -1,4 +1,4 @@
-// Builds the extension into dist/.   --dev: uses the Python compiler (dev/compiler.py)   --zip: also hotplot-extension.zip, for the Chrome Web Store
+// Builds the extension into dist/.   --dev: into dist-dev/, with the Python compiler (dev/compiler.py)   --zip: also hotplot-extension.zip, for the Chrome Web Store
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -6,8 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { marked } from 'marked';
 
-const here = fileURLToPath(new URL('.', import.meta.url)), out = join(here, 'dist'), top = join(here, '..');
-const dev = process.argv.includes('--dev'), zip = process.argv.includes('--zip');
+const here = fileURLToPath(new URL('.', import.meta.url)), dev = process.argv.includes('--dev'), zip = process.argv.includes('--zip'), out = join(here, dev ? 'dist-dev' : 'dist'), top = join(here, '..');
 const version = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')).version;
 
 rmSync(out, { recursive: true, force: true });
@@ -43,4 +42,4 @@ if (zip) {
   if (process.platform === 'win32') execFileSync('powershell', ['-NoProfile', '-Command', `Compress-Archive -Path '${out}\\*' -DestinationPath '${file}'`]);
   else execFileSync('zip', ['-qr', file, '.'], { cwd: out });
 }
-console.log(`hotplot ${version} -> ${zip ? 'hotplot-extension.zip' : 'dist'}${dev ? ' (development)' : ''}`);
+console.log(`hotplot ${version} -> ${zip ? 'hotplot-extension.zip' : dev ? 'dist-dev' : 'dist'}`);
