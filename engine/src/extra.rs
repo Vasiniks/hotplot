@@ -1,4 +1,4 @@
-//! Functions that are only looked up when a graph uses them: Desmos's hidden ones (docs/hidden-functions.md), statistics, chances, colours.
+//! Functions that are only looked up when a graph uses them: Desmos's hidden ones (plugin/skills/hotplot/manual/functions.md), statistics, chances, colours.
 //! Each was compared with the real Desmos (tests/formulas.json).
 use crate::complex;
 use crate::num::{float, int, ZERO};

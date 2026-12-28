@@ -27,7 +27,7 @@ Download `hotplot-extension-….zip` from the repository's releases and unzip it
 
 ## The store page
 
-`extension/store/listing.md` has every text the Chrome Web Store asks for, `privacy.html` the privacy policy, and the pictures lie beside them (`node store/pictures.mjs` takes them again).
+`extension/store/listing.md` has every text the Chrome Web Store asks for, [privacy.md](privacy.md) is the privacy policy, and the pictures lie beside the texts (`node store/pictures.mjs` takes them again).
 `third-party.txt` names whose work is in the extension: run `node licences.mjs` after a dependency changed.
 
 ## Building

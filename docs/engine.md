@@ -40,7 +40,7 @@ target/release/hotplot-engine draws graph.json                  # definitions th
 | `--seconds 10` | `run`: close after that time and tell the times |
 | `--runs 5` | `bench`: how often; `shot`: draw it so often and tell how long the graphics card took |
 | `--set values.json` | give names other values first: `{"S_{core}": {"type": 1, "value": 5}}`, `type` as Desmos counts kinds (print.rs) |
-| `--mouse '[["move",400,250],["down"]]'` | `shot`: do this with the mouse first ([same-paper.md](same-paper.md)) |
+| `--mouse '[["move",400,250],["down"]]'` | `shot`: do this with the mouse first ([paper.md](engine/paper.md)) |
 | `--partly` | run although the graph uses something the engine doesn't have |
 
 ### In a web page
@@ -61,8 +61,8 @@ engine.load(json); engine.update(items); engine.on_change(f); engine.on_error(f)
 ### The window
 
 The window is Desmos's calculator: on the left the list, on the right the graph, with the same menus, fields, sliders, tables, keypad, undo and
-settings. What is there and what isn't, feature by feature, is in [same-list.md](same-list.md) (list, menus, files), [same-field.md](same-field.md)
-(formulas, typing, keypad) and [same-paper.md](same-paper.md) (graph and mouse). What Desmos's page leaves to its website works on files:
+settings. What is there and what isn't, feature by feature, is in [list.md](engine/list.md) (list, menus, files), [formulas.md](engine/formulas.md)
+(formulas, typing, keypad) and [paper.md](engine/paper.md) (graph and mouse). What Desmos's page leaves to its website works on files:
 
 | | |
 |---|---|
@@ -115,7 +115,7 @@ drawn and a picture that can't be had are named too. A mistake that Desmos
 reports as well ("Cannot add a point and a number") is no such error: the definition is in error, as it is there.
 
 Not there: simulations, points in space, `numberToString`, `directedAngleMarker`, `polygonInteriorDirectedAngles`,
-`polygonInteriorUndirectedAngles`, `distanceThreeD`. What is known to come out differently is in [same-values.md](same-values.md).
+`polygonInteriorUndirectedAngles`, `distanceThreeD`. What is known to come out differently is in [values.md](engine/values.md).
 
 What the window doesn't have is named in the four lists above; sound, Braille and the website's own parts (accounts, sharing) are left out on purpose.
 
@@ -225,7 +225,7 @@ network within 4e-12 after 60 steps of training.
 **Pictures**: nine states of the game, 1200 x 696, beside Chromium's screenshot: on average 0.4 to 0.8 of 255 off, 0.6 to 1.8% of the pixels by more than 8, 0.01 to 0.3% by more than 32 (edges of masks). The eight
 examples: 0.6 to 1.2 on average; there the letters differ a little, and Desmos's own mark in the corner is counted.
 
-**Small tests**, `cargo test`: 16,296 formulas with everything Desmos says of them ([same-values.md](same-values.md)), 1,560 older ones, 136 graphs with clicks, 52 actions with Desmos's answers; sliders; curves; the list and the window's mouse and
+**Small tests**, `cargo test`: 16,296 formulas with everything Desmos says of them ([values.md](engine/values.md)), 1,560 older ones, 136 graphs with clicks, 52 actions with Desmos's answers; sliders; curves; the list and the window's mouse and
 keys (the 136 graphs with clicks again with the list closed, open and at several widths, at 100, 125 and 150%); 138 rows of clicks and keys in the window, after which
 the graph's JSON is that of Desmos (`window.json`, asked by `tools/window-cases.mjs`).
 
@@ -234,7 +234,7 @@ Known to be different:
 - Random numbers (above).
 - Integrals have a method of their own: the last digits differ (`\int_{0}^{1}\frac{1}{\sqrt{x}}dx` is 2, in Desmos 1.9999999928).
 - `okhsv` at the very edge of the colours a screen has: up to 0.5 of 255 in one channel.
-- What is left on the graph paper is in [same-paper.md](same-paper.md): a label may take another of two equally empty places.
+- What is left on the graph paper is in [paper.md](engine/paper.md): a label may take another of two equally empty places.
 
 ## How fast
 

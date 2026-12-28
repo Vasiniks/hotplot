@@ -1,4 +1,4 @@
-//! What the mouse does on the graph paper, and the marks that shows. docs/same-paper.md says how a window uses it.
+//! What the mouse does on the graph paper, and the marks that shows. docs/engine/paper.md says how a window uses it.
 //! All places are in pixels of the graph, from its upper left corner.
 use crate::curves::Shape;
 use crate::frame::What;

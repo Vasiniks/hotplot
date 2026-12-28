@@ -26,6 +26,8 @@ The zip is `extension/hotplot-extension.zip` (`node build.mjs --zip`). Name and 
 
 **Category**: Developer Tools (Education fits, too)
 **Language**: English
+**Homepage**: https://github.com/Vasiniks/hotplot
+**Support**: https://github.com/Vasiniks/hotplot/issues
 
 **Pictures**
 - Icon: `extension/icons/128.png`
@@ -52,7 +54,7 @@ The zip is `extension/hotplot-extension.zip` (`node build.mjs --zip`). Name and 
 
 **Data usage**: tick *Website content* (the graph and the program, kept in the browser and sent nowhere), nothing else. Tick the three statements below it: nothing is sold, used for anything else, or used for credit.
 
-**Privacy policy**: the address of `privacy.html`, once it is on a public page.
+**Privacy policy**: https://github.com/Vasiniks/hotplot/blob/main/docs/privacy.md
 
 ## Distribution
 

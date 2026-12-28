@@ -1,6 +1,6 @@
 # Values: the same as in Desmos
 
-## For the lane that draws: `plots.rs`
+## What a drawing gets: `plots.rs`
 
 `Graph::plots(i) -> Vec<Plot>` tells what item `i` puts on the paper besides curves, points, shapes and pictures. Everything is worked out
 and in the units of the graph; no formula is left to look at. Several entries: a table has one per drawn column, a distribution or a test
@@ -23,7 +23,7 @@ names as an item's: `colorLatex`, `pointSize`, `pointOpacity`, `lineWidth`, `lin
 
 Checked with 348 plots against what Desmos's own sketches hold: `tests/plots.json`.
 
-## For the lane that lists
+## What the list shows
 
 All of it is text in LaTeX, rounded as Desmos rounds it.
 

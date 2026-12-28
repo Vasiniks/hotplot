@@ -1,44 +1,71 @@
-<img src="extension/icons/logo.svg" width="96" height="96" alt="">
+<p align="center"><img src="extension/icons/logo.svg" width="112" height="112" alt="Hotplot logo"></p>
 
-# Hotplot
+<h1 align="center">Hotplot</h1>
 
-Write Desmos graphs as readable files, and run them fast.
+<p align="center">Write Desmos graphs as code, and run them in a faster engine.</p>
 
-- **Language** (`.plot` files): names, folders, conditions, tables and actions instead of LaTeX inside JSON.
-- **Compiler**: `hotplot build` turns a project into the JSON that desmos.com loads. `hotplot import graph.json` goes the other way, for any graph.
-- **The same compiler in Rust**, for the browser and for speed: ten times as fast, the same graphs. See [docs/compiler.md](docs/compiler.md).
-- **Engine** (Rust): `hotplot-engine run` opens the same JSON in a program of its own that looks and works like Desmos, made for speed. See [docs/engine.md](docs/engine.md).
-- **Chrome extension**: both inside of desmos.com. *Code* puts an editor beside the graph, and each follows the other; *Engine* runs the graph in Hotplot's engine. See [docs/extension.md](docs/extension.md).
+<p align="center"><img src="extension/store/1-code.png" width="860" alt="A sunflower of 500 points on desmos.com, with its program beside it"></p>
 
 ```
-folder "Round"
-    var money = 4
-    canBuy = money >= price
+num turn = 137.5
+    slider: 130 to 145
+    step: 0.1
 
-    action buy
-        if canBuy
-            money -> money - price
+list seed = [1...500]
+list far = 0.42 * sqrt(seed)
+list turned = seed * turn * pi / 180
+
+list flower = far * (cos(turned), sin(turned))
+    show: yes
+    color: hsv(20 + 3.5 * far, 0.95, 0.55 + 0.045 * far)
 ```
 
-## Start
+Each line becomes one line in Desmos. Any graph can be turned into a program, too.
+
+| | |
+| --- | --- |
+| **Chrome extension** | Adds two buttons to desmos.com/calculator. *Code* puts an editor beside the graph, and each follows the other. *Engine* runs the graph in Hotplot's engine. [More](docs/extension.md) |
+| **Language** | Full names, functions with several steps, conditions, tables, and parts to use many times. [Manual](plugin/skills/hotplot/SKILL.md), [why it is as it is](docs/design.md) |
+| **Compiler** | From a program to a graph and back, on the command line. [More](docs/compiler.md) |
+| **Engine** | Loads the JSON of any Desmos graph and runs it without Desmos, in a window or in the browser. No 3D and no simulations. [More, with measured speed](docs/engine.md) |
+
+## The extension
+
+Wants [Node](https://nodejs.org) 24 and [Rust](https://rustup.rs).
 
 ```
-cargo install --locked --path compiler                   hotplot: check, build, tidy, import ...
-cargo install --locked --path engine                     hotplot-engine: runs a graph, and draws it into a file
-cd plugin/skills/hotplot/examples/catch-the-star         the tutorial project, a small game: read main.plot first
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.131 --locked
+node engine/web/build.mjs
+node compiler/web/build.mjs
+cd extension
+npm ci --ignore-scripts
+npm run build
+```
+
+Then open `chrome://extensions`, switch on *Developer mode*, press *Load unpacked* and choose `extension/dist`.
+
+## The command line
+
+```
+cargo install --locked --path compiler
+cargo install --locked --path engine
+cd plugin/skills/hotplot/examples/catch-the-star
 hotplot build
 hotplot-engine run graph.txt
 ```
 
-`python -m hotplot` takes the same commands and needs only Python 3.10 (Pillow to import graphs with pictures in them); `python -m hotplot play` opens the playground.
+This builds a small game and opens it. `hotplot import graph.json` turns a graph into a program.
 
-## Manual
+## With Claude Code
 
-[One page](plugin/skills/hotplot/SKILL.md) has the rules and the way to check a program. It names seven more, one for each subject, to be opened when needed, and complete examples. [docs/design.md](docs/design.md) says why the language is as it is.
-
-The manual is also a skill for Claude Code, so that Claude writes `.plot` files that work:
+The manual is also a skill, so that Claude writes programs that work:
 
 ```
-claude plugin marketplace add Vasiniks/hotplot            or the path of a checkout
+claude plugin marketplace add Vasiniks/hotplot
 claude plugin install hotplot@hotplot
 ```
+
+---
+
+[Privacy](docs/privacy.md). Hotplot is not made by or connected with Desmos Studio PBC. Whose work is in the extension: [third-party.txt](extension/third-party.txt).

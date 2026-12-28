@@ -58,7 +58,7 @@ seen and looked at, without such a test.
 | copy, cut, paste | | there, with the system's clipboard |
 | the keypad | slides in; list and graph end above it | there |
 
-What happens inside a formula is in [same-field.md](same-field.md).
+What happens inside a formula is in [formulas.md](formulas.md).
 
 ## Sliders, tables, actions
 
@@ -100,5 +100,5 @@ What happens inside a formula is in [same-field.md](same-field.md).
 
 ## The graph beside it
 
-The mouse on the paper is in [same-paper.md](same-paper.md). The box of a grey point that was clicked has the button that puts the point into the list: there, compared.
+The mouse on the paper is in [paper.md](paper.md). The box of a grey point that was clicked has the button that puts the point into the list: there, compared.
 Typing into labels that can be changed: **not there**; they are drawn.

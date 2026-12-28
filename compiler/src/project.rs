@@ -1,4 +1,4 @@
-//! A project: the files that make one graph (docs/project.md).
+//! A project: the files that make one graph (plugin/skills/hotplot/manual/projects.md).
 //!
 //! ```text
 //! project.json    what is special here                  names.txt    names and folders for taking a graph over (names.rs)
