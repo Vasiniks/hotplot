@@ -198,16 +198,6 @@ fn plain_number(s: &str) -> Option<Number> {
     text.parse().ok()
 }
 
-/// a value that came from another reader, with its numbers as Python writes them
-pub fn plain(value: Value) -> Value {
-    match value {
-        Value::Number(n) => Value::Number(plain_number(n.as_str()).unwrap_or(n)),
-        Value::Array(xs) => Value::Array(xs.into_iter().map(plain).collect()),
-        Value::Object(o) => Value::Object(o.into_iter().map(|(k, v)| (k, plain(v))).collect()),
-        other => other,
-    }
-}
-
 /// `a == b` as Python sees it: 1, 1.0 and True are the same, and the order of keys says nothing
 pub fn equal(a: &Value, b: &Value) -> bool {
     match (a, b) {

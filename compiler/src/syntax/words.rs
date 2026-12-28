@@ -104,10 +104,6 @@ pub fn gives_way(word: &str) -> bool {
     is_fragile(word) || OWN.contains(&word)
 }
 
-pub fn color(word: &str) -> Option<&'static str> {
-    COLORS.iter().find(|(name, _)| *name == word).map(|(_, code)| *code)
-}
-
 pub fn other_word(word: &str) -> Option<&'static str> {
     OTHER_WORDS.iter().find(|(w, _)| *w == word).map(|(_, say)| *say)
 }

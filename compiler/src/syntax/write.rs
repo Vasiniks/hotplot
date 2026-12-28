@@ -7,7 +7,7 @@ use crate::declaration::{Decl, Field, Kind, Var};
 use crate::json;
 use crate::python::{head, len, repr, rstrip, strip};
 use crate::room;
-use crate::tree::{self, Binds, Node, Piece, Sign, Str, Tree, compare, each, names_in, word};
+use crate::tree::{self, Binds, Node, Piece, Sign, Str, Tree, compare, each, names_in};
 use Node::*;
 use serde_json::Value;
 
@@ -235,7 +235,7 @@ fn put(x: &Tree, out: &mut String) {
             }
         }
         For(a, binds) | With(a, binds) => {
-            put_in(a, LOGIC, out);
+            put_in(&unmatched(a), LOGIC, out);
             out.push(' ');
             out.push_str(bind_word(x));
             for (n, (name, v)) in binds.iter().enumerate() {
@@ -351,7 +351,7 @@ fn tall(x: &Tree, base: usize, col: usize) -> String {
             let word = bind_word(x);
             let far = inner + word.len() + 1;
             let binds: Vec<String> = binds.iter().map(|(n, v)| format!("{n} = {}", show_at(v, 10, far, far + len(n) + 3))).collect();
-            format!("{}{pad}{word} {}", show_at(a, LOGIC, base, col), binds.join(&format!(",{}", line(far))))
+            format!("{}{pad}{word} {}", show_at(&unmatched(a), LOGIC, base, col), binds.join(&format!(",{}", line(far))))
         }
         _ => flat(x),
     }
@@ -723,6 +723,11 @@ fn no_value(x: &Tree, whole: bool) -> Option<&Tree> {
         let keys = cases.iter().flat_map(|(keys, _)| keys).chain([of]).find_map(|y| no_value(y, false));
         return keys.or_else(|| cases.iter().map(|(_, v)| v).chain(other).find_map(|v| no_value(v, true)));
     }
+    if let With(a, binds) = &**x
+        && whole
+    {
+        return no_value(a, true).or_else(|| binds.iter().find_map(|(_, v)| no_value(v, false)));
+    }
     let mut found = None;
     each(x, |y| if found.is_none() && matches!(**y, Set(..) | Keep(..) | Add(..) | Match(..)) { found = Some(y) });
     found
@@ -851,7 +856,3 @@ fn write_from(ds: &[Decl], at: usize) -> Result<String, String> {
     Ok(out + "\n")
 }
 
-/// yes as a value, for a formula
-pub fn yes_word(yes: bool) -> Tree {
-    word(if yes { "yes" } else { "no" })
-}

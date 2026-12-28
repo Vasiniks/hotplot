@@ -104,9 +104,9 @@ def call(q):
         if do == "compile":
             return compiled(q["files"], main)
         if do == "back":
-            return write_back(q["files"], main, q["before"], q["after"])
+            return roomy(write_back, q["files"], main, q["before"], q["after"])
         if do == "import":
-            return taken_over(q["graph"])
+            return roomy(taken_over, q["graph"])
         if do == "tidy":
             return {"text": roomy(tidy, q["text"]) if q.get("types") is None else roomy(tell_types, q["text"], bool(q["types"]))}
         if do == "from_desmos":

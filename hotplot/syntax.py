@@ -1658,7 +1658,7 @@ def flat(x):
         s = " else ".join(f"if {show(c, LOGIC)} then {show(v, LOGIC)}" for c, v in x[1])
         return s if x[2] is None else s + " else " + show(x[2], LOGIC)
     if k in ("for", "with"):
-        return show(x[1], LOGIC) + f" {k} " + ", ".join(f"{n} = {show(v, 1)}" for n, v in x[2])
+        return show(unmatched(x[1]), LOGIC) + f" {k} " + ", ".join(f"{n} = {show(v, 1)}" for n, v in x[2])
     raise ValueError(f"not a value: {x!r}"[:200])
 
 
@@ -1707,7 +1707,7 @@ def tall(x, base, col):
         return gap.join(out)
     if k in ("for", "with"):
         far = inner + len(k) + 1
-        return show(x[1], LOGIC, base, col) + pad + k + " " + (",\n" + " " * far).join(
+        return show(unmatched(x[1]), LOGIC, base, col) + pad + k + " " + (",\n" + " " * far).join(
             f"{n} = " + show(v, 1, far, far + len(n) + 3) for n, v in x[2])
     return flat(x)
 
@@ -1941,7 +1941,7 @@ def write_part(d, at):
 
 def is_curve(tokens):
     """y = ..., x = ...: Desmos draws it; r = ... with theta in it, too"""
-    first, second = [t[1] for t in tokens[:2]]
+    first, second = [*[t[1] for t in tokens[:2]], "", ""][:2]
     return second == "=" and (first in ("x", "y") or first == "r" and any(t[1] == "theta" for t in tokens))
 
 

@@ -95,9 +95,10 @@ pub fn resolve(decls: &mut [Decl]) -> Told {
             bad.push((group.at, format!("the {} {n} has the name of a definition ({})", group.kind.word(), decls[other].at)));
         }
     }
+    let names: Names = names.into_keys().collect();
     for (at, d) in decls.iter_mut().enumerate() {
         let own = d.params().to_vec();
-        let mut w = Resolve { groups: &groups, said: vec![] };
+        let mut w = Resolve { groups: &groups, names: &names, said: vec![] };
         let fields = d.fields.values_mut().filter_map(|v| if let Field::Tree(x) = v { Some(x) } else { None });
         for x in d.body.iter_mut().chain(fields) {
             *x = w.go(x, &own);
@@ -113,6 +114,8 @@ fn near(name: &str, names: &[Str]) -> String {
 
 struct Resolve<'a> {
     groups: &'a Groups,
+    /// what else is defined
+    names: &'a Names,
     said: Vec<String>,
 }
 
@@ -145,7 +148,8 @@ impl Resolve<'_> {
             Set(path, v) if path.contains('.') => {
                 let (group, part) = path.split_once('.').unwrap_or((path, ""));
                 if !is_group(&group.into()) {
-                    self.said.push(format!("nothing is called {group}"));
+                    let is_value = self.names.contains(group);
+                    self.said.push(if is_value { format!("{group} has no {part}: it is not a record") } else { format!("nothing is called {group}") });
                     return Tree::new(Group(vec![]));
                 }
                 let n = self.name(group, part);

@@ -4,13 +4,13 @@ python tests/same.py                  asks both everything below, and shows wher
 python tests/same.py made docs        only these groups
 python tests/same.py --without back   without these requests
 python tests/same.py --web            asks the browser build (node web/build.mjs)
-python tests/same.py --big FOLDER     and a large project as well (only read)
-python tests/same.py --record         writes tests/answers.json, which `cargo test` replays without Python
+python tests/same.py --big FOLDER     and a large project as well (only read; without its hooks, extraNames and builds)
+python tests/same.py --record         writes tests/answers.json, which `cargo test` replays without Python: some of everything
 
 Groups: examples (the playground's, example/), docs (the blocks in the documentation), tests (every program and graph that
 the Python tests touch), made (all of those with random mistakes in them), graphs (the graphs they make, taken over, and with
-random changes in them), back (such changes written back into the programs), deep (brackets in brackets)."""
-import base64
+random changes in them), back (such changes written back into the programs), deep (brackets in brackets), commands (the
+command line: what it says, the number it ends with, and the files it leaves)."""
 import contextlib
 import hashlib
 import io
@@ -18,15 +18,18 @@ import json
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-GROUPS = ["examples", "docs", "tests", "made", "graphs", "back", "deep"]
+GROUPS = ["examples", "docs", "tests", "made", "graphs", "back", "deep", "commands"]
+PROGRAMS, EXE = Path(os.environ.get("HOTPLOT_PROGRAMS") or HERE.parent / "target" / "release"), ".exe" if os.name == "nt" else ""
 LONG = 1500                                                    # a recorded answer that is longer is only its sha1
 
 if os.environ.get("PYTHONHASHSEED") != "0":                    # some mistakes are told in the order of a set
@@ -35,6 +38,7 @@ sys.modules["PIL"] = None                                      # the Python impo
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 from hotplot import project, service, syntax  # noqa: E402
+from hotplot.__main__ import main  # noqa: E402
 from hotplot.playground import EXAMPLES  # noqa: E402
 
 
@@ -47,11 +51,19 @@ def files_in(folder):
     out = {}
     for p in sorted(Path(folder).rglob("*")):
         name = p.relative_to(folder).as_posix()
-        if name.endswith(".plot") or name in ("project.json", "names.txt"):
+        if name.endswith(".plot") or name in ("project.json", "names.txt", "memory.json", "graph.json"):
             out[name] = p.read_bytes().decode("utf-8", "replace").replace("\r\n", "\n")
         elif name.startswith("pictures/") and p.is_file():
             out[name] = project.data_address(name, p.read_bytes())
     return out
+
+
+def big_project(folder):
+    """one that may use what only Python can do: compared without that"""
+    files = files_in(folder)
+    settings = json.loads(files.get("project.json", "{}"))
+    files["project.json"] = dump({k: v for k, v in settings.items() if k not in ("hooks", "extraNames", "builds")})
+    return asks_of(files)
 
 
 def names_of(files):
@@ -261,6 +273,60 @@ def deep():
         yield {"do": "from_desmos", "text": r"\left(" * n + "a" + r"\right)" * n}
 
 
+def commands(seed=4):
+    """rows of commands, one after the other in the folder of a project"""
+    r = random.Random(seed)
+    small = [{"main.plot": q["files"]["main.plot"], **{k: v for k, v in q["files"].items() if k in ("project.json", "names.txt") or k.startswith("pictures/")}}
+             for g in (examples, docs) for q in g() if q["do"] == "compile"]
+    projects = [files_in(ROOT / "example"), *small]
+    projects += [{**f, "main.plot": broken(f["main.plot"], r)} for f in r.sample(small, min(20, len(small)))]
+    for files in projects:
+        names = names_of(files)
+        rows = [["check"], ["check", "--strict", "."], ["types"], ["explain", names[0]], ["explain", names[-1], "."], ["build", ".", "--out", "one"], ["build", "--old-names", "--only-graph"],
+                ["tidy", "main.plot"], ["tidy", "--no-types", "main.plot"], ["build", "--out", "two", "."], ["differ", "one/graph.txt", "two/graph.txt"], ["tidy", "."], ["tidy", "--types", "."],
+                ["check", "--strict"], ["tidy", "--types", "main.plot"], ["import", "two/graph.txt", "new"], ["import", "two/graph.txt", "new", "--draft"], ["check", "new"], ["build", "new"],
+                ["differ", "--normal", "two/graph.txt", "new/graph.txt"], ["import", "two/graph.txt", "."]]
+        yield {"do": "commands", "files": files, "rows": rows}
+    drawing = {"main.plot": "a = 1\n(a, 2)\n", "b/project.json": '{"oops": 1, "about": 2}', "c/project.json": '{"output": "../graphs/c.json", "root": ".."}', "c/main.plot": "a = 1\nb = c\n",
+               "out/about.txt": "graphs", "d/project.json": '{"output": "out/d.json", "root": ".."}', "d/main.plot": 'var a = 1\n"dot": (a, 1)\n'}
+    yield {"do": "commands", "files": drawing, "rows": [["check", "b"], ["build", "c"], ["build", "d"], ["explain", "dot", "d"], ["explain", "dott", "d"], ["differ", "out/d.json", "out/d.json"],
+                                                       ["import", "out/d.json", "e/f"], ["build", "e/f/../f"], ["tidy", "d"]]}
+
+
+def run_commands(q, run):
+    """what is said, and the files that are there afterwards"""
+    folder = Path(tempfile.gettempdir(), "hotplot-same")       # paths are told, so both work in the same one
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    before = os.getcwd()
+    os.chdir(folder)
+    try:
+        project.lay_out(q["files"], ".")
+        is_there = lambda name: not name.endswith((".txt", ".json")) or os.path.exists(name)  # noqa: E731
+        said = [[row, *run(row)] for row in q["rows"] if all(map(is_there, row))]        # a broken program has made no graph
+        files = {p.relative_to(folder).as_posix(): p.read_bytes().decode("utf-8", "backslashreplace") for p in sorted(folder.rglob("*")) if p.is_file()}
+    finally:
+        os.chdir(before)
+    return {"said": said, "files": files}
+
+
+def python_command(args):
+    out, err, code = io.StringIO(), io.StringIO(), 0
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            main(args)
+        except SystemExit as e:
+            code = e.code if isinstance(e.code, int) else int(e.code is not None)
+            if isinstance(e.code, str):
+                print(e.code, file=err)
+    return out.getvalue(), err.getvalue(), int(code)
+
+
+def rust_command(args):
+    done = subprocess.run([PROGRAMS / ("hotplot" + EXE), *args], capture_output=True)
+    return done.stdout.decode(), done.stderr.decode(), done.returncode
+
+
 class Rust:
     def __init__(self, web=False, build=True):
         self.web = web
@@ -268,23 +334,32 @@ class Rust:
             self.p = subprocess.Popen(["node", str(HERE / "requests.mjs")], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
             return
         if build:
-            subprocess.run(["cargo", "build", "--release", "--quiet", "--example", "requests"], cwd=HERE.parent, check=True)
-        exe = HERE.parent / "target" / "release" / "examples" / ("requests.exe" if os.name == "nt" else "requests")
-        self.p = subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            subprocess.run(["cargo", "build", "--release", "--quiet", "--example", "requests", "--bin", "hotplot"], cwd=HERE.parent, check=True)
+        self.p = subprocess.Popen([PROGRAMS / "examples" / ("requests" + EXE)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
     def call(self, q):
+        if q["do"] == "commands":
+            return dump(run_commands(q, rust_command))
         self.p.stdin.write(json.dumps(q).encode() + b"\n")
         self.p.stdin.flush()
         return self.p.stdout.readline().decode().rstrip("\n")
 
 
 def python(q):
+    if q["do"] == "commands":
+        return run_commands(q, python_command)
     with contextlib.redirect_stderr(io.StringIO()):
         return service.call(q)
 
 
 def is_crash(answer):
     return str(answer.get("error", "")).startswith("The compiler itself failed")
+
+
+def is_too_long(answer):
+    """how much room there is for brackets in brackets isn't the same in both, and who notices first tells the place"""
+    said = answer.get("error") or "".join(m["text"] for m in answer.get("mistakes", ()))
+    return "too long: give its parts names of their own" in said
 
 
 def difference(a, b, at=""):
@@ -304,11 +379,27 @@ def difference(a, b, at=""):
     return at, a, b
 
 
+def record(seed=5):
+    """tests/answers.json: a line for each request, with its answer"""
+    r, rows = random.Random(seed), []
+    for group, most in (("examples", 1000), ("docs", 1000), ("tests", 3000), ("made", 2000), ("graphs", 400), ("back", 400), ("deep", 60)):
+        asks = {dump(q): q for q in globals()[group]()}
+        asks = [q for text, q in asks.items() if len(text) < (100_000 if group == "examples" else 6000)]
+        for q in asks if len(asks) <= most else r.sample(asks, most):
+            answer = python(q)
+            if not is_crash(answer):
+                text = dump(answer)
+                rows.append(dump([q, answer if len(text) < LONG or q["do"] == "words" else "sha1 " + hashlib.sha1(text.encode()).hexdigest()]))
+    text = "[\n" + ",\n".join(rows) + "\n]\n"
+    (HERE / "answers.json").write_text(text, "utf-8", newline="\n")
+    print(f"{len(rows)} answers, {len(text.encode()) >> 10} KB")
+
+
 def compare(groups, big=None, skip=(), web=False, show=15):
-    rust, wrong, counts, spent = Rust(web), [], {}, [0, 0]
+    rust, wrong, counts, spent = Rust(web, "HOTPLOT_PROGRAMS" not in os.environ), [], {}, [0, 0]
     every = {g: globals()[g] for g in groups}
     if big:
-        every["big"] = lambda: [{"do": "compile", "files": files_in(big)}]
+        every["big"] = lambda: big_project(big)
     for group, asks in every.items():
         n = same = crashed = 0
         for q in asks():
@@ -330,7 +421,7 @@ def compare(groups, big=None, skip=(), web=False, show=15):
             r = json.loads(text)
             if is_crash(p):
                 crashed += 1
-            elif dump(p) == text or q["do"] == "words" and p == r:
+            elif dump(p) == text or q["do"] == "words" and p == r or group == "deep" and is_too_long(p) and is_too_long(r):
                 same += 1
             else:
                 wrong.append((group, q, p, r))
@@ -349,6 +440,8 @@ def compare(groups, big=None, skip=(), web=False, show=15):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
+    if "--record" in args:
+        sys.exit(record())
     big = args.pop(args.index("--big") + 1) if "--big" in args else None
     skip = args.pop(args.index("--without") + 1).split(",") if "--without" in args else ()
     sys.exit(0 if compare([a for a in args if a in GROUPS] or ([] if big else GROUPS), big, skip, "--web" in args) else 1)

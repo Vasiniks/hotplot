@@ -97,6 +97,25 @@ pub enum Node {
 }
 use Node::*;
 
+thread_local! {
+    static NOTHING: Tree = Rc::new(Word(""));
+}
+
+/// A sum of many parts goes one by one, from the outside in: each part inside the last would need its own step of the stack
+impl Drop for Node {
+    fn drop(&mut self) {
+        let Op(_, a, ..) = self else { return };
+        if !matches!(**a, Op(..)) {
+            return;
+        }
+        let Ok(nothing) = NOTHING.try_with(Rc::clone) else { return };
+        let mut next = std::mem::replace(a, nothing.clone());
+        while let Some(Op(_, a, ..)) = Rc::get_mut(&mut next) {
+            next = std::mem::replace(a, nothing.clone());
+        }
+    }
+}
+
 pub fn num(s: &str) -> Tree {
     Rc::new(Num(s.into()))
 }
@@ -233,7 +252,7 @@ pub fn over(x: &Tree, f: &mut dyn FnMut(&Tree) -> Tree) -> Tree {
 /// `over` with an f that can fail
 pub fn try_over<E>(x: &Tree, f: &mut dyn FnMut(&Tree) -> Result<Tree, E>) -> Result<Tree, E> {
     let Some(_room) = room::enter() else { return Ok(x.clone()) };
-    let mut all = |xs: &[Tree], f: &mut dyn FnMut(&Tree) -> Result<Tree, E>| xs.iter().map(f).collect::<Result<Vec<_>, _>>();
+    let all = |xs: &[Tree], f: &mut dyn FnMut(&Tree) -> Result<Tree, E>| xs.iter().map(f).collect::<Result<Vec<_>, _>>();
     let maybe = |x: &Option<Tree>, f: &mut dyn FnMut(&Tree) -> Result<Tree, E>| x.as_ref().map(f).transpose();
     let bound = |binds: &Binds, f: &mut dyn FnMut(&Tree) -> Result<Tree, E>| binds.iter().map(|(n, v)| Ok((n.clone(), f(v)?))).collect::<Result<Vec<_>, E>>();
     Ok(Rc::new(match &**x {

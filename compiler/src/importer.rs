@@ -14,10 +14,11 @@ use crate::fragile::is_fragile;
 use crate::graphs::{FORMULAS, Kinds, functions, is_truthy, items, labels, picture_in, spots, text_of};
 use crate::json::{self, Object, dump, dump_ascii, dump_indented};
 use crate::load::load;
+use crate::parts::all_of;
 use crate::names::{NameTable, Place, desmos, guess, guess_local};
 use crate::project::{Memory, Project, Texts, data_address};
 use crate::python::repr;
-use crate::shorten::shorten_all;
+use crate::shorten::{sayable, shorten_all};
 use crate::short::{actions_of, expand_all};
 use crate::steps::{endless, late};
 use crate::syntax::{self, BUILTINS, COLORS, is_block, is_reserved, write, write_one};
@@ -355,8 +356,13 @@ impl<'a> Taker<'a> {
 
     /// a formula with the names of the source
     pub fn told(&mut self, key: &Str, x: &Tree, params: &[Str], old: Option<&Str>) -> Tree {
+        self.told_as(key, x, params, old, false)
+    }
+
+    /// drawn: its comparison is the curve itself
+    fn told_as(&mut self, key: &Str, x: &Tree, params: &[Str], old: Option<&Str>, drawn: bool) -> Tree {
         let is_strange = |y: &Tree| matches!(&**y, Node::Builtin(f, ..) if !BUILTINS.contains(&&**f) && !is_fragile(f));
-        let own = if any(x, is_strange) { None } else { self.names_of(key, x, params, old) };
+        let own = if !any(x, is_strange) && sayable(x, drawn) { self.names_of(key, x, params, old) } else { None };
         let (x, own) = match own {
             Some(own) => (x.clone(), own),
             None => {
@@ -586,7 +592,7 @@ impl<'a> Taker<'a> {
             let title = self.item_name(e, if does { "action" } else { "drawing" }, "");
             let mut d = blank(if does { Kind::Action } else { Kind::Draw });
             let until: Str = format!("id {id}").into(); // what it is known by until its formula is told
-            let body = if does { self.doing(&until, &x, &[], None) } else { self.told(&until, &x, &[], None) };
+            let body = if does { self.doing(&until, &x, &[], None) } else { self.told_as(&until, &x, &[], None, true) };
             d.nameless = does;
             d.name = Some(title).filter(|title| !title.is_empty()).or_else(|| does.then(|| format!("nameless {id}").into()));
             let known_by = d.name.as_ref().map_or_else(|| format!("#{}", &sha1_hex(&tree::repr(&body))[..12]), |name| name.to_string());
@@ -947,7 +953,6 @@ fn put_together(slots: Vec<Slot>, decls: &[Decl], dot: &Dot, short: bool) -> Vec
 /// a file for each folder of the graph
 fn files_by_folder(places: &[(&Object, Str)]) -> Result<IndexMap<String, Vec<Slot>>> {
     let (mut files, mut file): (IndexMap<String, Vec<Slot>>, String) = (IndexMap::new(), START.into());
-    let folders: HashSet<&str> = places.iter().filter(|(e, _)| text_of(e, "type") == "folder").map(|(e, _)| text_of(e, "id")).collect();
     let mut here: Option<&str> = None;
     for (n, (e, _)) in places.iter().enumerate() {
         let (id, home) = (text_of(e, "id"), text_of(e, "folderId"));
@@ -960,7 +965,7 @@ fn files_by_folder(places: &[(&Object, Str)]) -> Result<IndexMap<String, Vec<Slo
             files.entry(file.clone()).or_default().push(Slot::One(n));
         } else {
             let into = files.get_mut(&file).and_then(|slots| slots.iter_mut().find_map(|slot| if let Slot::Folder(_, items) = slot { Some(items) } else { None }));
-            match into.filter(|_| here == Some(home) || !folders.contains(home)) {
+            match into.filter(|_| here == Some(home)) {
                 Some(items) => items.push(Slot::One(n)),
                 None => return Err(Refused(format!("item {id} stands apart from its folder: Desmos never writes that"))),
             }
@@ -1027,7 +1032,17 @@ pub struct Imported {
     pub files: Texts,
     pub said: Vec<String>,
     /// 1: names are missing and nothing is to be written; 2: the files give another graph
-    pub wrong: i32,
+    pub wrong: u8,
+}
+
+/// {table: names of its rows} in the source that was there, {its file: text}: a graph can't hold them
+pub fn rows_of(sources: &[(String, String)]) -> HashMap<Str, Vec<Str>> {
+    let mut out = HashMap::new();
+    // a source that can't be read is being replaced
+    for decls in sources.iter().filter_map(|(file, text)| syntax::read(text, &file.as_str().into()).ok()) {
+        out.extend(all_of(&decls).into_iter().filter_map(|d| Some((d.name.clone()?, d.rows.clone().filter(|rows| !rows.is_empty())?))));
+    }
+    out
 }
 
 /// a graph as a program. project: names.txt, project.json; draft: also when names are missing

@@ -509,6 +509,11 @@ fn as_ticker(row: &str) -> String {
     row.into()
 }
 
+/// the text in the standard layout. types: write them in front of every name (true), take them away (false), or leave them
+pub fn retold(text: &str, types: Option<bool>, file: &str) -> Result<String> {
+    types.map_or_else(|| tidy(text, file), |on| tell_types(text, on, file))
+}
+
 /// the text in the standard layout
 pub fn tidy(text: &str, file: &str) -> Result<String> {
     // what can't be told in this layout stays as it is

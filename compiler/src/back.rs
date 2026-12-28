@@ -26,7 +26,8 @@ type At = (String, usize);
 /// a program with one file changed: the file, its new text, the line of the declaration in it
 type Attempt = (String, String, usize);
 /// the ways a change could be written, each made when the ones before it were wrong
-type Ways<'b> = Vec<Box<dyn FnOnce() -> Attempt + 'b>>;
+type Ways<'b> = Vec<Way<'b>>;
+type Way<'b> = Box<dyn FnOnce() -> Attempt + 'b>;
 
 /// A program with the graph it makes, and where in it each item stands
 struct Source {
@@ -115,8 +116,8 @@ struct Block {
 enum Why {
     Said(String),
     Mistake(Mistake),
-    /// no declaration starts in this line
-    NoLine,
+    /// there are no words for it
+    Wordless,
 }
 
 impl From<Mistake> for Why {
@@ -139,7 +140,7 @@ impl Block {
     fn new(text: &str, line: usize) -> Try<Self> {
         let rows: Vec<&str> = text.split('\n').collect();
         let every = all_lines(&lines_of(text, &"".into())?);
-        let here = every.iter().position(|x| x.number == line).ok_or(Why::NoLine)?;
+        let here = every.iter().position(|x| x.number == line).ok_or(Why::Wordless)?;
         let x = &every[here];
         // the last row that belongs to what stands before a line
         let end = |n: usize| {
@@ -189,7 +190,7 @@ fn written(d: &Decl, at: usize) -> Try<String> {
     if d.is(Kind::Folder) {
         d.items.clear();
     }
-    write_one(&d, at).map_err(Why::Said)
+    write_one(&d, at).map_err(|_| Why::Wordless)
 }
 
 /// the new rows with the comment that stood behind the old one
@@ -402,7 +403,7 @@ impl<'a> Back<'a> {
             }
             Err(Why::Said(said)) => reason = said,
             Err(Why::Mistake(m)) => reason = m.message,
-            Err(Why::NoLine) => {}
+            Err(Why::Wordless) => {}
         }
         let Some((new, mine, place)) = right else { return self.left.push(json!({"id": id, "why": reason})) };
         self.ids.extend(mine.filter(|mine| **mine != *id).map(|mine| (id.into(), mine)));
@@ -461,7 +462,12 @@ impl<'a> Back<'a> {
 
     fn change(&self, id: &str) -> Try<Ways<'_>> {
         let (file, line) = self.place(id)?;
-        let titled = |d: &Decl| Decl { name: self.source.titles.get(id).unwrap_or(&d.name).clone(), ..d.clone() };
+        // with its title, which the graph doesn't know; what has got a name of its own needs none
+        let titled = |d: &Decl| {
+            let title = self.source.titles.get(id).unwrap_or(&d.name);
+            let has_title = d.is(Kind::Draw) || d.nameless && title.as_ref().is_some_and(|title| !title.is_empty());
+            Decl { name: if has_title { title.clone() } else { d.name.clone() }, ..d.clone() }
+        };
         match (self.told[0].get(id), self.told[1].get(id)) {
             (Some(old), Some(new)) => self.patched(&file, line, &titled(old), &titled(new)),
             _ => why(CANNOT),
@@ -522,6 +528,12 @@ impl<'a> Back<'a> {
             block.head = with_note(&above, first.collect());
             self.put(file, &block, does)
         };
+        if old.is(Kind::Draw) && new.is(Kind::Define) {
+            // it has got a name: a type in front, too
+            let bare = with_word("", file);
+            let typed = self.word_with(file, &bare.1, line).map(|word| with_word(&format!("{word} "), file));
+            return Ok(typed.into_iter().chain([bare]).map(|way| Box::new(|| way) as Way).collect());
+        }
         let as_it_is = with_word(&said, file);
         let mut out: Ways = vec![Box::new(|| as_it_is)];
         if !said.is_empty() {
@@ -611,7 +623,7 @@ impl<'a> Back<'a> {
         let (pad, _, plain) = head_parts(new[0]);
         let word = self.word_with(file, &with_head(format!("{pad}{plain}")).1, line).filter(|word| word != "action" && !word.is_empty());
         let ways = word.map(|word| with_head(format!("{pad}{word} {plain}"))).into_iter().chain([with_head(new[0].into())]);
-        Ok(ways.map(|way| Box::new(|| way) as Box<dyn FnOnce() -> Attempt>).collect())
+        Ok(ways.map(|way| Box::new(|| way) as Way).collect())
     }
 }
 

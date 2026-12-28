@@ -66,8 +66,8 @@ pub struct Settings {
     pub formula_notes: Option<String>,
     /// other versions of the graph, made by programs
     pub builds: Vec<Value>,
-    /// a Python file that changes the graph
-    pub hooks: Option<String>,
+    /// what it uses that only Python can do: "hooks" (a file with functions) or "extraNames" (regular expressions)
+    pub python: Option<&'static str>,
 }
 
 const KNOWN: [&str; 9] = ["output", "root", "graphNames", "webPictures", "formulaNotes", "builds", "extraNames", "hooks", "about"];
@@ -88,7 +88,7 @@ impl Settings {
             web_pictures: text("webPictures").unwrap_or_default(),
             formula_notes: given("formulaNotes"),
             builds: own.get("builds").and_then(Value::as_array).cloned().unwrap_or_default(),
-            hooks: given("hooks"),
+            python: ["hooks", "extraNames"].into_iter().find(|key| is_truthy(own.get(*key))),
         })
     }
 }

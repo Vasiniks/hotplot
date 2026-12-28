@@ -1,7 +1,7 @@
 //! What Desmos has for yes/no values -> the short forms of the source, for an imported graph: short.rs the other way round.
 use crate::declaration::{Decl, Field, Kind, Var};
 use crate::room;
-use crate::short::{Env, Expand, Flags, held, is_logic, is_plain, is_small};
+use crate::short::{Env, Expand, Flags, Held, held, is_logic, is_plain, is_small};
 use crate::syntax::bind;
 use crate::tree::{Binds, Names, Node, Sign, Str, Tree, compare, num, over, repr, set, when, word};
 use Node::*;
@@ -164,6 +164,14 @@ fn matching(x: &Tree, does: bool) -> Tree {
         With(a, binds) if does => Tree::new(With(matching(a, true), binds.clone())),
         _ => x.clone(),
     }
+}
+
+/// Does a formula of Desmos mean the same in Hotplot? Not [1, 2 < 3], where Desmos sees a mistake and Hotplot a yes/no value.
+pub fn sayable(x: &Tree, drawn: bool) -> bool {
+    let (none, env) = (Flags::new(&Held::new(), Names::new(), &Held::new()), Env::new());
+    let mut back = Expand::new(&none);
+    let is_same = back.whole(x, &env, drawn) == *x || back.whole(&Shorten { flags: &none }.whole(x, &env, drawn, false), &env, drawn) == *x;
+    is_same && back.strange.is_none()
 }
 
 /// the short forms in all declarations (the ticker, too), wherever they give exactly the same formula back; conditions: those

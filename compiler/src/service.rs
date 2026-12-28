@@ -26,7 +26,7 @@ use crate::project::{Project, Texts};
 use crate::python::{split_lines, strip};
 use crate::signs::{GREEK, SIGNS, letters};
 use crate::syntax::{BUILTINS, COLORS, Mistake, OWN, SYNTAX, TYPES, WORDS, write_one};
-use crate::tidy::{tell_types, tidy, types_into};
+use crate::tidy::{retold, tidy, types_into};
 use crate::tree::{Names, Node, Str, Tree, is_action, rename};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -83,7 +83,8 @@ pub fn answer(q: &Value) -> Value {
     };
     done.unwrap_or_else(|wrong| match wrong {
         Wrong::Refused(Refused(message)) => json!({"error": message}),
-        Wrong::Mistake(m) => json!({"error": m.message, "line": Some(m.line).filter(|&line| line > 0)}),
+        Wrong::Mistake(m) if m.line == 0 => json!({"error": m.message}),
+        Wrong::Mistake(m) => json!({"error": m.message, "line": m.line}),
     })
 }
 
@@ -197,18 +198,7 @@ fn imported(graph: Object) -> Answer {
 }
 
 fn tidied(text: &str, types: Option<bool>) -> Answer {
-    let mut wrong = None;
-    let done = roomy(|| {
-        let done = types.map_or_else(|| tidy(text, MAIN), |on| tell_types(text, on, MAIN));
-        done.or_else(|m| {
-            wrong = Some(m);
-            Ok(String::new())
-        })
-    });
-    match wrong {
-        Some(m) => Err(m.into()),
-        None => Ok(json!({"text": done?})),
-    }
+    Ok(json!({"text": roomy(|| Ok(retold(text, types, MAIN)))??}))
 }
 
 /// formulas copied out of Desmos, one a line, as Hotplot; left: how many had to stay latex

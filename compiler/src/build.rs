@@ -9,7 +9,7 @@ use crate::formula::{normal, read, show};
 use crate::fragile::is_fragile;
 use crate::graphs::{FORMULAS, is_truthy, items, items_mut, labels, spots, text_of};
 use crate::groups::joined;
-use crate::json::Object;
+use crate::json::{Object, equal};
 use crate::load::load;
 use crate::names::{Locals, desmos};
 use crate::parts::Parts;
@@ -236,15 +236,9 @@ impl Builder {
                 }
                 let inert = match fields.shift_remove("inert") {
                     None => (!fields.contains_key("click")).then_some(Value::Bool(true)),
-                    Some(Field::Json(v)) => Some(v).filter(|v| !v.is_null()),
-                    Some(Field::Tree(x)) => match &*x {
-                        Num(n) | Name(n) => Some((&**n).into()),
-                        _ => return refuse("inert: is yes or no".into()),
-                    },
-                    Some(Field::Text(s)) => match s.chars().nth(1) {
-                        Some(c) => Some(c.to_string().into()), // the reference takes the second letter
-                        None => return refuse("inert: is yes or no".into()),
-                    },
+                    Some(Field::Json(Value::Null)) => None,
+                    Some(Field::Json(v)) if [true, false].iter().any(|yes| equal(&v, &(*yes).into())) => Some(v),
+                    Some(_) => return refuse("inert is yes or no".into()),
                 };
                 if let Some(v) = inert {
                     put(&mut e, "disableGraphInteractions", v);
@@ -284,7 +278,7 @@ impl Builder {
         }
         for (x, into) in [("clickOptions", "clickableInfo"), ("sliderOptions", "slider")] {
             let Some(more) = fields.shift_remove(x) else { continue };
-            let Field::Json(more @ Value::Object(_)) = more else { return refuse(format!("{x}: needs json \"{{...}}\"")) };
+            let Field::Json(more @ Value::Object(_)) = more else { return refuse(format!("{x} needs what Desmos has there, like `{x}: json \"{{...}}\"`")) };
             let mut all = e.get(into).and_then(Value::as_object).cloned().unwrap_or_default();
             all.extend(self.inside_one(key, into, more).as_object().cloned().unwrap_or_default());
             all.retain(|_, v| !v.is_null());
@@ -506,8 +500,8 @@ pub fn compile(project: &Project) -> Result<Compiled> {
 }
 
 pub fn compile_with(project: &Project, memory: Memory) -> Result<Compiled> {
-    if project.set.hooks.is_some() {
-        return Err(Refused(format!("{}: \"hooks\" is a Python file, and only `python -m hotplot` can run it", project.place("project.json"))));
+    if let Some(setting) = project.set.python {
+        return Err(Refused(format!("{}: \"{setting}\" works only with `python -m hotplot`", project.place("project.json"))));
     }
     roomy(|| compiled(project, memory))
 }
@@ -742,6 +736,10 @@ impl Compiled {
             expressions.insert("list".into(), out.into());
         }
         Ok(state)
+    }
+
+    pub fn folders(&self) -> usize {
+        self.decls.iter().filter(|d| d.is(Kind::Folder)).count()
     }
 
     /// the Desmos formula of a name (or of a drawing, picture ... by its title) as the built graph has it

@@ -60,6 +60,16 @@ const tests = {
     assert.equal(await text(), code, 'nothing goes round in circles');
     await page.evaluate(() => Calc.updateSettings({ expressionsCollapsed: true }));
   },
+  async 'a point gets its name in Desmos'() {
+    await write('# the corner\n(1, 1)   # here\n    color: red\n');
+    await until(sync, /1 item/, 'the status');
+    await page.evaluate(() => { Calc.updateSettings({ expressionsCollapsed: false }); }); await sleep(700);
+    const box = await page.locator('.dcg-expressionitem .dcg-mq-root-block').first().boundingBox();
+    await page.mouse.click(box.x + 6, box.y + box.height / 2); await page.keyboard.press('Home');
+    await page.keyboard.type('P=', { delay: 400 });
+    await until(text, '# the corner\npoint P = (1, 1)   # here\n    color: red\n    show: yes\n', 'the named point in the code');
+    await page.evaluate(() => Calc.updateSettings({ expressionsCollapsed: true }));
+  },
   async 'completion'() {
     await write('number speed = 3\npoint ball = (speed, 2)\n    show: yes\n\npart button(text, place)\n    point spot = place\n        label: text\n\nbutton("Buy", (1, 2))\nnumber faster = \n');
     await put(10, 17);

@@ -1,35 +1,35 @@
 //! Hotplot's compiler: the text of .plot files <-> a graph of Desmos. All in memory: who calls it reads and writes the files.
 mod arrange;
 mod back;
-mod build;
-mod bytes;
+pub mod build;
+pub mod bytes;
 mod check;
 mod declaration;
-mod differ;
+pub mod differ;
 mod formula;
 mod fragile;
 mod functions;
-mod graphs;
+pub mod graphs;
 mod groups;
-mod importer;
-mod json;
+pub mod importer;
+pub mod json;
 mod load;
 mod names;
 mod parts;
-mod project;
-mod python;
+pub mod project;
+pub mod python;
 mod rename;
 mod room;
 mod short;
 mod shorten;
+pub mod service;
 mod signs;
 mod steps;
 mod syntax;
 mod texts;
-mod tidy;
+pub mod tidy;
 mod tree;
 mod types;
-pub mod service;
 
 /// what a web page calls: a request of `service` and its answer, both JSON
 #[cfg(feature = "web")]

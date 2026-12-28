@@ -193,6 +193,11 @@ class Back(unittest.TestCase):
                 self.assertIn(message, call({"do": "compile", "files": {"main.plot": text}})["mistakes"][0]["text"])
         for text in ('a = 1\n    color: ""\n', '(1, 1)\n    label: ""\n'):
             self.assertIn("graph", call({"do": "compile", "files": {"main.plot": text}}))
+        self.assertEqual(call({"do": "tidy", "text": "draw q\n"}), {"text": "q\n"})
+        steps = "p =\n    a = 2\n    match a\n        1: (0, 0)\n        else: (a, 1)\n"
+        self.assertIn("p = (if a == 1 then (0, 0) else (a, 1)) with a = 2", call({"do": "explain", "files": {"main.plot": steps}, "name": "p"})["text"])
+        long = {"type": "expression", "id": "1", "latex": "a=" + "+".join(["1"] * 1200)}
+        self.assertIn("files", call({"do": "import", "graph": {"version": 11, "graph": {}, "expressions": {"list": [long]}}}))
         deep = 20000
         self.assertIn("too many brackets", call({"do": "tidy", "text": "a = " + "(" * deep + "1" + ")" * deep})["error"])
         self.assertIn("too many brackets", call({"do": "from_desmos", "text": "a=" + "\\left(" * deep + "1" + "\\right)" * deep})["error"])

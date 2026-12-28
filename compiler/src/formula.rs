@@ -242,9 +242,10 @@ impl Parser<'_> {
     }
 
     fn sum(&mut self) -> Option<Tree> {
-        let _room = room::enter()?;
-        let mut a = self.signed()?;
+        let _room = room::enter_brackets()?;
+        let (mut a, mut parts) = (self.signed()?, 0);
         while self.sees("+") || self.sees("-") {
+            room::has_room_for(&mut parts).then_some(())?;
             let sign = if self.sees("+") { '+' } else { '-' };
             self.i += 1;
             a = op(sign, a, self.signed()?);
@@ -257,8 +258,9 @@ impl Parser<'_> {
     }
 
     fn product(&mut self) -> Option<Tree> {
-        let mut a = self.power()?;
+        let (mut a, mut parts) = (self.power()?, 0);
         loop {
+            room::has_room_for(&mut parts).then_some(())?;
             if self.take("\\cdot") {
                 let b = if self.take("-") { Tree::new(Neg(self.power()?)) } else { self.power()? };
                 a = op('*', a, b);
@@ -646,10 +648,9 @@ fn define_at(latex: &str) -> Option<(&str, Option<&str>, usize)> {
     let (name, mut rest) = rest.split_at(name_at(rest)?);
     let mut params = None;
     if let Some(inside) = rest.strip_prefix("\\left(") {
-        let mut size = 0;
-        while let Some(n) = name_at(&inside[size..]) {
-            size += n;
-            size += usize::from(inside[size..].starts_with(','));
+        let mut size = name_at(inside)?;
+        while let Some(more) = inside[size..].strip_prefix(',') {
+            size += 1 + name_at(more)?;
         }
         params = Some(&inside[..size]);
         rest = inside[size..].strip_prefix("\\right)")?;

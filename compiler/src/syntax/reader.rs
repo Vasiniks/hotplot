@@ -6,15 +6,17 @@ use super::write::flat;
 use super::{Mistake, Result};
 use crate::declaration::{Decl, Field};
 use crate::json;
-use crate::room::TOO_DEEP;
+use crate::room::{self, TOO_DEEP};
 use crate::tree::{self, Binds, Held, Node, Sign, Str, Tree, builtin, name, num};
 use Node::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 
 /// how many steps a formula may go down while it is read; a pair of brackets costs LEVEL of them
-const STEPS: usize = if cfg!(target_family = "wasm") { 1_000_000 } else { 19_985 };
+const STEPS: usize = if cfg!(target_family = "wasm") { 13 * 330 } else { 19_985 };
 const LEVEL: usize = 13;
+/// ... and what stands behind ^
+const EXPONENT: usize = if cfg!(target_family = "wasm") { 2 } else { 1 };
 
 /// the lines with `for k in list`, the other way to write `for k = list`
 pub type OldLoops = Rc<RefCell<Vec<usize>>>;
@@ -59,6 +61,10 @@ impl Reader {
         let out = f(self)?;
         self.depth -= steps;
         Ok(out)
+    }
+
+    fn one_more(&self, parts: &mut usize) -> Result<()> {
+        if room::has_room_for(parts) { Ok(()) } else { Err(Mistake::anywhere(TOO_DEEP)) }
     }
 
     fn token(&self, ahead: usize) -> &Token {
@@ -299,8 +305,9 @@ impl Reader {
     }
 
     pub fn sum(&mut self) -> Result<Tree> {
-        let mut a = self.signed()?;
+        let (mut a, mut parts) = (self.signed()?, 0);
         while self.sees_any(&["+", "-"]) {
+            self.one_more(&mut parts)?;
             let sign = if self.sees("+") { '+' } else { '-' };
             self.i += 1;
             a = tree::op(sign, a, self.signed()?);
@@ -310,8 +317,9 @@ impl Reader {
 
     fn product(&mut self) -> Result<Tree> {
         let first = self.power()?;
-        let mut a = self.beside(first)?;
+        let (mut a, mut parts) = (self.beside(first)?, 0);
         while self.sees_any(&["*", "/"]) {
+            self.one_more(&mut parts)?;
             let sign = if self.sees("*") { '*' } else { '/' };
             self.i += 1;
             let b = self.signed_power()?;
@@ -335,7 +343,9 @@ impl Reader {
     }
 
     fn beside(&mut self, mut a: Tree) -> Result<Tree> {
+        let mut parts = 0;
         while self.touches() {
+            self.one_more(&mut parts)?;
             let power = |x: &Tree| matches!(**x, Op('^', ..));
             if self.t[self.i - 1].what == What::Num
                 && self.i > 1
@@ -356,7 +366,7 @@ impl Reader {
     /// 2^3^2 is 2^(3^2), as people write it and as Desmos stacks it
     fn power(&mut self) -> Result<Tree> {
         let a = self.part()?;
-        if self.take("^") { Ok(tree::op('^', a, self.down(1, Self::signed_power)?)) } else { Ok(a) }
+        if self.take("^") { Ok(tree::op('^', a, self.down(EXPONENT, Self::signed_power)?)) } else { Ok(a) }
     }
 
     /// a value with its [ ] and .x: they hold tighter than ^
