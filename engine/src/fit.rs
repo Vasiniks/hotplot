@@ -395,7 +395,7 @@ fn polynomial(a: &Ast, list: Name) -> bool {
         a if !has(a) => true,
         Ast::Name(_) => true,
         Ast::Neg(a) => polynomial(a, list),
-        Ast::Op(Op::Add | Op::Sub | Op::Mul | Op::Beside, a, b) => polynomial(a, list) && polynomial(b, list),
+        Ast::Op(Op::Add | Op::Sub | Op::Mul | Op::Cross | Op::Beside, a, b) => polynomial(a, list) && polynomial(b, list),
         Ast::Op(Op::Div, a, b) => polynomial(a, list) && !has(b),
         Ast::Op(Op::Pow, a, b) => polynomial(a, list) && matches!(**b, Ast::Num(n) if n.v() >= 0.0 && n.v().fract() == 0.0),
         _ => false,

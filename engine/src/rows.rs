@@ -8,7 +8,7 @@ use crate::panel::{Edit, Focus, Ui};
 use crate::parse::{Ast, Fun};
 use crate::pen::*;
 use crate::scene::color_of;
-use crate::value::{Ty, Val};
+use crate::value::{Thing, Ty, Val};
 use serde_json::{json, Value as Json};
 
 /// formulas are written in this size, what they are worth in the second, limits and labels in the third
@@ -1224,6 +1224,10 @@ impl Said {
         let count = |n: usize| Value::Words(if n == 1 { "1 element list".into() } else { format!("{n} element list") });
         let number = |n: &crate::num::Num| if as_fraction { fraction(n) } else { evaluated(n.v(), 12) };
         let point = |p: &[crate::num::Num; 2], digits: i32| if p.iter().any(|n| !n.v().is_finite()) { "undefined".to_string() } else { format!("\\left({},{}\\right)", evaluated(p[0].v(), digits), evaluated(p[1].v(), digits)) };
+        let space = |v: &Val, digits: i32| {
+            let p = v.space();
+            if p.iter().any(|n| !n.v().is_finite()) { "undefined".to_string() } else { format!("\\left({}\\right)", p.map(|n| evaluated(n.v(), digits)).join(",")) }
+        };
         y.value = match (def.ty, &def.val) {
             (Ty::Empty, _) => Value::Words("empty list".into()),
             (Ty::Cond, Val::Num(n)) => Value::Words(if n.v() == 1.0 { "true" } else { "false" }.into()),
@@ -1231,6 +1235,11 @@ impl Said {
             (_, Val::Num(_) | Val::Point(_)) if plain => Value::Nothing,
             (_, Val::Num(n)) => Value::Boxes(vec![number(n)], 1),
             (_, Val::Point(p)) => { let t = point(p, 8); if t == "undefined" { undefined() } else { Value::Boxes(vec![t], 1) } }
+            (Ty::Thing(Thing::Space), _) if plain => Value::Nothing,
+            (Ty::Thing(Thing::Space), v) => { let t = space(v, 8); if t == "undefined" { undefined() } else { Value::Boxes(vec![t], 1) } }
+            (Ty::Things(Thing::Space), v) if v.len() == 0 => Value::Words("empty list".into()),
+            (Ty::Things(Thing::Space), v) if plain && v.len() > 30 => Value::Nothing,
+            (Ty::Things(Thing::Space), v) => Value::Boxes((0..v.len().min(most)).map(|k| space(&v.at(k), 4)).collect(), v.len()),
             (_, v @ (Val::Nums(_) | Val::Points(_))) if v.len() == 0 => Value::Words("empty list".into()),
             (_, Val::Nums(l)) if plain => count(l.len()),
             (_, Val::Nums(l)) => Value::Boxes(l.iter().take(most).map(number).collect(), l.len()),

@@ -48,6 +48,8 @@ pub enum Op {
     Add,
     Sub,
     Mul,
+    /// \times: of two points in space the cross product, else like Mul
+    Cross,
     /// a product without a sign: the same, but for two points
     Beside,
     Div,
@@ -960,7 +962,7 @@ impl Parser<'_> {
         let mut a = self.power()?;
         loop {
             if self.times() || self.at("/") {
-                let op = if self.times() { Op::Mul } else { Op::Div };
+                let op = if self.at("\u{d7}") { Op::Cross } else if self.times() { Op::Mul } else { Op::Div };
                 if !self.next_operand() {
                     return self.no_side();
                 }
@@ -1542,7 +1544,7 @@ impl Parser<'_> {
         self.check_loose(w, first, &a)?;
         loop {
             if self.times() || self.at("/") {
-                let op = if self.times() { Op::Mul } else { Op::Div };
+                let op = if self.at("\u{d7}") { Op::Cross } else if self.times() { Op::Mul } else { Op::Div };
                 if !self.next_operand() {
                     return self.no_side();
                 }

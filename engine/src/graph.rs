@@ -1063,57 +1063,61 @@ pub fn names_in(a: &Ast, bound: &mut Vec<Name>, out: &mut HashSet<Name>) {
 }
 /// every name a formula reads itself, in the order they stand in it; `bound`: those that belong to a function, a `for`, a sum around it
 pub fn names_in_order(a: &Ast, bound: &mut Vec<Name>, out: &mut dyn FnMut(Name)) {
-    let mut each = |xs: &[Ast], bound: &mut Vec<Name>| xs.iter().for_each(|x| names_in_order(x, bound, out));
+    names_where(a, bound, &mut |n, _| out(n));
+}
+/// ... and with what is bound where it stands
+pub fn names_where(a: &Ast, bound: &mut Vec<Name>, out: &mut dyn FnMut(Name, &[Name])) {
+    let mut each = |xs: &[Ast], bound: &mut Vec<Name>| xs.iter().for_each(|x| names_where(x, bound, out));
     match a {
         Ast::Num(_) => {}
-        Ast::Fitted(d, _) => out(*d),
-        Ast::Slider(p) => p.iter().flatten().for_each(|x| names_in_order(x, bound, out)),
+        Ast::Fitted(d, _) => out(*d, bound),
+        Ast::Slider(p) => p.iter().flatten().for_each(|x| names_where(x, bound, out)),
         Ast::Name(n) => {
             if !bound.contains(n) {
-                out(*n);
+                out(*n, bound);
             }
         }
         Ast::Call(f, args) | Ast::Slope(f, args, _) => {
-            out(*f);
-            args.iter().for_each(|x| names_in_order(x, bound, out));
+            out(*f, bound);
+            args.iter().for_each(|x| names_where(x, bound, out));
         }
         Ast::Big(_, body, v) | Ast::Along(body, v) => {
-            names_in_order(&v.1, bound, out);
-            names_in_order(&v.2, bound, out);
+            names_where(&v.1, bound, out);
+            names_where(&v.2, bound, out);
             bound.push(v.0);
-            names_in_order(body, bound, out);
+            names_where(body, bound, out);
             bound.pop();
         }
         Ast::Matrix(rows) => rows.iter().for_each(|r| each(r, bound)),
         Ast::Cell(m, r, c) => {
-            names_in_order(m, bound, out);
-            r.iter().chain(c).for_each(|x| names_in_order(x, bound, out));
+            names_where(m, bound, out);
+            r.iter().chain(c).for_each(|x| names_where(x, bound, out));
         }
         Ast::Fn(_, xs, _) | Ast::Extra(_, xs) | Ast::Foreign(_, xs) | Ast::List(xs) | Ast::Group(xs) | Ast::Bare(xs) | Ast::Cells(xs) | Ast::Compare(xs, _) => each(xs, bound),
         Ast::Op(_, a, b) | Ast::Logic(_, a, b) | Ast::Regress(a, b) => {
-            names_in_order(a, bound, out);
-            names_in_order(b, bound, out);
+            names_where(a, bound, out);
+            names_where(b, bound, out);
         }
-        Ast::Diff(a, _) | Ast::Transposed(a, _) | Ast::Called(_, a) | Ast::Neg(a) | Ast::Dot(a) | Ast::Degree(a) | Ast::Fact(a) | Ast::Member(a, _) | Ast::Set(_, a) => names_in_order(a, bound, out),
-        Ast::Range(a, b) => a.iter().chain(b).for_each(|x| names_in_order(x, bound, out)),
+        Ast::Diff(a, _) | Ast::Transposed(a, _) | Ast::Called(_, a) | Ast::Neg(a) | Ast::Dot(a) | Ast::Degree(a) | Ast::Fact(a) | Ast::Member(a, _) | Ast::Set(_, a) => names_where(a, bound, out),
+        Ast::Range(a, b) => a.iter().chain(b).for_each(|x| names_where(x, bound, out)),
         Ast::At(a, xs) => {
-            names_in_order(a, bound, out);
-            xs.iter().for_each(|x| names_in_order(x, bound, out));
+            names_where(a, bound, out);
+            xs.iter().for_each(|x| names_where(x, bound, out));
         }
         Ast::When(cases, other) => {
             for (c, v) in cases {
-                names_in_order(c, bound, out);
-                v.iter().for_each(|v| names_in_order(v, bound, out));
+                names_where(c, bound, out);
+                v.iter().for_each(|v| names_where(v, bound, out));
             }
-            other.iter().for_each(|v| names_in_order(v, bound, out));
+            other.iter().for_each(|v| names_where(v, bound, out));
         }
         Ast::For(body, binds) | Ast::With(body, binds) => {
             for b in binds {
-                names_in_order(&b.1, bound, out);
+                names_where(&b.1, bound, out);
             }
             let n = bound.len();
             bound.extend(binds.iter().map(|b| b.0));
-            names_in_order(body, bound, out);
+            names_where(body, bound, out);
             bound.truncate(n);
         }
     }

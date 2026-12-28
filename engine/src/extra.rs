@@ -1,7 +1,8 @@
 //! Functions that are only looked up when a graph uses them: Desmos's hidden ones (plugin/skills/hotplot/manual/functions.md), statistics, chances, colours.
 //! Each was compared with the real Desmos (tests/formulas.json).
+use crate::row::Row;
 use crate::complex;
-use crate::num::{float, int, ZERO};
+use crate::num::{float, int, Num, ZERO};
 use crate::things::{self, Chance, Spread};
 use crate::value::{Point, Thing, Ty, Val, NO_POINT};
 use std::f64::consts::PI;
@@ -39,6 +40,8 @@ pub fn fits(letter: u8, name: &str, ty: Ty) -> bool {
         b'm' => one == Ty::Thing(Thing::Matrix),
         b'z' => one == Ty::Thing(Thing::Complex),
         b'Z' => ty == Ty::Things(Thing::Complex),
+        b's' => one == Ty::Thing(Thing::Space),
+        b'S' => ty == Ty::Things(Thing::Space),
         b'a' => one == Ty::Thing(Thing::Angle),
         _ => matches!(one, Ty::Thing(t) if things::tells(name, t)),
     }
@@ -68,10 +71,18 @@ fn pairs(v: &[Val]) -> (Vec<f64>, Vec<f64>) {
     list(&v[0]).into_iter().zip(list(&v[1])).unzip()
 }
 fn whole(l: impl Iterator<Item = usize>) -> Y {
-    Ok(Val::Nums(Rc::new(l.map(int).collect())))
+    Ok(Val::Nums(Row::new(l.map(int).collect())))
 }
 fn corners(v: &Val) -> &[Point] {
     if let Val::Polygon(p) = v { p } else { &[] }
+}
+
+fn beside(v: &[Val], f: impl Fn(Num, Num) -> Num) -> Val {
+    let (a, b) = (v[0].space(), v[1].space());
+    Val::of_space([0, 1, 2].map(|k| f(a[k], b[k])))
+}
+fn in_all(l: &Val) -> [Num; 3] {
+    (0..l.len()).map(|i| l.at(i).space()).fold([ZERO; 3], |a, b| [0, 1, 2].map(|k| a[k].add(b[k])))
 }
 
 /// in the polygon or on its outline
@@ -104,6 +115,7 @@ const FIT: Option<Ty> = Some(Ty::Thing(Thing::Fit));
 const INDEP: Option<Ty> = Some(Ty::Thing(Thing::Independence));
 const TONE: Option<Ty> = Some(Ty::Thing(Thing::Tone));
 const Z: Option<Ty> = Some(Ty::Thing(Thing::Complex));
+const SP: Option<Ty> = Some(Ty::Thing(Thing::Space));
 const ZS: Option<Ty> = Some(Ty::Things(Thing::Complex));
 const RANGE: Option<Ty> = Some(Ty::Thing(Thing::Interval));
 
@@ -202,7 +214,7 @@ all! {
     "uniformpdf" "nnn" 1 N |v| { let (a, b) = (or(v, 1, 0.0), or(v, 2, 1.0)); y(if a > b { f64::NAN } else if (a..=b).contains(&x(v, 0)) { 1.0 / (b - a) } else { 0.0 }) };
     "uniformcdf" "nnnn" 2 N |v| { let (a, b) = (or(v, 2, 0.0), or(v, 3, 1.0)); let (from, to) = order(x(v, 0), x(v, 1)); y(if a > b { f64::NAN } else { (to.clamp(a, b) - from.clamp(a, b)) / (b - a) }) };
     "invUniform" "nnn" 3 N |v| { let (c, a, b) = (x(v, 0), x(v, 1), x(v, 2)); y(if !(0.0..=1.0).contains(&c) || a > b { f64::NAN } else { a + c * (b - a) }) };
-    "chisqIndependenceExpectedValues" "LL" 2 L |v| { let (r, c) = (list(&v[0]), list(&v[1])); let all: f64 = r.iter().sum(); Ok(Val::Nums(Rc::new(c.iter().flat_map(|c| r.iter().map(move |r| float(r * c / all))).collect()))) };
+    "chisqIndependenceExpectedValues" "LL" 2 L |v| { let (r, c) = (list(&v[0]), list(&v[1])); let all: f64 = r.iter().sum(); Ok(Val::Nums(Row::new(c.iter().flat_map(|c| r.iter().map(move |r| float(r * c / all))).collect()))) };
     "validateSampleCount" "n" 1 N |v| if x(v, 0) >= 0.0 && x(v, 0).is_finite() { Ok(v[0].clone()) } else { Err("Sample size must be a finite, non-negative number.".into()) };
 
     // distributions
@@ -259,7 +271,7 @@ all! {
         if !(1.0..=10_000.0).contains(&count) || l.windows(2).any(|w| (w[1] - w[0] - step).abs() > 1e-9 * step.abs().max(w[1].abs())) {
             return Err("Ranges must be arithmetic sequences.".into());
         }
-        Ok(Val::Nums(Rc::new((0..count as usize).map(|i| float(l[0] + step * i as f64)).collect())))
+        Ok(Val::Nums(Row::new((0..count as usize).map(|i| float(l[0] + step * i as f64)).collect())))
     };
     " contains" "gp" 2 N |v| { let (p, at) = (corners(&v[0]), v[1].point()); Ok(Val::Num(int(holds(p, at[0].v(), at[1].v()) as usize))) };
     // [... for i=L;j=K]
@@ -289,6 +301,21 @@ all! {
     " m*g" "mg" 2 G |v| things::matrices("m*g", v);
     " cell" "mnn" 3 N |v| things::matrices("cell", v);
     " part" "mLL" 3 M |v| things::matrices("part", v);
+
+    // points in space
+    " space" "nnn" 3 SP |v| Ok(Val::of_space([0, 1, 2].map(|k| v[k].num())));
+    " s+s" "ss" 2 SP |v| Ok(beside(v, |a, b| a.add(b)));
+    " s-s" "ss" 2 SP |v| Ok(beside(v, |a, b| a.sub(b)));
+    " s*n" "sn" 2 SP |v| Ok(Val::of_space(v[0].space().map(|a| a.mul(v[1].num()))));
+    " s/n" "sn" 2 SP |v| Ok(Val::of_space(v[0].space().map(|a| a.div(v[1].num()))));
+    " s.s" "ss" 2 N |v| { let (a, b) = (v[0].space(), v[1].space()); Ok(Val::Num(a[0].mul(b[0]).add(a[1].mul(b[1])).add(a[2].mul(b[2])))) };
+    " sxs" "ss" 2 SP |v| { let (a, b) = (v[0].space(), v[1].space()); let part = |i: usize, j: usize| a[i].mul(b[j]).sub(a[j].mul(b[i])); Ok(Val::of_space([part(1, 2), part(2, 0), part(0, 1)])) };
+    " sx" "s" 1 N |v| Ok(Val::Num(v[0].space()[0]));
+    " sy" "s" 1 N |v| Ok(Val::Num(v[0].space()[1]));
+    " sz" "s" 1 N |v| Ok(Val::Num(v[0].space()[2]));
+    " snorm" "s" 1 N |v| { let p = v[0].space().map(|a| a.v()); y(p[0].hypot(p[1]).hypot(p[2])) };
+    " stotal" "S" 1 SP |v| Ok(Val::of_space(in_all(&v[0])));
+    " smean" "S" 1 SP |v| { let n = int(v[0].len()); Ok(Val::of_space(in_all(&v[0]).map(|a| a.div(n)))) };
 
     // angles
     " radians" "a" 1 N |v| y(things::degrees(&v[0]).v().to_radians());
@@ -377,6 +404,9 @@ all! {
     // colours
     "okhsv" "nnn" 3 C |v| Ok(color(crate::colour::okhsv(x(v, 0), x(v, 1), x(v, 2))));
     "oklab" "nnn" 3 C |v| Ok(color(crate::colour::oklab(x(v, 0), x(v, 1), x(v, 2))));
+    "okhsv" "s" 1 C |v| { let p = v[0].space().map(|a| a.v()); Ok(color(crate::colour::okhsv(p[0], p[1], p[2]))) };
+    "oklab" "s" 1 C |v| { let p = v[0].space().map(|a| a.v()); Ok(color(crate::colour::oklab(p[0], p[1], p[2]))) };
+    "oklch" "s" 1 C |v| { let p = v[0].space().map(|a| a.v()); let (c, h) = (p[1].max(0.0), p[2].to_radians()); Ok(color(crate::colour::oklab(p[0], c * h.cos(), c * h.sin()))) };
     "oklch" "nnn" 3 C |v| { let (c, h) = (x(v, 1).max(0.0), x(v, 2).to_radians()); Ok(color(crate::colour::oklab(x(v, 0), c * h.cos(), c * h.sin()))) };
 }
 

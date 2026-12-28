@@ -1,5 +1,6 @@
 //! Working out values. A definition is only computed when something needs it, and again only when something it READ last time
 //! has a new value (`Graph::fresh`): a picture that is hidden never asks for its size, so nothing behind the size runs.
+use crate::row::{Part, Row};
 use crate::code::{Bin, Code, Draw, Fold, Id, Map, Node, Run, Un};
 use crate::graph::Graph;
 use crate::num::{self, float, Num, NAN, ONE, ZERO};
@@ -260,6 +261,7 @@ impl Graph {
                     key.extend([n.n.to_bits(), n.d.to_bits()]);
                 }
                 Ty::Point => key.extend(self.point(c, a).iter().flat_map(|n| [n.n.to_bits(), n.d.to_bits()])),
+                Ty::Thing(crate::value::Thing::Space) => key.extend(self.val(c, a).space().iter().flat_map(|n| [n.n.to_bits(), n.d.to_bits()])),
                 // lists only where the stack asks for it
                 Ty::Nums if self.step < DEEPEST => {
                     let v = self.val(c, a);
@@ -793,7 +795,7 @@ impl Graph {
 
     fn fail(&mut self, text: &str) -> Val {
         self.failed = Some(text.into());
-        Val::Nums(Rc::default())
+        Val::Nums(Row::default())
     }
 
     /// what a regression has found, read by a definition
@@ -809,9 +811,9 @@ impl Graph {
         let Some(crate::value::Data::Fitted(f)) = found.as_deref() else {
             let text = self.free_text(name);
             self.fail(&text);
-            return if k == usize::MAX { Val::Nums(Rc::default()) } else { Val::Num(NAN) };
+            return if k == usize::MAX { Val::Nums(Row::default()) } else { Val::Num(NAN) };
         };
-        if k == usize::MAX { Val::Nums(Rc::new(f.residuals.iter().map(|&r| float(r)).collect())) } else { Val::Num(float(f.params[k])) }
+        if k == usize::MAX { Val::Nums(Row::new(f.residuals.iter().map(|&r| float(r)).collect())) } else { Val::Num(float(f.params[k])) }
     }
 
     pub(crate) fn val(&mut self, c: &Code, n: Id) -> Val {
@@ -867,7 +869,7 @@ impl Graph {
                 Val::Polygon(Rc::new(v))
             }
             Node::PolygonOf(l) => match self.val(c, *l) {
-                Val::Points(p) => Val::Polygon(p),
+                Val::Points(p) => Val::Polygon(Rc::new(p.to_vec())),
                 _ => Val::undefined(ty),
             },
             Node::PolygonMove(q, p) => {
@@ -894,7 +896,7 @@ impl Graph {
                     for &x in xs.iter() {
                         v.push(self.num(c, x));
                     }
-                    Val::Nums(Rc::new(v))
+                    Val::Nums(Row::new(v))
                 }
                 _ => {
                     let v: Vec<Val> = xs.iter().map(|&x| self.val(c, x)).collect();
@@ -931,7 +933,7 @@ impl Graph {
                 if count > LONGEST as f64 {
                     return self.fail("Lists may not have more than 10,000 elements.");
                 }
-                Val::Nums(Rc::new((0..count as usize).map(|i| a.add(step.mul(num::int(i)))).collect()))
+                Val::Nums(Row::new((0..count as usize).map(|i| a.add(step.mul(num::int(i)))).collect()))
             }
             Node::Map(m) => {
                 let ix = self.ix;
@@ -992,36 +994,39 @@ impl Graph {
                 Val::collect(ty.element(), std::iter::repeat_n(v, n))
             }
             Node::Join(parts) => {
-                let mut nums = vec![];
+                if ty == Ty::Points {
+                    let mut all = Vec::with_capacity(parts.len());
+                    for &p in parts.iter() {
+                        all.push(match self.val(c, p) { Val::Point(p) => Part::One(p), Val::Points(l) => Part::Many(l), _ => continue });
+                    }
+                    return self.short_enough(Val::Points(Row::joined(&all)));
+                }
+                if ty == Ty::Nums {
+                    let mut all = Vec::with_capacity(parts.len());
+                    for &p in parts.iter() {
+                        all.push(if c.tys[p as usize] == Ty::Num { Part::One(self.num(c, p)) } else {
+                            let h = self.held(c, p);
+                            match self.look(&h) { Val::Nums(l) => Part::Many(l.clone()), _ => continue }
+                        });
+                    }
+                    return self.short_enough(Val::Nums(Row::joined(&all)));
+                }
                 let mut other = vec![];
                 for &p in parts.iter() {
-                    if ty == Ty::Nums {
-                        if c.tys[p as usize] == Ty::Num {
-                            let x = self.num(c, p);
-                            nums.push(x);
-                        } else {
-                            let h = self.held(c, p);
-                            nums.extend_from_slice(self.look(&h).nums());
-                        }
+                    let v = self.val(c, p);
+                    if !c.tys[p as usize].is_list() && c.tys[p as usize] != Ty::Empty {
+                        other.push(v);
                     } else {
-                        let v = self.val(c, p);
-                        if !c.tys[p as usize].is_list() && c.tys[p as usize] != Ty::Empty {
-                            other.push(v);
-                        } else {
-                            other.extend((0..v.len()).map(|i| v.at(i)));
-                        }
+                        other.extend((0..v.len()).map(|i| v.at(i)));
                     }
                 }
-                if nums.len().max(other.len()) > LONGEST {
-                    return self.fail("Lists may not have more than 10,000 elements.");
-                }
-                if ty == Ty::Nums { Val::Nums(Rc::new(nums)) } else { Val::collect(ty.element(), other.into_iter()) }
+                self.short_enough(Val::collect(ty.element(), other.into_iter()))
             }
             Node::Sort(l) => {
                 let h = self.held(c, *l);
                 let mut v = self.look(&h).nums().to_vec();
                 v.sort_by(|a, b| order(a.v(), b.v()));
-                Val::Nums(Rc::new(v))
+                Val::Nums(Row::new(v))
             }
             Node::SortBy(l, k) => {
                 let l = self.val(c, *l);
@@ -1118,6 +1123,7 @@ impl Graph {
                     let (a, b) = (one(self, &|v| crate::complex::of(v).0), one(self, &|v| crate::complex::of(v).1));
                     crate::complex::val((a.v(), b.v()))
                 }
+                Ty::Thing(crate::value::Thing::Space) => Val::of_space([0, 1, 2].map(|k| one(self, &|v| v.space()[k].v()))),
                 Ty::Thing(_) => {
                     set(self, float((from + to) / 2.0), 0);
                     let like = Rows::of(&self.val(c, b.body));
@@ -1127,10 +1133,12 @@ impl Graph {
                 _ => {
                     set(self, float((from + to) / 2.0), 0);
                     let n = self.val(c, b.body).len();
-                    if ty == Ty::Nums {
-                        Val::Nums(Rc::new((0..n).map(|i| one(self, &|v| v.at(i).num().v())).collect()))
+                    if ty == Ty::Things(crate::value::Thing::Space) {
+                        Val::collect(ty.element(), (0..n).map(|i| Val::of_space([0, 1, 2].map(|k| one(self, &|v| v.at(i).space()[k].v())))).collect::<Vec<_>>().into_iter())
+                    } else if ty == Ty::Nums {
+                        Val::Nums(Row::new((0..n).map(|i| one(self, &|v| v.at(i).num().v())).collect()))
                     } else {
-                        Val::Points(Rc::new((0..n).map(|i| [0, 1].map(|k| one(self, &|v| v.at(i).point()[k].v()))).collect()))
+                        Val::Points(Row::new((0..n).map(|i| [0, 1].map(|k| one(self, &|v| v.at(i).point()[k].v()))).collect()))
                     }
                 }
             }
@@ -1162,9 +1170,11 @@ impl Graph {
                     let n = self.val(c, b.body).len();
                     let one = if product { ONE } else { ZERO };
                     y = Some(match ty {
-                        Ty::Nums => Val::Nums(Rc::new(vec![one; n])),
-                        Ty::Points => Val::Points(Rc::new(vec![[ZERO, ZERO]; n])),
+                        Ty::Nums => Val::Nums(Row::new(vec![one; n])),
+                        Ty::Points => Val::Points(Row::new(vec![[ZERO, ZERO]; n])),
                         Ty::Point => Val::Point([ZERO, ZERO]),
+                        Ty::Thing(crate::value::Thing::Space) => Val::of_space([ZERO; 3]),
+                        Ty::Things(crate::value::Thing::Space) => Val::collect(ty.element(), (0..n).map(|_| Val::of_space([ZERO; 3]))),
                         Ty::Thing(crate::value::Thing::Complex) => crate::complex::val((one.v(), 0.0)),
                         _ => Val::undefined(ty),
                     });
@@ -1179,8 +1189,8 @@ impl Graph {
                     y = Some(match (y, x) {
                         (None, x) => x,
                         (Some(Val::Point(a)), Val::Point(b)) => Val::Point([a[0].add(b[0]), a[1].add(b[1])]),
-                        (Some(Val::Nums(a)), Val::Nums(b)) => Val::Nums(Rc::new(a.iter().zip(b.iter()).map(|(&a, &b)| join(a, b)).collect())),
-                        (Some(Val::Points(a)), Val::Points(b)) => Val::Points(Rc::new(a.iter().zip(b.iter()).map(|(a, b)| [a[0].add(b[0]), a[1].add(b[1])]).collect())),
+                        (Some(Val::Nums(a)), Val::Nums(b)) => Val::Nums(Row::new(a.iter().zip(b.iter()).map(|(&a, &b)| join(a, b)).collect())),
+                        (Some(Val::Points(a)), Val::Points(b)) => Val::Points(Row::new(a.iter().zip(b.iter()).map(|(a, b)| [a[0].add(b[0]), a[1].add(b[1])]).collect())),
                         (Some(a @ Val::Thing(_)), x) => match crate::things::joined(&a, &x, product) {
                             Ok(v) => v,
                             Err(e) => {
@@ -1188,6 +1198,9 @@ impl Graph {
                                 return self.fail(&e);
                             }
                         },
+                        (Some(Val::Things(a)), Val::Things(b)) if ty == Ty::Things(crate::value::Thing::Space) => Val::collect(ty.element(), a.iter().zip(b.iter()).map(|(a, b)| {
+                            crate::things::joined(&Val::Thing(a.clone()), &Val::Thing(b.clone()), false).unwrap_or(Val::None)
+                        })),
                         (_, x) => x,
                     });
                 }
@@ -1196,6 +1209,10 @@ impl Graph {
         };
         self.loop_key = key;
         y
+    }
+
+    fn short_enough(&mut self, l: Val) -> Val {
+        if l.len() > LONGEST { self.fail("Lists may not have more than 10,000 elements.") } else { l }
     }
 
     /// a function of extra.rs
@@ -1220,7 +1237,7 @@ impl Graph {
                     step(self, i);
                     v.push(self.num(c, body));
                 }
-                Val::Nums(Rc::new(v))
+                Val::Nums(Row::new(v))
             }
             Ty::Point => {
                 let mut v = Vec::with_capacity(n);
@@ -1228,7 +1245,7 @@ impl Graph {
                     step(self, i);
                     v.push(self.point(c, body));
                 }
-                Val::Points(Rc::new(v))
+                Val::Points(Row::new(v))
             }
             _ => {
                 let mut v = Vec::with_capacity(n);
@@ -1295,7 +1312,7 @@ impl Graph {
         let Some(from) = d.from else {
             return match count {
                 None => Val::Num(float(dice.next())),
-                Some(n) => Val::Nums(Rc::new((0..n as usize).map(|_| float(dice.next())).collect())),
+                Some(n) => Val::Nums(Row::new((0..n as usize).map(|_| float(dice.next())).collect())),
             };
         };
         let l = self.val(c, from);
@@ -1303,7 +1320,7 @@ impl Graph {
             let s = s.clone();
             return match count {
                 None => Val::Num(float(s.inverse(dice.next()))),
-                Some(n) => Val::Nums(Rc::new((0..n as usize).map(|_| float(s.inverse(dice.next()))).collect())),
+                Some(n) => Val::Nums(Row::new((0..n as usize).map(|_| float(s.inverse(dice.next()))).collect())),
             };
         }
         let n = l.len();
@@ -1353,10 +1370,11 @@ fn order(a: f64, b: f64) -> std::cmp::Ordering {
 /// the elements at these places; undefined outside the list
 pub fn choose(l: &Val, at: &[usize]) -> Val {
     match l {
-        Val::Nums(l) => Val::Nums(Rc::new(at.iter().map(|&i| l.get(i).copied().unwrap_or(NAN)).collect())),
-        Val::Points(l) => Val::Points(Rc::new(at.iter().map(|&i| l.get(i).copied().unwrap_or(NO_POINT)).collect())),
+        Val::Nums(l) => Val::Nums(Row::new(at.iter().map(|&i| l.get(i).copied().unwrap_or(NAN)).collect())),
+        Val::Points(l) => Val::Points(Row::new(at.iter().map(|&i| l.get(i).copied().unwrap_or(NO_POINT)).collect())),
         Val::Polygons(l) => Val::Polygons(Rc::new(at.iter().map(|&i| l.get(i).cloned().unwrap_or_default()).collect())),
         Val::Colors(_) => Val::collect(Ty::Color, at.iter().map(|&i| l.at(i))),
+        Val::Things(s) if s.first().is_some_and(|d| d.space().is_some()) => Val::collect(Ty::Thing(crate::value::Thing::Space), at.iter().map(|&i| l.at(i))),
         Val::Things(l) => Val::Things(Rc::new(at.iter().map(|&i| l.get(i).cloned().unwrap_or(Rc::new(crate::value::Data::None))).collect())),
         v => v.clone(),
     }

@@ -41,6 +41,7 @@ mod play;
 mod plots;
 mod pool;
 mod print;
+mod row;
 mod rows;
 mod run;
 mod scene;

@@ -541,7 +541,7 @@ mod tests {
             for (k, v) in one["settings"].as_object().unwrap() {
                 paper[k] = v.clone();
             }
-            let mut g = match Graph::load(&json!({ "expressions": { "list": list }, "graph": paper }), (1000.0, 600.0)) {
+            let mut g = match Graph::load(&json!({ "expressions": { "list": list }, "graph": paper, "randomSeed": one["seed"] }), (1000.0, 600.0)) {
                 Ok(g) => g,
                 Err(e) => { bad.push(e); continue }
             };
@@ -552,7 +552,11 @@ mod tests {
                 let says = g.says(i);
                 same("says", json!(says.error), p["error"].clone(), 0.0);
                 if p["type"].is_number() && p["type"] != 5 {
-                    let v = g.value_shown(i).map_or(json!(null), |(ty, v)| json!([print::code_of(ty), print::to_json(&v)]));
+                    let truth = |v: &Json| json!(v == &json!(1.0));
+                    let v = g.value_shown(i).map_or(json!(null), |(ty, v)| {
+                        let v = print::to_json(&v);
+                        json!([print::code_of(ty), if ty == value::Ty::Cond { truth(&v) } else if ty == value::Ty::Conds { v.as_array().unwrap().iter().map(truth).collect() } else { v }])
+                    });
                     same("value", v, json!([p["type"], p["value"]]), 1e-6);
                 }
                 if let Some(columns) = p["columns"].as_array() {

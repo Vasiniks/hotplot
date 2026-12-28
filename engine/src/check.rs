@@ -1,9 +1,9 @@
 //! What an item says about itself in the list: its mistake in Desmos's words, and which names it offers to define with a slider.
 //! Worked out when it is asked for: a graph with thousands of items has only a few of them in sight.
-use crate::graph::{names_in_order, Graph};
+use crate::graph::{names_in_order, names_where, Graph};
 use crate::parse::{split_define, split_start, Ast, Cmp, Error, Name};
 use crate::value::{Thing, Ty, Val};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// what stands below an item's formula if something is missing or wrong
 /// words that are offered like names of one letter, because the field has a sign of its own for them
@@ -72,7 +72,7 @@ impl Free {
 
 impl Graph {
     /// has this name a value? A definition that can't be read counts as none.
-    fn is_free(&self, n: Name) -> bool {
+    pub fn is_free(&self, n: Name) -> bool {
         let d = &self.defs[n as usize];
         if let Some(Ast::Fitted(r, _)) = d.ast.as_deref() {
             return self.unfitted(*r);
@@ -81,26 +81,35 @@ impl Graph {
     }
     /// the names without a value that a formula hangs on, in the order they are met
     pub fn free_names(&self, a: &Ast, bound: &[Name]) -> Vec<Name> {
-        let (mut out, mut seen) = (vec![], HashSet::new());
-        self.collect_free(a, &mut bound.to_vec(), &mut out, &mut seen);
-        out
+        self.collect_free(a, bound, &mut HashMap::new())
     }
-    fn collect_free(&self, a: &Ast, bound: &mut Vec<Name>, out: &mut Vec<Name>, seen: &mut HashSet<Name>) {
-        let mut found = vec![];
-        names_in_order(a, bound, &mut |n| found.push(n));
-        for n in found {
-            if !seen.insert(n) || self.defs.len() <= n as usize {
+    /// `known`: what the definitions met so far hang on; one that is just being looked at counts as nothing.
+    /// A parameter, `for` or `with` also gives a value to a name without one in the definitions that are read there.
+    fn collect_free(&self, a: &Ast, bound: &[Name], known: &mut HashMap<Name, Vec<Name>>) -> Vec<Name> {
+        let (mut out, mut found) = (vec![], vec![]);
+        names_where(a, &mut bound.to_vec(), &mut |n, bound| found.push((n, bound.to_vec())));
+        for (n, bound) in found {
+            let mut add = |n: Name| if !out.contains(&n) { out.push(n) };
+            if self.defs.len() <= n as usize {
                 continue;
             }
             if self.is_free(n) {
                 if !self.names.list[n as usize].ends_with(' ') {
-                    out.push(n);
+                    add(n);
                 }
-            } else if let Some(ast) = self.defs[n as usize].ast.clone().filter(|a| !matches!(**a, Ast::Cells(_) | Ast::Fitted(..))) {
-                let mut own = self.defs[n as usize].params.clone().unwrap_or_default();
-                self.collect_free(&ast, &mut own, out, seen);
+                continue;
             }
+            if !known.contains_key(&n) {
+                known.insert(n, vec![]);
+                let d = &self.defs[n as usize];
+                if let Some(ast) = d.ast.clone().filter(|a| !matches!(**a, Ast::Cells(_) | Ast::Fitted(..))) {
+                    let below = self.collect_free(&ast, d.params.as_deref().unwrap_or(&[]), known);
+                    known.insert(n, below);
+                }
+            }
+            known[&n].iter().filter(|n| !bound.contains(n)).for_each(|&n| add(n));
         }
+        out
     }
 
     /// The kind of a formula if every free name in it is a number.
@@ -121,7 +130,7 @@ impl Graph {
             return first;
         }
         // a function can be meant for other kinds: it is wrong if it fits none of them
-        const KINDS: [Ty; 11] = [Ty::Point, Ty::Nums, Ty::Points, Ty::Color, Ty::Polygon, Ty::Colors, Ty::Polygons, Ty::Thing(Thing::Matrix), Ty::Thing(Thing::Angle), Ty::Thing(Thing::Spread), Ty::Action];
+        const KINDS: [Ty; 13] = [Ty::Point, Ty::Nums, Ty::Points, Ty::Color, Ty::Polygon, Ty::Colors, Ty::Polygons, Ty::Thing(Thing::Matrix), Ty::Thing(Thing::Angle), Ty::Thing(Thing::Spread), Ty::Action, Ty::Thing(Thing::Space), Ty::Things(Thing::Space)];
         let mut errors = vec![first.unwrap_err()];
         let k = params.len();
         let mut tries: Vec<Vec<Ty>> = KINDS.iter().map(|&t| vec![t; k]).collect();
@@ -214,7 +223,7 @@ impl Graph {
             let folded = self.folded(&a);
             if let Some(a) = &folded {
                 if self.kind_with(&label, a, &[], &free).is_ok_and(|t| t == Ty::Empty) {
-                    return Some((ty, Val::Nums(std::rc::Rc::new(vec![]))));
+                    return Some((ty, Val::Nums(Default::default())));
                 }
             }
             if let Some(a) = folded.filter(|a| self.free_names(a, &[]).is_empty()) {
@@ -225,7 +234,7 @@ impl Graph {
                 return Some((ty, v));
             }
             if ty == Ty::Empty {
-                return Some((ty, Val::Nums(std::rc::Rc::new(vec![]))));
+                return Some((ty, Val::Nums(Default::default())));
             }
             return self.unmoved(&label, &a, &free);
         }
@@ -547,6 +556,9 @@ impl Graph {
             _ => {}
         }
         let ty = self.kind_with(label, a, &[], &f.all).map_err(|e| text_of(&e))?;
+        if name.is_none() && written_in_space(a) {
+            return Err(NO_SPACE.into());
+        }
         let lengths = f.all.iter().copied().find(|&n| self.length_hangs_on(a, n));
         if name.is_none() && lengths.is_none() && matches!(ty, Ty::Num | Ty::Nums) && self.unmoved(label, a, &f.all).is_some() || f.all.is_empty() {
             return Ok(());
@@ -580,6 +592,7 @@ impl Graph {
                 _ if f.only(&[x, y]) => Err("Try adding an equals sign to turn this into an equation.".into()),
                 _ => Err(self.define(&f.others(&[]))),
             },
+            Ty::Thing(Thing::Space) | Ty::Things(Thing::Space) if name.is_none() => Err(NO_SPACE.into()),
             Ty::Thing(_) | Ty::Things(_) => Ok(()),
             Ty::Point | Ty::Points if f.only(&[f.t]) => Ok(()),
             Ty::Point | Ty::Points if name.is_some() => Ok(()),
@@ -710,12 +723,23 @@ fn degree(a: &Ast, n: Name) -> Option<u32> {
         Ast::Name(_) => Some(1),
         Ast::Neg(a) => degree(a, n),
         Ast::Op(Op::Add | Op::Sub, a, b) => Some(degree(a, n)?.max(degree(b, n)?)),
-        Ast::Op(Op::Mul | Op::Beside, a, b) => Some(degree(a, n)? + degree(b, n)?),
+        Ast::Op(Op::Mul | Op::Cross | Op::Beside, a, b) => Some(degree(a, n)? + degree(b, n)?),
         Ast::Op(Op::Div, a, b) if degree(b, n) == Some(0) => degree(a, n),
         Ast::Op(Op::Pow, a, b) => match **b {
             Ast::Num(k) if k.v() >= 0.0 && k.v().fract() == 0.0 => Some(degree(a, n)? * k.v() as u32),
             _ => None,
         },
         _ => None,
+    }
+}
+
+const NO_SPACE: &str = "This calculator cannot plot a 3d point.";
+/// (1,2,3), or a list of such, with nothing but numbers in it: a row of its own would have to draw that
+fn written_in_space(a: &Ast) -> bool {
+    let number = |a: &Ast| matches!(a, Ast::Num(_)) || matches!(a, Ast::Neg(a) if matches!(**a, Ast::Num(_)));
+    match a {
+        Ast::Group(xs) => xs.len() == 3 && xs.iter().all(number),
+        Ast::List(xs) => !xs.is_empty() && xs.iter().all(|x| matches!(x, Ast::Group(_)) && written_in_space(x)),
+        _ => false,
     }
 }

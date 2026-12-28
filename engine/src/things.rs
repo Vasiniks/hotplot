@@ -654,6 +654,10 @@ pub fn joined(a: &Val, b: &Val, product: bool) -> Result<Val, Text> {
         if let Data::Facts(Thing::Angle, _) = &**d {
             return Ok(angle(degrees(a).add(degrees(b))));
         }
+        if d.space().is_some() {
+            let (a, b) = (a.space(), b.space());
+            return Ok(Val::of_space([0, 1, 2].map(|k| a[k].add(b[k]))));
+        }
         if d.is_complex() {
             use crate::complex::{add, mul, of, val};
             return Ok(val(if product { mul(of(a), of(b)) } else { add(of(a), of(b)) }));
