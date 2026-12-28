@@ -479,7 +479,7 @@ def raw(text):
     while at < len(text):
         m = TOKEN.match(text, at)
         v = m.group() if m else text[at]
-        if m and (m.lastgroup == "name" or m.lastgroup == "letter" and (at == 0 or text[at - 1] not in "_\\")):
+        if m and (m.lastgroup == "name" or m.lastgroup == "letter" and (at == 0 or text[at - 1] not in "_\\" or text[at - 2:at] == r"\\")):
             parts += [plain, ("name", v if len(v) == 1 or "{" in v else v[0] + "_{" + v[2:] + "}")]
             plain = ""
         else:

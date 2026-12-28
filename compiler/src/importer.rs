@@ -11,7 +11,7 @@ use crate::declaration::{Decl, Field, Fields, Kind, Var};
 use crate::differ::differences;
 use crate::formula::{raw, read, show, split_define};
 use crate::fragile::is_fragile;
-use crate::graphs::{FORMULAS, Kinds, functions, is_truthy, items, labels, picture_in, spots, text_of};
+use crate::graphs::{FORMULAS, Kinds, functions, is_truthy, items, labels, picture_in, spots, text_of, ticker_spots};
 use crate::json::{self, Object, dump, dump_ascii, dump_indented};
 use crate::load::load;
 use crate::parts::all_of;
@@ -21,9 +21,9 @@ use crate::python::repr;
 use crate::shorten::{sayable, shorten_all};
 use crate::short::{actions_of, expand_all};
 use crate::steps::{endless, late};
-use crate::syntax::{self, BUILTINS, COLORS, is_block, is_reserved, write};
+use crate::syntax::{self, BUILTINS, COLORS, is_block, is_reserved, write, yields};
 use crate::texts::in_note;
-use crate::tree::{self, Names, Node, Piece, Str, Tree, any, bound_in, each, is_action, is_constant, name, names_in, num, rename, word};
+use crate::tree::{self, Names, Node, Piece, Str, Tree, any, bound_in, each, is_action, is_constant, name, names_in, num, rename, transposed, word};
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -75,6 +75,8 @@ pub struct Taker<'a> {
     assigned: Names,
     /// {name in the graph: name in the source}
     new: IndexMap<Str, Str>,
+    /// functions of Desmos this graph calls whose names a program may take for itself
+    calls: Names,
     /// the pictures and shapes of the table that were found
     seen: HashSet<Str>,
 }
@@ -150,11 +152,13 @@ impl<'a> Taker<'a> {
             kinds: Kinds::default(),
             assigned: Names::new(),
             new: IndexMap::new(),
+            calls: Names::new(),
             seen: HashSet::new(),
         };
         let items: Vec<Object> = out.items();
         out.read_definitions(&items);
         out.find_actions(&items);
+        out.calls = out.asked(&items);
         out.give_names();
         Ok(out)
     }
@@ -250,6 +254,23 @@ impl<'a> Taker<'a> {
         }
     }
 
+    /// the functions for `calls`
+    fn asked(&mut self, items: &[Object]) -> Names {
+        let mut out = Names::new();
+        let mut look = |x: &Tree| each(x, |y| if let Node::Builtin(f, ..) = &**y && yields(f) { _ = out.insert(f.clone()) });
+        for e in items {
+            let own = self.body.get(text_of(e, "id"));
+            for (spot, s) in crate::graphs::formulas_of(e) {
+                match own.filter(|_| spot.is_main()) {
+                    Some((_, _, x)) => look(x),
+                    None => look(&read(&s, &self.fns)),
+                }
+            }
+        }
+        ticker_spots(&mut self.state, &mut |s| look(&read(s, &self.fns)));
+        out
+    }
+
     // ---- names
     fn give_names(&mut self) {
         let mut taken: Names = self.known.values().cloned().collect();
@@ -268,7 +289,7 @@ impl<'a> Taker<'a> {
                 Some((first, rest)) if first.is_ascii_alphabetic() => format!("{}{}", first.to_ascii_lowercase(), rest.strip_suffix('}').unwrap_or(rest)),
                 _ => guess(n),
             };
-            if is_reserved(&name) || is_fragile(&name) {
+            if is_reserved(&name) || is_fragile(&name) || self.calls.contains(&*name) {
                 name += "Value";
             }
             let (base, mut k) = (name.clone(), 2);
@@ -284,7 +305,7 @@ impl<'a> Taker<'a> {
             if is_reserved(s) {
                 self.problems.push(format!("{n}: '{s}' is a word of the language"));
             }
-            if is_fragile(s) {
+            if is_fragile(s) || self.calls.contains(s) {
                 // its calls and the hidden function's couldn't be told apart
                 self.problems.push(format!("{n}: '{s}' is a hidden function of Desmos, choose another name"));
             }
@@ -334,7 +355,7 @@ impl<'a> Taker<'a> {
                 guess(&s).into()
             });
             let (mut name, mut k) = (want.clone(), 2);
-            while used.contains(&name) || is_reserved(&name) || self.memory.names.contains_key(&name) {
+            while used.contains(&name) || is_reserved(&name) || self.calls.contains(&name) || self.memory.names.contains_key(&name) {
                 name = format!("{want}{k}").into();
                 k += 1;
             }
@@ -361,7 +382,8 @@ impl<'a> Taker<'a> {
 
     /// drawn: its comparison is the curve itself
     fn told_as(&mut self, key: &Str, x: &Tree, params: &[Str], old: Option<&Str>, drawn: bool) -> Tree {
-        let is_strange = |y: &Tree| matches!(&**y, Node::Builtin(f, ..) if !BUILTINS.contains(&&**f) && !is_fragile(f));
+        let x = &transposed(x, self.defined.contains_key("T") || params.iter().any(|n| &**n == "T"));
+        let is_strange = |y: &Tree| matches!(&**y, Node::Builtin(f, ..) | Node::Dot(_, f, _) if !BUILTINS.contains(&&**f) && !yields(f) && !is_fragile(f));
         let own = if !any(x, is_strange) && sayable(x, drawn) { self.names_of(key, x, params, old) } else { None };
         let (x, own) = match own {
             Some(own) => (x.clone(), own),

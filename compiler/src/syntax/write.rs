@@ -196,6 +196,38 @@ fn put(x: &Tree, out: &mut String) {
             out.push('.');
             out.push_str(part);
         }
+        Dot(a, part, xs) => {
+            put_in(a, before_point(a), out);
+            out.push_str(&format!(".{part}("));
+            put_items(xs, out);
+            out.push(')');
+        }
+        Matrix(rows) => {
+            for (n, row) in rows.iter().enumerate() {
+                out.push_str(if n > 0 { "; " } else { "[" });
+                for (k, y) in row.iter().enumerate() {
+                    out.push_str(if k > 0 { ", " } else { "" });
+                    put_in(y, 10, out);
+                }
+            }
+            out.push_str(if rows.len() == 1 { ";]" } else { "]" });
+        }
+        Grid(a) => {
+            let For(body, binds) = &**a else { return };
+            out.push('[');
+            put_in(&unmatched(body), LOGIC, out);
+            for (n, (name, v)) in binds.iter().enumerate() {
+                out.push_str(if n > 0 { "; " } else { " for " });
+                out.push_str(&format!("{name} = "));
+                put_in(v, 10, out);
+            }
+            out.push(']');
+        }
+        Cell(rows, columns) => {
+            put_items(rows, out);
+            out.push_str(if columns.is_empty() { ";" } else { "; " });
+            put_items(columns, out);
+        }
         Range(a, b) => {
             put_in(a, SUM, out);
             out.push_str("...");
@@ -332,6 +364,15 @@ fn tall(x: &Tree, base: usize, col: usize) -> String {
             out
         }
         Neg(a) => format!("-{}", show_at(a, 40, base, col + 1)),
+        Matrix(rows) => {
+            // a line for each row
+            let rows: Vec<String> = rows.iter().map(|row| {
+                let parts: Vec<String> = row.iter().map(|y| show_at(y, 10, inner, inner)).collect();
+                let short = parts.iter().all(|p| !p.contains('\n') && len(p) < 40);
+                if short { fill(parts, inner) } else { parts.join(&format!(",{pad}")) }
+            }).collect();
+            format!("[{pad}{}{}]", rows.join(&format!(";{pad}")), if rows.len() == 1 { ";" } else { "" })
+        }
         Member(a, part) => format!("{}.{part}", show_at(a, before_point(a), base, col)),
         When(cases, other) => {
             let here = if col == base { base } else { inner }; // where its other lines start

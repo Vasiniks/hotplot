@@ -459,7 +459,7 @@ fn searched(x: &Tree, kinds: &mut Kinds, own: &Own, out: &mut Vec<String>) {
             out.push(format!("{a} is yes or no: `in` looks for a number"));
         } else if sure(one) && kinds.many(one, &own.lists) {
             out.push(format!("{a} is a list, and `in` asks about one value: [k in {b} for k = {a}] asks about each"));
-        } else if sure(one) && let what @ (What::Point | What::Shape | What::Color | What::Equation) = kinds.kind(one, &names) {
+        } else if sure(one) && let what @ (What::Point | What::Shape | What::Color | What::Matrix | What::Equation) = kinds.kind(one, &names) {
             out.push(format!("{a} is a {}: `in` can only look for a number", what.word()));
         }
         if sure(list) && !kinds.many(list, &own.lists) {

@@ -17,10 +17,12 @@ use std::rc::Rc;
 
 /// how many values a function of Desmos takes: (name, fewest, most)
 #[rustfmt::skip]
-const ARGS: [(&str, usize, Option<usize>); 25] = [("max", 1, None), ("min", 1, None), ("sin", 1, Some(1)), ("cos", 1, Some(1)), ("tan", 1, Some(1)),
-    ("log", 1, Some(1)), ("ln", 1, Some(1)), ("exp", 1, Some(1)), ("floor", 1, Some(1)), ("ceil", 1, Some(1)), ("round", 1, Some(2)), ("mod", 2, Some(2)),
+const ARGS: [(&str, usize, Option<usize>); 33] = [("max", 1, None), ("min", 1, None), ("sin", 1, Some(1)), ("cos", 1, Some(1)), ("tan", 1, Some(1)),
+    ("log", 1, Some(2)), ("ln", 1, Some(1)), ("exp", 1, Some(1)), ("floor", 1, Some(1)), ("ceil", 1, Some(1)), ("round", 1, Some(2)), ("mod", 2, Some(2)),
     ("sign", 1, Some(1)), ("join", 1, None), ("sort", 1, Some(2)), ("shuffle", 1, Some(2)), ("unique", 1, Some(1)), ("random", 0, Some(3)),
-    ("total", 1, Some(1)), ("length", 1, Some(1)), ("polygon", 1, None), ("rgb", 3, Some(3)), ("hsv", 3, Some(3)), ("mean", 1, None), ("distance", 2, Some(2))];
+    ("total", 1, Some(1)), ("length", 1, Some(1)), ("polygon", 1, None), ("rgb", 3, Some(3)), ("hsv", 3, Some(3)), ("mean", 1, None), ("distance", 2, Some(2)),
+    ("nthroot", 2, Some(2)), ("det", 1, Some(1)), ("trace", 1, Some(1)), ("rref", 1, Some(1)), ("rank", 1, Some(1)), ("rows", 1, Some(1)),
+    ("columns", 1, Some(1)), ("transpose", 1, Some(1))];
 
 /// letters that mean something to Desmos by themselves
 pub fn is_free(n: &str) -> bool {
@@ -563,6 +565,7 @@ impl<'a> Source<'a> {
                 }
                 Set(..) => said.push("an action (->) stands inside a value".into()),
                 Builtin(f, xs, _) => said.extend(miscounted_builtin(f, xs.len())),
+                Dot(_, f, xs) => said.extend(miscounted_builtin(f, xs.len() + 1)),
                 Name(n) | Slope(n, _) if known.contains(n) => {}
                 Call(n, ..) if known.contains(n) => said.push(format!("{n} is not a function (write {n} * (...) for a product)")),
                 Name(n) | Call(n, ..) | Slope(n, _) => {

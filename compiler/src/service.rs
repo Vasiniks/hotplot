@@ -25,7 +25,7 @@ use crate::json::{self, Object};
 use crate::project::{Project, Texts};
 use crate::python::{split_lines, strip};
 use crate::signs::{GREEK, SIGNS, letters};
-use crate::syntax::{BUILTINS, COLORS, Mistake, OWN, SYNTAX, TYPES, WORDS, write_one};
+use crate::syntax::{BUILTINS, COLORS, Mistake, OWN, SYNTAX, TYPES, WORDS, YIELDS, write_one};
 use crate::tidy::{retold, tidy, types_into};
 use crate::tree::{Names, Node, Str, Tree, is_action, rename};
 use serde_json::{Value, json};
@@ -266,7 +266,8 @@ fn words() -> Value {
     let signs = BUILTINS.iter().map(|w| (*w, w.to_string())).chain(SIGNS.iter().map(|(w, s)| (*w, s.to_string())));
     let signs: BTreeMap<&str, String> = signs.chain(GREEK.iter().map(|(w, s)| (*w, s.to_string()))).chain([("infty", "∞".to_string())]).collect();
     json!({
-        "functions": sorted(BUILTINS.into_iter().chain(OWN)),
+        "functions": sorted(BUILTINS.into_iter().chain(YIELDS).chain(OWN)),
+        "yields": sorted(YIELDS),
         "hidden": sorted(FRAGILE.iter().map(|(n, ..)| *n)),
         "cards": about(),
         "options": sorted(all_options().into_iter().chain(["lower", "upper", "of", "period", "repeat"])),

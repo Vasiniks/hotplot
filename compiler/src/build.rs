@@ -5,10 +5,10 @@
 use crate::bytes::sha1_hex;
 use crate::check::{both_ways, check, is_free, overwritten, rings, slow};
 use crate::declaration::{Decl, Field, Kind};
-use crate::formula::{normal, read, show};
+use crate::formula::{self, normal, read};
 use crate::functions::of_geometry;
 use crate::fragile::is_fragile;
-use crate::graphs::{FORMULAS, is_truthy, items, items_mut, labels, spots, text_of};
+use crate::graphs::{FORMULAS, Kinds, What, is_truthy, items, items_mut, labels, spots, text_of};
 use crate::groups::joined;
 use crate::json::{Object, equal};
 use crate::load::load;
@@ -21,7 +21,7 @@ use crate::room;
 use crate::short::expand_all;
 use crate::signs::{for_desmos, write_greek};
 use crate::steps::{Cannot, Defs, late, merged, nested};
-use crate::syntax::{Mistake, write_one};
+use crate::syntax::{Mistake, show, write_one};
 use crate::texts::{in_braces, in_note};
 use crate::tree::{self, Names, Node, Str, Tree, bound_in, each, names_in, num};
 use Node::*;
@@ -175,7 +175,7 @@ impl Builder {
 
     /// a formula of a declaration, in the graph's names
     fn formula(&mut self, key: &Str, x: &Tree) -> String {
-        show(&tree::rename(x, &mut |n| self.name_in(key, n)))
+        formula::show(&tree::rename(x, &mut |n| self.name_in(key, n)))
     }
 
     /// $name and $[name] of a note
@@ -335,7 +335,7 @@ impl Builder {
         match field {
             "label" => labels(old, &mut |n, braces| braces.then(|| format!("${{{}}}", n.replace(['{', '}'], "")))) == new,
             "latex" => normal(old, &self.fns) == new,
-            _ => show(&read(old, &self.fns)) == new,
+            _ => formula::show(&read(old, &self.fns)) == new,
         }
     }
 
@@ -427,7 +427,7 @@ impl Builder {
         for (field, x) in d.body.iter().map(|x| ("handlerLatex", x)).chain([("minStepLatex", &every)]) {
             let new = self.formula(&key, x);
             let old = self.memory.spelling.get(&key).and_then(|old| old.get(field));
-            let old = old.filter(|old| show(&read(old, &self.fns)) == new).map(|old| old.to_string());
+            let old = old.filter(|old| formula::show(&read(old, &self.fns)) == new).map(|old| old.to_string());
             out.insert(field.into(), old.unwrap_or(new).into());
         }
         if rest.is_none() {
@@ -532,6 +532,7 @@ fn compiled(project: &Project, memory: Memory) -> Result<Compiled> {
     let mut notes = overwritten(&every);
     notes.extend(unseen(&every[..many]));
     notes.extend(lost(&every[..many]));
+    notes.extend(once(matrices(&every[..many]).into_iter().filter(|(_, refused)| !refused).map(|(said, _)| said)));
     notes.extend(geometry(&every[..many]));
     notes.extend(written_twice(&every, both));
     notes.extend(source.parts.notes());
@@ -622,6 +623,7 @@ pub fn lost(decls: &[Decl]) -> Vec<String> {
             out.push(d.told(&format!("{who} stands in list[ ] as a place, 1 or 0. To pick those that are yes, write list[{list} == 1]")));
         }
     }
+    out.extend(matrices(decls).into_iter().filter(|(_, refused)| *refused).map(|(said, _)| said));
     let r_is_known = decls.iter().any(|d| d.is(Kind::Define) && &**d.name() == "r");
     for d in decls.iter().filter(|d| d.is(Kind::Define) && !d.has_params()) {
         let Some(x) = d.body.as_ref().filter(|x| !matches!(***x, Latex(_))) else { continue };
@@ -637,6 +639,81 @@ pub fn lost(decls: &[Decl]) -> Vec<String> {
         }
     }
     once(out)
+}
+
+/// so many rows or columns a matrix can have in Desmos (API v1.13)
+const MOST: usize = 32;
+/// and so many Desmos's own handle gives it
+const BY_HAND: usize = 9;
+
+/// what is odd about the matrices: (that, does Desmos refuse it?)
+fn matrices(decls: &[Decl]) -> Vec<(String, bool)> {
+    let bodies = || decls.iter().filter(|d| d.is_named()).filter_map(|d| Some((d.name().clone(), d.body.clone()?)));
+    let params = decls.iter().filter(|d| d.is_named() && d.has_params()).map(|d| (d.name().clone(), d.params().to_vec())).collect();
+    let (mut kinds, mut out) = (Kinds::new(bodies().collect(), params), vec![]);
+    for d in decls {
+        let own = d.params().iter().cloned().collect();
+        for x in d.formulas() {
+            look_at_matrices(x, &own, &mut kinds, &mut |said, refused| out.push((d.told(said), refused)));
+        }
+    }
+    out
+}
+
+/// own: names that are no definitions
+fn look_at_matrices(x: &Tree, own: &Names, kinds: &mut Kinds, say: &mut dyn FnMut(&str, bool)) {
+    let Some(_room) = room::enter() else { return };
+    let is_matrix = |y: &Tree, kinds: &mut Kinds| kinds.kind(y, &[]) == What::Matrix && !names_in(y).iter().any(|n| own.contains(n));
+    match &**x {
+        Matrix(_) | Grid(_) => {
+            let (a, b) = size_of(x, kinds);
+            if a.max(b) > MOST {
+                say(&format!("a matrix of {a} by {b}: Desmos takes no more than {MOST} rows or columns"), true);
+            } else if a.max(b) > BY_HAND {
+                say(&format!("a matrix of {a} by {b} works, and its cells can be edited in Desmos, but by hand nobody can make one of this size there: Desmos's own handle ends at {BY_HAND} by {BY_HAND}"), false);
+            }
+        }
+        List(xs) if xs.len() > 1 && xs.iter().all(|y| matches!(**y, List(_))) => {
+            say("Desmos has no lists of lists. A matrix has ; between its rows: [1, 2; 3, 4]", true);
+        }
+        At(a, xs) if !matches!(xs.first().map(|y| &**y), Some(Cell(..))) && is_matrix(a, kinds) && !kinds.unsure(a) && !kinds.many(a, &HashMap::new()) => {
+            let s = show(a);
+            let (who, of) = if s.chars().count() < 40 { (&s[..], &s[..]) } else { ("this", "matrix") };
+            say(&format!("{who} is a matrix: one cell of it is {of}[row; column], a row [row;], a column [; column]"), true);
+        }
+        Builtin(f, xs, _) if &**f == "inverse" && matches!(&xs[..], [a] if is_matrix(a, kinds)) => {
+            say("inverse is for turns and stretches (rotation, dilation). Of a matrix write A^(-1)", true);
+        }
+        _ => {}
+    }
+    let more: Names;
+    let own = if let For(_, binds) | With(_, binds) = &**x {
+        more = own.iter().chain(binds.iter().map(|(n, _)| n)).cloned().collect();
+        &more
+    } else {
+        own
+    };
+    x.children().into_iter().for_each(|y| look_at_matrices(y, own, kinds, say));
+}
+
+/// the rows and columns of a matrix where they can be seen, else 0
+fn size_of(x: &Tree, kinds: &mut Kinds) -> (usize, usize) {
+    match &**x {
+        Matrix(rows) if x.children().into_iter().all(|y| kinds.kind(y, &[]) == What::Number) => (rows.len(), rows.iter().map(Vec::len).max().unwrap_or(0)), // not of blocks
+        Grid(a) => {
+            let For(_, binds) = &**a else { return (0, 0) };
+            let end = |v: &Tree| {
+                let List(xs) = &**v else { return None };
+                let [range] = &xs[..] else { return None };
+                let Range(low, Some(high)) = &**range else { return None };
+                let (Num(low), Num(high)) = (&**low, &**high) else { return None };
+                high.parse().ok().filter(|_| &**low == "1" && high.bytes().all(|b| b.is_ascii_digit()))
+            };
+            let mut ends = binds.iter().map(|(_, v)| end(v).unwrap_or(0));
+            (ends.next().unwrap_or(0), ends.next().unwrap_or(0))
+        }
+        _ => (0, 0),
+    }
 }
 
 /// notes: functions of Desmos's geometry tool, which its graphing calculator refuses

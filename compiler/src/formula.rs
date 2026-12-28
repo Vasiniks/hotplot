@@ -7,7 +7,7 @@
 //! 2. the sign of a product: none between a number and the name behind it (`2V_{A}`), `\cdot` everywhere else;
 //! 3. brackets that change nothing are dropped, missing ones never happen (the tree decides);
 //! 4. an action's bare row `a\to 1,b\to 2` gets its brackets, and so does the one name after `\cos a_{1}`;
-//! 5. a case without a value (`\{a=1,0\}`) gets the :1 Desmos means by it;
+//! 5. a case without a value (`\{a=1,0\}`) gets the :1 Desmos means by it, an empty cell of a matrix its 0;
 //! 6. a group of actions directly inside a group of actions is one group.
 //!
 //! Everything else, down to how a number is written (.5 or 0.5), is kept. `read` never fails: a formula this file has no words
@@ -27,12 +27,23 @@ pub enum Kind {
     Close,
     Operator,
     Command,
+    /// \begin{bmatrix}
+    Begin,
+    /// \end{bmatrix}
+    Finish,
+    /// `\\` between the rows of a matrix
+    Row,
+    /// `\sqrt[`
+    Root,
     Dots,
     Num,
     Letter,
     Sign,
     End,
 }
+
+const BEGIN: &str = "\\begin{bmatrix}";
+const FINISH: &str = "\\end{bmatrix}";
 
 /// what stands at a place of a formula, and where that ends; None: nothing that can be read
 pub fn scan(text: &str, at: usize) -> Option<(Kind, usize)> {
@@ -44,6 +55,10 @@ pub fn scan(text: &str, at: usize) -> Option<(Kind, usize)> {
     let (kind, size) = match first {
         c if is_space(c) => (Kind::Space, rest.len() - rest.trim_start_matches(is_space).len()),
         '\\' if b.get(1) == Some(&b' ') => (Kind::Space, 2),
+        '\\' if b.get(1) == Some(&b'\\') => (Kind::Row, 2),
+        '\\' if rest.starts_with(BEGIN) => (Kind::Begin, BEGIN.len()),
+        '\\' if rest.starts_with(FINISH) => (Kind::Finish, FINISH.len()),
+        '\\' if rest.starts_with("\\sqrt[") => (Kind::Root, 6),
         '\\' => {
             let letters = run(1, u8::is_ascii_alphabetic);
             let bracket = |signs: [&str; 4]| signs.iter().find(|s| rest[letters + 1..].starts_with(**s)).map(|s| s.len());
@@ -79,7 +94,7 @@ pub fn scan(text: &str, at: usize) -> Option<(Kind, usize)> {
                 (Kind::Letter, start)
             }
         }
-        c if "-+=<>,:.^'{}_".contains(c) => (Kind::Sign, 1),
+        c if "-+=<>,:;&.^'{}_]".contains(c) => (Kind::Sign, 1),
         _ => return None,
     };
     Some((kind, at + size))
@@ -113,12 +128,12 @@ fn tokens(text: &str) -> Option<Vec<Token<'_>>> {
 const FUNCTIONS: [&str; 18] =
     ["max", "min", "sin", "cos", "tan", "arctan", "arcsin", "arccos", "log", "ln", "exp", "csc", "sec", "cot", "sinh", "cosh", "tanh", "coth"];
 #[rustfmt::skip]
-const WORDS: [(&str, &str); 8] = [("pi", "\\pi"), ("tau", "\\tau"), ("theta", "\\theta"), ("infinity", "\\infty"), ("dt", "\\operatorname{dt}"),
-    ("index", "\\operatorname{index}"), ("width", "\\operatorname{width}"), ("height", "\\operatorname{height}")];
+const WORDS: [(&str, &str); 9] = [("pi", "\\pi"), ("tau", "\\tau"), ("theta", "\\theta"), ("infinity", "\\infty"), ("dt", "\\operatorname{dt}"),
+    ("index", "\\operatorname{index}"), ("width", "\\operatorname{width}"), ("height", "\\operatorname{height}"), ("T", "T")]; // T: of A^T
 
 /// \max(...), not \operatorname{max}(...)
 fn is_function(f: &str) -> bool {
-    f == "gcd" || FUNCTIONS.contains(&f)
+    f == "gcd" || f == "det" || FUNCTIONS.contains(&f)
 }
 
 fn sign_of(latex: &str) -> Option<Sign> {
@@ -264,7 +279,7 @@ impl Parser<'_> {
             if self.take("\\cdot") {
                 let b = if self.take("-") { Tree::new(Neg(self.power()?)) } else { self.power()? };
                 a = op('*', a, b);
-            } else if matches!(self.kind()?, Kind::Name | Kind::Letter | Kind::Num | Kind::Open | Kind::Operator | Kind::Command)
+            } else if matches!(self.kind()?, Kind::Name | Kind::Letter | Kind::Num | Kind::Open | Kind::Operator | Kind::Command | Kind::Begin | Kind::Root)
                 && !matches!(self.peek()?, "\\operatorname{for}" | "\\operatorname{with}" | "\\to" | "\\le" | "\\ge")
             {
                 a = op('*', a, self.power()?);
@@ -280,10 +295,11 @@ impl Parser<'_> {
             if self.take("^") {
                 a = op('^', a, self.in_braces()?);
             } else if self.take("\\left[") {
-                a = Tree::new(At(a, self.items("\\right]")?));
+                a = Tree::new(At(a, self.places()?));
             } else if self.take(".") {
                 let part = self.next()?;
-                a = Tree::new(Member(a, operator(&part).trim_start_matches('\\').into()));
+                let part: Str = operator(&part).trim_start_matches('\\').into();
+                a = Tree::new(if self.sees("\\left(") && !matches!(&*part, "x" | "y" | "z") { Dot(a, part, self.args()?) } else { Member(a, part) });
             } else {
                 return Some(a);
             }
@@ -298,21 +314,71 @@ impl Parser<'_> {
     }
 
     fn items(&mut self, end: &str) -> Option<Vec<Tree>> {
+        let out = self.some(&[end])?;
+        self.need(end)?;
+        Some(out)
+    }
+
+    /// the values before one of these signs
+    fn some(&mut self, ends: &[&str]) -> Option<Vec<Tree>> {
         let mut out = vec![];
-        if self.take(end) {
-            return Some(out);
-        }
-        loop {
+        while !ends.contains(&self.peek()?) {
+            if !out.is_empty() {
+                self.need(",")?;
+            }
             let mut x = self.clause()?;
             if self.take("...") {
-                let last = if self.sees(end) { None } else { Some(self.sum()?) };
+                let last = if ends.contains(&self.peek()?) { None } else { Some(self.sum()?) };
                 x = Tree::new(Range(x, last));
             }
             out.push(x);
-            if self.take(end) {
-                return Some(out);
+        }
+        Some(out)
+    }
+
+    /// what stands in `L[2]` or `A[1;2]`
+    fn places(&mut self) -> Option<Vec<Tree>> {
+        let mut out = self.some(&[";", "\\right]"])?;
+        if self.take(";") {
+            out = vec![Tree::new(Cell(out, self.some(&["\\right]"])?))];
+        }
+        self.need("\\right]")?;
+        Some(out)
+    }
+
+    /// a list, or a matrix that is worked out: [i+j for i=[1...2];j=[1...3]]
+    fn square(&mut self) -> Option<Tree> {
+        let out = self.some(&[";", "\\right]"])?;
+        let x = if self.take(";") {
+            let [x] = &out[..] else { return None };
+            let For(body, binds) = &**x else { return None };
+            let [rows] = &binds[..] else { return None };
+            Grid(Tree::new(For(body.clone(), vec![rows.clone(), self.binding()?])))
+        } else {
+            List(out)
+        };
+        self.need("\\right]")?;
+        Some(Tree::new(x))
+    }
+
+    fn matrix(&mut self) -> Option<Tree> {
+        let mut rows = vec![vec![]];
+        loop {
+            let empty = matches!(self.kind()?, Kind::Row | Kind::Finish) || self.sees("&");
+            let cell = if empty { num("0") } else { self.sum()? };
+            rows.last_mut()?.push(cell);
+            if self.take("&") {
+                continue;
             }
-            self.need(",")?;
+            match self.kind()? {
+                Kind::Finish => {
+                    self.i += 1;
+                    return Some(Tree::new(Matrix(rows)));
+                }
+                Kind::Row => self.i += 1,
+                _ => return None,
+            }
+            rows.push(vec![]);
         }
     }
 
@@ -337,20 +403,37 @@ impl Parser<'_> {
             }
             return Some(name(v));
         }
+        match kind {
+            Kind::Begin => return self.matrix(),
+            Kind::Root => {
+                let n = self.sum()?; // \sqrt[3]{x}
+                self.need("]")?;
+                return Some(builtin("nthroot", vec![self.in_braces()?, n]));
+            }
+            _ => {}
+        }
         match &*v {
             "\\left(" => {
                 let xs = self.items("\\right)")?;
                 return Some(if xs.len() == 1 { grouped(xs) } else { group(xs) });
             }
-            "\\left[" => return Some(Tree::new(List(self.items("\\right]")?))),
+            "\\left[" => return self.square(),
             "\\left|" => {
                 let a = self.sum()?;
                 self.need("\\right|")?;
                 return Some(Tree::new(Abs(a)));
             }
             "\\left\\{" => return self.cases(),
+            // a slope d/dx, and not d divided by d times x
+            "\\frac" if ["{", "d", "}", "{", "d"].iter().enumerate().all(|(n, v)| self.t.get(self.i + n).is_some_and(|t| t.1 == *v)) && self.t.get(self.i + 5)?.1 != "}" => return None,
             "\\frac" => return Some(op('/', self.in_braces()?, self.in_braces()?)),
             "\\sqrt" if self.sees("{") => return Some(builtin("sqrt", vec![self.in_braces()?])),
+            "\\log" if self.take("_") => {
+                let n = self.in_braces()?; // \log_{2}(8)
+                let mut xs = self.args()?;
+                xs.push(n);
+                return (xs.len() == 2).then(|| builtin("log", xs));
+            }
             "\\sum" | "\\prod" if self.sums && self.take("_") => {
                 self.need("{")?; // \sum_{k=1}^{10}body: the body goes as far as the product does
                 let (n, low) = self.binding()?;
@@ -367,7 +450,7 @@ impl Parser<'_> {
         }
         let f = match kind {
             Kind::Operator => operator(&v),
-            Kind::Command if is_function(&v[1..]) => &v[1..],
+            Kind::Command if is_function(&v[1..]) || v == "\\arg" => &v[1..],
             _ => return None,
         };
         if kind == Kind::Command && matches!(self.kind()?, Kind::Name | Kind::Letter) {
@@ -468,7 +551,7 @@ fn put_bare(x: &Tree, out: &mut String) {
         Word(w) => {
             let latex = WORDS.iter().find(|(word, _)| word == w).map_or(*w, |(_, latex)| latex);
             out.push_str(latex);
-            out.push_str(if latex.ends_with('}') { "" } else { " " });
+            out.push_str(if latex.ends_with(['}', 'T']) { "" } else { " " });
         }
         Latex(pieces) => {
             for p in pieces {
@@ -504,15 +587,36 @@ fn put_bare(x: &Tree, out: &mut String) {
         }
         Member(a, part) => {
             put(a, if matches!(**a, Num(_)) { 7 } else { 6 }, out);
-            out.push('.');
-            if "xyz".contains(&**part) {
-                out.push_str(part);
-            } else if is_function(part) {
-                out.push('\\');
-                out.push_str(part);
-            } else {
-                out.push_str(&format!("\\operatorname{{{part}}}"));
+            put_function(part, out);
+        }
+        Dot(a, part, xs) => {
+            put(a, if matches!(**a, Num(_)) { 7 } else { 6 }, out);
+            put_function(part, out);
+            put_items("\\left(", xs, "\\right)", out);
+        }
+        Matrix(rows) => {
+            out.push_str(BEGIN);
+            for (n, row) in rows.iter().enumerate() {
+                out.push_str(if n > 0 { "\\\\" } else { "" });
+                for (k, x) in row.iter().enumerate() {
+                    put_between(if k > 0 { "&" } else { "" }, x, 2, "", out);
+                }
             }
+            out.push_str(FINISH);
+        }
+        Grid(x) => {
+            let For(body, binds) = &**x else { return };
+            put_between("\\left[", body, 1, "\\operatorname{for}", out);
+            for (i, (n, v)) in binds.iter().enumerate() {
+                out.push_str(if i > 0 { ";" } else { "" });
+                out.push_str(n);
+                put_between("=", v, 2, "", out);
+            }
+            out.push_str("\\right]");
+        }
+        Cell(rows, columns) => {
+            put_items("", rows, ";", out);
+            put_items("", columns, "", out);
         }
         When(cases, other) => {
             out.push_str("\\left\\{");
@@ -557,6 +661,14 @@ fn put_bare(x: &Tree, out: &mut String) {
             if let ("sqrt", Some(x)) = (&**f, xs.first()) {
                 return put_between("\\sqrt{", x, 2, "}", out);
             }
+            if let ("nthroot", [x, n]) = (&**f, &xs[..]) {
+                put_between("\\sqrt[", n, 2, "]", out);
+                return put_between("{", x, 2, "}", out);
+            }
+            if let ("log", [x, n]) = (&**f, &xs[..]) {
+                put_between("\\log_{", n, 2, "}", out);
+                return put_between("\\left(", x, 1, "\\right)", out);
+            }
             if is_function(f) {
                 out.push('\\');
                 out.push_str(f);
@@ -567,6 +679,19 @@ fn put_bare(x: &Tree, out: &mut String) {
         }
         // the short forms of the source: short.rs has written them out by now
         Text(_) | Row(..) | Not(_) | And(_) | Or(_) | Differs(..) | In(..) | Match(..) | Keep(..) | Add(..) => {}
+    }
+}
+
+/// a function behind a point: .x .\max .\operatorname{total}
+fn put_function(f: &str, out: &mut String) {
+    out.push('.');
+    if f.chars().count() == 1 {
+        out.push_str(f);
+    } else if is_function(f) {
+        out.push('\\');
+        out.push_str(f);
+    } else {
+        out.push_str(&format!("\\operatorname{{{f}}}"));
     }
 }
 
@@ -661,7 +786,18 @@ fn define_at(latex: &str) -> Option<(&str, Option<&str>, usize)> {
 
 /// the tokens of a formula without what the normal form may change
 fn bones(text: &str) -> Option<Vec<Token<'_>>> {
-    let all: Vec<_> = tokens(text)?.into_iter().filter(|(_, v)| !matches!(&**v, "\\left(" | "\\right)" | "\\cdot")).collect();
+    let mut all: Vec<Token> = vec![];
+    for (kind, v) in tokens(text)?.into_iter().filter(|(_, v)| !matches!(&**v, "\\left(" | "\\right)" | "\\cdot")) {
+        let before = |k: Kind, v: &str| k == Kind::Row || v == "&";
+        if all.last().is_some_and(|(k, w)| before(*k, w) || *k == Kind::Begin) && (before(kind, &v) || kind == Kind::Finish) {
+            all.push((Kind::Num, "0".into())); // an empty cell of a matrix
+        }
+        all.push(match &*v {
+            "\\arg" => (Kind::Operator, "\\operatorname{arg}".into()),
+            "\\operatorname{det}" => (Kind::Command, "\\det".into()),
+            _ => (kind, v),
+        });
+    }
     let mut out = Vec::with_capacity(all.len());
     let mut n = 0;
     while n < all.len() {
@@ -682,7 +818,7 @@ pub fn raw(text: &str) -> Tree {
     while at < text.len() {
         let found = scan(text, at);
         let end = found.map_or_else(|| at + text[at..].chars().next().map_or(1, char::len_utf8), |(_, end)| end);
-        let own_letter = !text[..at].ends_with(['_', '\\']);
+        let own_letter = !text[..at].ends_with(['_', '\\']) || text[..at].ends_with("\\\\");
         if found.is_some_and(|(kind, _)| kind == Kind::Name || kind == Kind::Letter && own_letter) {
             if plain < at {
                 pieces.push(Piece::Text(text[plain..at].into()));

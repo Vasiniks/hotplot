@@ -81,6 +81,14 @@ pub enum Node {
     Range(Tree, Option<Tree>),
     At(Tree, Vec<Tree>),
     Member(Tree, Str),
+    /// `a.cdf(0, 1)`: a function behind a point, with more values
+    Dot(Tree, Str, Vec<Tree>),
+    /// its rows
+    Matrix(Vec<Vec<Tree>>),
+    /// `[i + j for i = [1...2]; j = [1...3]]`: always a `Node::For` with two names
+    Grid(Tree),
+    /// the rows and the columns in `A[1; 2]`; none: all of them. Only in `Node::At`
+    Cell(Vec<Tree>, Vec<Tree>),
     Not(Tree),
     And(Vec<Tree>),
     Or(Vec<Tree>),
@@ -181,7 +189,10 @@ impl Node {
             Latex(pieces) => pieces.iter().filter_map(|p| if let Piece::Name(n) = p { Some(n) } else { None }).collect(),
             Call(_, xs, _) | Builtin(_, xs, _) | Slope(_, xs) | List(xs) | Group(xs) | And(xs) | Or(xs) => xs.iter().collect(),
             Op(_, a, b, _) | Differs(a, b) | In(a, b) => vec![a, b],
-            Neg(a) | Abs(a) | Member(a, _) | Not(a) | Set(_, a) | Keep(_, a) => vec![a],
+            Dot(a, _, xs) => std::iter::once(a).chain(xs).collect(),
+            Matrix(rows) => rows.iter().flatten().collect(),
+            Cell(rows, columns) => rows.iter().chain(columns).collect(),
+            Neg(a) | Abs(a) | Member(a, _) | Grid(a) | Not(a) | Set(_, a) | Keep(_, a) => vec![a],
             Range(a, b) => std::iter::once(a).chain(b).collect(),
             At(a, xs) => std::iter::once(a).chain(xs).collect(),
             Compare(a, rest) => std::iter::once(a).chain(rest.iter().map(|(_, b)| b)).collect(),
@@ -278,6 +289,10 @@ pub fn try_over<E>(x: &Tree, f: &mut dyn FnMut(&Tree) -> Result<Tree, E>) -> Res
         Abs(a) => Abs(f(a)?),
         Not(a) => Not(f(a)?),
         Member(a, part) => Member(f(a)?, part.clone()),
+        Dot(a, part, xs) => Dot(f(a)?, part.clone(), all(xs, f)?),
+        Matrix(rows) => Matrix(rows.iter().map(|row| all(row, f)).collect::<Result<_, E>>()?),
+        Grid(a) => Grid(f(a)?),
+        Cell(rows, columns) => Cell(all(rows, f)?, all(columns, f)?),
         List(xs) => List(all(xs, f)?),
         Group(xs) => Group(all(xs, f)?),
         And(xs) => And(all(xs, f)?),
@@ -322,6 +337,29 @@ pub fn rename(x: &Tree, f: &mut dyn FnMut(&Str) -> Str) -> Tree {
             Rc::new(if matches!(**x, For(..)) { For(a, binds) } else { With(a, binds) })
         }
         _ => over(x, &mut |y| rename(y, f)),
+    }
+}
+
+/// `distribution.cdf(1)` as the call it is: `cdf(distribution, 1)`
+pub fn called(x: &Tree) -> Tree {
+    let Dot(a, f, xs) = &**x else { return x.clone() };
+    builtin(f, std::iter::once(a).chain(xs).cloned().collect())
+}
+
+/// `A^T` is A turned over, as in Desmos, where nothing is called T: that T is a word then. named: is T defined, or bound around x?
+pub fn transposed(x: &Tree, named: bool) -> Tree {
+    if named {
+        return x.clone();
+    }
+    if let For(a, binds) | With(a, binds) = &**x {
+        let a = transposed(a, binds.iter().any(|(n, _)| &**n == "T"));
+        let binds = binds.iter().map(|(n, v)| (n.clone(), transposed(v, false))).collect();
+        return Rc::new(if matches!(**x, For(..)) { For(a, binds) } else { With(a, binds) });
+    }
+    let x = over(x, &mut |y| transposed(y, false));
+    match &*x {
+        Op('^', a, b, held) if matches!(&**b, Name(n) if &**n == "T") => Rc::new(Op('^', a.clone(), word("T"), *held)),
+        _ => x,
     }
 }
 
@@ -419,6 +457,10 @@ fn write_repr(x: &Tree, out: &mut String) {
         Range(..) => "range",
         At(..) => "at",
         Member(..) => "member",
+        Dot(..) => "dot",
+        Matrix(_) => "matrix",
+        Grid(_) => "grid",
+        Cell(..) => "cell",
         Not(_) => "not",
         And(_) => "and",
         Or(_) => "or",
@@ -477,7 +519,20 @@ fn write_repr(x: &Tree, out: &mut String) {
             tree(a, out);
             tree(b, out);
         }
-        Neg(a) | Abs(a) | Not(a) => tree(a, out),
+        Neg(a) | Abs(a) | Not(a) | Grid(a) => tree(a, out),
+        Dot(a, part, xs) => {
+            tree(a, out);
+            text(part, out);
+            list(xs, out);
+        }
+        Matrix(rows) => {
+            out.push_str(", ");
+            listed(out, rows.len(), &mut |n, out| listed(out, rows[n].len(), &mut |k, out| write_repr(&rows[n][k], out)));
+        }
+        Cell(rows, columns) => {
+            list(rows, out);
+            list(columns, out);
+        }
         List(xs) | Group(xs) | And(xs) | Or(xs) => list(xs, out),
         Range(a, b) => {
             tree(a, out);
