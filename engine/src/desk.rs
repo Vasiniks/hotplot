@@ -15,7 +15,7 @@ use crate::rows::{cell, table_of};
 use crate::value::Val;
 use serde_json::{json, Value as Json};
 use std::collections::HashMap;
-use std::time::Instant;
+use web_time::Instant;
 
 /// a sign held down so long opens its menu, a mouse that rests so long gets a word; the cursor goes on and off (milliseconds)
 const LONG: f64 = 1000.0;
@@ -146,7 +146,7 @@ impl Desk {
         self.doc.loaded(g);
         let ui = &mut self.panel.ui;
         (ui.focus, ui.chosen, ui.menu, ui.edit, ui.search, ui.limits) = (None, None, None, false, None, None);
-        (ui.whole, ui.sideways, ui.errors) = Default::default();
+        (ui.whole, ui.sideways, ui.errors, ui.failed) = Default::default();
         ui.playing = state["expressions"]["ticker"]["playing"] == true;
         self.first = self.saved_view();
         self.view = self.first;
@@ -156,6 +156,37 @@ impl Desk {
         (self.other, self.again) = (true, true);
         self.fit(g);
         Ok(())
+    }
+
+    /// Items take the places of those with the same ids, others come behind the last one; everything else keeps the value it has now.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn replace(&mut self, g: &mut Graph, items: Vec<Json>) {
+        self.begin(g, "");
+        self.leave(g);
+        for mut e in items {
+            if let Some(i) = e["id"].as_str().and_then(|id| self.doc.find(id)) {
+                self.doc.put(i, &[], e);
+                continue;
+            }
+            if !e["id"].is_string() {
+                e["id"] = json!(self.doc.new_id());
+            }
+            self.doc.insert(self.doc.list.len(), e);
+        }
+        self.load(g);
+    }
+    /// with the list, or without it: then the buttons at the right edge stay (as with a folded list), or go too
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn shows(&mut self, g: &mut Graph, list: bool, buttons: bool) {
+        self.leave(g);
+        self.choose(None);
+        self.panel.ui.menu = None;
+        self.hand.clear();
+        (self.panel.open, self.panel.gone, self.panel.tab) = (list, !list, list || buttons);
+        (g.options["trace"], g.options["pointsOfInterest"]) = (true.into(), true.into());
+        self.around(g);
+        self.panel.touch();
+        self.fit(g);
     }
 
     // ---------------------------------------------------------------- what of the graph is seen
@@ -1154,8 +1185,10 @@ impl Desk {
                 let at = self.doc.list.len();
                 self.doc.insert(at, e);
                 self.load(g);
-                let p = self.door(at);
-                self.focus(g, p, At::End);
+                if !self.panel.gone {
+                    let p = self.door(at);
+                    self.focus(g, p, At::End);
+                }
             }
             Act::Diagram(id) => {
                 let i = of(&self.doc, &id)?;
@@ -1195,7 +1228,7 @@ impl Desk {
             Act::Randomize => {
                 use std::hash::{BuildHasher, RandomState};
                 self.begin(g, "");
-                let some = || RandomState::new().hash_one(std::time::Instant::now());
+                let some = || RandomState::new().hash_one(Instant::now());
                 self.doc.put_head(&["randomSeed"], json!(format!("{:016x}{:016x}", some(), some())));
                 self.load(g);
             }
@@ -1266,6 +1299,12 @@ impl Desk {
                 self.make_table(g, i);
             }
             Act::Picture(id) => self.wants.push(Want::Picture(id)),
+            Act::Retry(id) => {
+                let i = of(&self.doc, &id)?;
+                if let Some(url) = self.doc.list[i]["image_url"].as_str() { self.panel.ui.failed.remove(url); }
+                self.panel.all_again();
+                self.other = true;
+            }
             Act::Play(id) => {
                 let i = of(&self.doc, &id)?;
                 self.play(g, i);
@@ -1772,6 +1811,29 @@ impl Desk {
         }
     }
 
+    /// two fingers on the paper: they were around the first place and are around the second now, `by` times as far apart
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn pinch(&mut self, g: &mut Graph, from: (f64, f64), to: (f64, f64), by: f64) {
+        let left = self.panel.paper(self.window, self.scale).0 as f64;
+        let place = |p: (f64, f64)| [(p.0 - left) / self.scale, p.1 / self.scale];
+        let did = self.hand.pinch(g, place(from), place(to), by);
+        self.follow(g, did);
+    }
+    /// does the list lie under the mouse, where a finger moves it?
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn on_list(&self) -> bool {
+        let (x, y) = ((self.mouse.0 / self.scale) as f32, (self.mouse.1 / self.scale) as f32);
+        let paper = self.panel.paper(self.window, self.scale);
+        let keys = self.panel.keypad().is_some_and(|(w, h, shown)| self.panel.ui.keypad.has(x, y, w, h, shown));
+        self.panel.open && (self.mouse.0 < paper.0 as f64 || self.mouse.1 >= paper.2 as f64) && !keys && !self.panel.in_menu(x, y)
+    }
+    /// what is held is let go where nothing is: that is no click
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn drop_held(&mut self, g: &mut Graph) {
+        self.mouse = (-1e6, -1e6);
+        self.release(g);
+    }
+
     /// fold the list away, or bring it back
     pub fn turn(&mut self, g: &mut Graph) {
         self.leave(g);
@@ -1863,6 +1925,26 @@ impl Desk {
 
     pub fn typing(&self) -> bool {
         self.panel.ui.focus.is_some()
+    }
+    /// Would this key do something here? A web page leaves all others to the browser.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn takes(&self, key: &Key, m: Mods) -> bool {
+        let one_of = |all: &str| matches!(key, Key::Text(t) if all.contains(&t.to_lowercase()));
+        if !self.panel.tab {
+            return one_of(" ") && !m.ctrl && !m.alt;
+        }
+        // whoever shows the list elsewhere has the keys for it
+        if self.panel.gone && !self.typing() {
+            return m.ctrl && !m.alt && one_of("zy") || *key == Key::Escape && self.panel.ui.menu.is_some();
+        }
+        match (m.ctrl, m.alt) {
+            (false, false) => true,
+            // signs are written with Alt on some keyboards; with the arrows the browser goes back and forth
+            (false, true) => self.typing() && matches!(key, Key::Text(t) if !t.is_ascii()),
+            (true, true) => one_of("xtfondpg=+-0"),
+            (true, false) if m.shift => one_of("zs/") || self.typing() && !matches!(key, Key::Text(_)),
+            (true, false) => one_of("zyso/") || one_of("f") && self.panel.open || self.typing() && (one_of("a") || !matches!(key, Key::Text(_))),
+        }
     }
     /// a key while an item is chosen and nothing is typed into: after a click on the paper
     fn key_to_chosen(&mut self, g: &mut Graph, key: Key) {

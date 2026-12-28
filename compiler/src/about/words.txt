@@ -1,0 +1,42 @@
+if | if a > b then 1 else 0 | A choice. Without `else` there is no value (nothing is drawn).
+then | if ... then ... else ... | What it is when the condition holds.
+else | if ... then ... else ... | What it is when no condition holds.
+in | if 3 in owned then 1 else 0 | Is this number in the list? Also `3 not in owned`. After `for k` it goes through the list: [k^2 for k = owned].
+clamp | clamp(x, lowest, highest) | The value, but never below the lowest or above the highest. Desmos gets min(max(x, lowest), highest).
+part | part button(text, place)\n    point spot = place\n        label: text | Something written once and used often: button("Buy", (0, 1)), or part buy = button("Buy", (0, 1)); then buy.spot is the point in it.
+sequence | sequence pay\n    money -> money + 3\n    wait 350 ms\n    popup -> 0 | Things that happen one after the other. Its name starts it; pay.running, pay.stop, pay.step and pay.clock belong to it.
+wait | wait 350 ms | In a sequence: goes on after this time (ms, or s for seconds).
+for | [k^2 for k = [1...5]] | Does the same for every value of a list and gives the list of results.
+with | a + b with a = 1, b = 2 | Gives names to values inside this formula only.
+and | a > 1 and a < 5 | Both must hold.
+or | a < 1 or a > 5 | One of them is enough.
+not | not (a > 1) | The opposite.
+sum | sum(k = 1, 10, k^2) | Adds up a formula for k from the first number to the last. Underneath: lower, upper, of.
+product | product(k = 1, 5, k) | Multiplies a formula for k from the first number to the last.
+integral | integral(t = 0, 1, t^2) | The area under a formula between the two ends.
+ticker | ticker\n    period: 20\n    clock -> clock + dt | Runs its actions again and again.
+folder | folder "Title" | Keeps things together; what is in it stands four spaces further in. A title alone does the same.
+action | action buy\n    money -> money - 3 | Things that happen, all with the values from before.
+quote | quote "Tap a shell" | A text of its own, seen in the list of Desmos. If it has several lines, it stands under the word.
+match | match kind\n    1: ...\n    else: ... | Picks by the value of something.
+dt | clock -> clock + dt | Milliseconds since the last run of the ticker.
+index | click: chosen -> index | Which one of a drawn list was clicked, counting from 1.
+width | width | How wide the graph is on the screen, in pixels.
+height | height | How high the graph is on the screen, in pixels.
+pi | pi | 3.14159..., half a turn in radians.
+tau | tau | 2 * pi, a full turn in radians.
+infinity | infinity | Larger than every number.
+show | show: yes | Is it seen in the graph?
+color | color: red | Its colour: a name, "#c74440", or a formula such as rgb(...).
+slider | slider: 0 to 10 | Makes the value a slider with these ends.
+step | step: 1 | The steps of the slider.
+period | period: 20 | The ticker runs at most once in this many milliseconds.
+label | label: "${money} coins" | A text beside the point, with values in it.
+click | click: money -> money + 1 | What a click on it does.
+lineWidth | lineWidth: 2.5 | How thick the line is, in pixels.
+lineOpacity | lineOpacity: 0.5 | How solid the line is: 0 not seen, 1 solid.
+lineStyle | lineStyle: "DASHED" | "SOLID", "DASHED" or "DOTTED".
+fillOpacity | fillOpacity: 0.4 | How solid the filling is: 0 not seen, 1 solid.
+pointSize | pointSize: 9 | How large the points are, in pixels.
+pointOpacity | pointOpacity: 0.5 | How solid the points are: 0 not seen, 1 solid.
+dragMode | dragMode: "XY" | How it can be dragged: "NONE", "X", "Y", "XY" or "AUTO". A point with a click is not dragged: Desmos would ignore the click.

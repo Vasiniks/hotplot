@@ -1,0 +1,26 @@
+[package]
+name = "hotplot-compiler"
+version = "0.1.0"
+edition = "2024"
+description = "Hotplot source to Desmos graphs, in memory: for the command line and for the browser"
+
+[lib]
+name = "hotplot_compiler"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "hotplot"
+path = "src/main.rs"
+
+[features]
+web = ["dep:wasm-bindgen"]
+
+[dependencies]
+indexmap = "2"
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+wasm-bindgen = { version = "=0.2.131", optional = true }
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"

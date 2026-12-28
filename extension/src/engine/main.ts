@@ -1,0 +1,70 @@
+// The engine's frame: starts it with the page's graph and hands the graph back.
+import type { Graph } from '../shared/graph.ts';
+import { byId } from '../shared/graph.ts';
+import { line } from '../shared/line.ts';
+import type { FromEngine, Shown, ToEngine } from '../shared/protocol.ts';
+import { digits, listed } from '../shared/show.ts';
+
+interface Running {
+  state(): string;
+  load(state: string): void;
+  on_change(f: () => void): void;
+  on_error(f: (why: string) => void): void;
+  show_list(on: boolean): void;
+  stats(): { frame: number; tick: number };
+  value(latex: string): string;
+  focus(): void;
+  stop(): void;
+}
+interface Engine { default(): Promise<unknown>; start(canvas: HTMLCanvasElement, state: string, options: string): Promise<Running> }
+
+const NUMBER = 1, POINT = 3, NUMBERS = 7, POINTS = 9;         // engine/src/print.rs
+const NAME = /^\s*((?:\\[A-Za-z]+|[A-Za-z])(?:_(?:\{[A-Za-z0-9]+\}|[A-Za-z0-9]))?)\s*=/;
+let running: Running | null = null, given: Graph | null = null, stats = 0, names = new Map<string, string>();
+
+const graph = () => { if (running) given = JSON.parse(running.state()) as Graph; return given!; };
+/** what the items are called, to ask for their values */
+const read = (g: Graph) => { names = new Map([...byId(g)].flatMap(([id, e]) => { const n = e.latex?.includes('\\to') ? null : e.latex?.match(NAME)?.[1]; return n ? [[id, n]] : []; })); };
+
+addEventListener('keydown', e => { if (e.key === 's' && (e.ctrlKey || e.metaKey) && !e.altKey) { e.preventDefault(); e.stopImmediatePropagation(); say({ type: 'save' }); } }, true);
+
+const say = await line<FromEngine, ToEngine>(m => void hear(m));
+
+async function hear(m: ToEngine) {
+  if (m.type === 'start') {
+    given = m.graph; read(given);
+    const failed = (why: unknown) => { running = null; clearInterval(stats); say({ type: 'failed', why: String((why as Error)?.message ?? why), graph: given! }); };
+    try {
+      const address = './engine/engine.js', engine = await import(address) as Engine;
+      await engine.default();
+      running = await engine.start(document.getElementById('view') as HTMLCanvasElement, JSON.stringify(m.graph), JSON.stringify({ list: m.list }));
+      running.on_change(() => { const g = graph(); read(g); say({ type: 'edited', graph: g }); });
+      running.on_error(failed);
+      stats = window.setInterval(() => { if (running) say({ type: 'stats', ...running.stats() }); }, 1000);
+      running.focus();
+      say({ type: 'started' });
+    } catch (e) { failed(e); }
+  } else if (m.type === 'load') { given = m.graph; read(given); running?.load(JSON.stringify(m.graph)); }
+  else if (m.type === 'list') running?.show_list(m.on);
+  else if (m.type === 'values') say({ type: 'values', values: running ? values(running, m.ids) : {} });
+  else {
+    say({ type: 'state', turn: m.turn, graph: graph() });
+    if (m.type === 'stop') { clearInterval(stats); running?.stop(); running = null; }
+  }
+}
+
+function values(engine: Running, ids: string[]) {
+  const out: Record<string, Shown> = {};
+  for (const id of ids) {
+    const name = names.get(id);
+    if (!name) continue;
+    try {
+      const { type, value: v } = JSON.parse(engine.value(name)) as { type: number; value: unknown };
+      if (type === NUMBER) out[id] = { text: digits(v) };
+      else if (Array.isArray(v) && type === POINT) out[id] = { text: `(${v.map(digits).join(', ')})` };
+      else if (Array.isArray(v) && type === NUMBERS) out[id] = { text: listed(v) };
+      else if (Array.isArray(v) && type === POINTS) out[id] = { text: `${v.length} points` };
+    } catch { /* a function or an action has no value */ }
+  }
+  return out;
+}

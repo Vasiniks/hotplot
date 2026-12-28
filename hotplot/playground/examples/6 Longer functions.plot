@@ -1,10 +1,10 @@
-# A function may have steps. Each step names a part, the last line is the value.
+quote "A function may have steps. Each step names a part, the last line is the value."
 
-number size = 4
+num size = 4
     slider: 1 to 8
     step: 0.1
 
-number spin = 0
+var spin = 0
 
 fcn star(points, turn) =
     corner = [0...2 * points]
@@ -20,9 +20,9 @@ fcn star(points, turn) =
     color: orange
     fillOpacity: 0.7
 
-# \ at the end of a line: it goes on in the next one. \n in a text starts a new line.
+quote "A text may go on in the next line, one step further in."
 point words = (0, 8)
-    label: "A star with five points,\n\
+    label: "A star with five points,
         size ${size}"
     color: black
 

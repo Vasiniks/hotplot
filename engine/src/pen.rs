@@ -62,6 +62,8 @@ pub enum Act {
     Warning(Id),
     /// the same of a cell or column, and what is wrong with it
     Wrong(Id, Rc<str>),
+    /// a picture that couldn't be had is asked for again
+    Retry(Id),
     /// the drawing of a test becomes items
     Diagram(Id),
     Plus,

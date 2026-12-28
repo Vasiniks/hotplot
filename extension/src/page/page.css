@@ -1,0 +1,31 @@
+.hotplot-buttons { display: inline-flex; gap: 6px; margin-left: 8px; vertical-align: top; }
+.hotplot-buttons::before { content: ''; width: 26px; height: 26px; margin: 5px 2px 0 0; background: url(../../icons/logo.svg) center / contain; }
+.hotplot-button {
+  height: 35px; padding: 0 12px; border: 1px solid #666; border-radius: 3px; background: none; color: #ddd;
+  font: 15px/33px Arial, sans-serif; cursor: pointer;
+}
+.hotplot-button:hover { border-color: #999; color: #fff; }
+.hotplot-button[aria-pressed='true'] { background: #fff; border-color: #fff; color: #c22a12; }
+:root:not([data-hotplot-look='dark']) .hotplot-buttons { gap: 0; }
+:root:not([data-hotplot-look='dark']) .hotplot-buttons::before { margin-right: 9px; }
+:root:not([data-hotplot-look='dark']) .hotplot-button { border-radius: 4px 0 0 4px; }
+:root:not([data-hotplot-look='dark']) .hotplot-button + .hotplot-button { border-left: 0; border-radius: 0 4px 4px 0; }
+:root[data-hotplot-look='dark'] .hotplot-button[aria-pressed='true'] { background: #d8381a; border-color: #d8381a; color: #fff; }
+.hotplot-button:focus-visible { outline: 2px solid #6ea8ff; outline-offset: 1px; }
+.hotplot-button:disabled { opacity: 0.5; cursor: default; }
+.hotplot-room { position: fixed; inset: var(--hotplot-top) 0 0; pointer-events: none; z-index: 1; }
+.hotplot-room > * { pointer-events: auto; }
+.hotplot-code, .hotplot-engine, .hotplot-split { position: absolute; top: 0; bottom: 0; }
+.hotplot-code { left: 0; width: var(--hotplot-code); }
+.hotplot-code iframe, .hotplot-engine iframe { display: block; width: 100%; height: 100%; border: 0; }
+.hotplot-engine { left: 0; right: 0; background: #fff; }
+.hotplot-coding .hotplot-engine { left: var(--hotplot-code); }
+.hotplot-split { left: calc(var(--hotplot-code) - 3px); width: 6px; cursor: col-resize; touch-action: none; }
+.hotplot-split:hover, .hotplot-split:focus-visible, .hotplot-split.hotplot-moving { background: #e0452a; outline: 0; }
+.hotplot-moving-now iframe { pointer-events: none; }
+.hotplot-coding #graph-container { margin-left: var(--hotplot-code); width: calc(100% - var(--hotplot-code)) !important; }
+.hotplot-running #graph-container { visibility: hidden; }
+.hotplot-note {
+  position: absolute; left: 50%; top: 16px; transform: translateX(-50%); z-index: 3; max-width: 480px; padding: 9px 14px;
+  background: #2a2a2a; color: #eee; border-radius: 3px; font: 14px/1.4 Arial, sans-serif;
+}

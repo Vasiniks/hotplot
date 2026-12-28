@@ -1,7 +1,7 @@
 // The editor's tools: completing words, explaining calls, finding and renaming, values beside the lines, speed, recording, pasting from Desmos.
 // Uses code, calc, words, places, graph, row, size, go, paint, post, changed of page.html.
 const TOKEN=/#.*$|"(?:[^"\\]|\\.)*"?|[^\s\d\W]\w*|[^\x00-\x7f\s]\w*|\d+(?:\.\d+)?|./gm;
-const DEFINED=/^( *)(?:draw +)?(?:var +|fcn +|action +|(?:number|numbers|list|point|points|color|colors|shape|shapes|part) +(?=[^\n=]*=))?([^\s\d\W]\w*|[^\x00-\x7f\s]\w*) *(\([^()\n]*\))? *(=(?!=)|$)/gm;
+const DEFINED=/^( *)(?:draw +)?(?:var +|fcn +|action +|(?:num|number|numbers|list|point|points|color|colors|shape|shapes|part) +(?=[^\n=]*=))?([^\s\d\W]\w*|[^\x00-\x7f\s]\w*) *(\([^()\n]*\))? *(=(?!=)|$)/gm;
 const own=()=>{const m=new Map();for(const d of full().matchAll(DEFINED))if((d[4]||/^ *action /.test(d[0]))&&!m.has(d[2]))m.set(d[2],{at:d.index+d[0].indexOf(d[2]),call:d[3]||'',depth:d[1].length});for(const d of full().matchAll(HEADS))m.set(d[3],{at:d.index+d[0].indexOf(d[3],d[1].length+d[2].length),call:d[4]||'',depth:d[1].length});return m};
 const wordAt=at=>{const v=code.value;let a=at,b=at;while(a&&/[\w\u0370-\u03ff]/.test(v[a-1]))a--;while(b<v.length&&/[\w\u0370-\u03ff]/.test(v[b]))b++;return{a,b,text:v.slice(a,b)}};
 // every place of a name, not in comments and texts (but in ${name} of a text)
@@ -49,7 +49,7 @@ code.addEventListener('click',e=>{for(const x of document.querySelectorAll('#pre
 // a click on the name of a block folds or opens it (a double click selects the word, as everywhere)
 let pressed=null,waits=0;code.addEventListener('pointerdown',e=>{pressed=[e.clientX,e.clientY];clearTimeout(waits)});code.addEventListener('keydown',()=>clearTimeout(waits));
 code.addEventListener('click',e=>{clearTimeout(waits);if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||e.detail>1||!pressed||Math.hypot(e.clientX-pressed[0],e.clientY-pressed[1])>4)return;const L=code.value.split('\n'),r=code.getBoundingClientRect(),i=Math.floor((e.clientY-r.top-10)/row()),k=(e.clientX-r.left-6)/unit(),l=L[i];if(!l)return;
-const m=l.match(/^( *)((?:folder +)?"(?:[^"\\]|\\.)*"|(?:(?:number|numbers|list|point|points|color|colors|shape|shapes|part) +|action +|var +|fcn +|draw +|every +)?(?:[^\s\d\W]|[^\x00-\x7f])\w*)/);if(!m||k<m[1].length||k>m[0].length||!isBlock(l.at(-1))&&lastUnder(L,i)===i)return;waits=setTimeout(()=>{if(code.value.split('\n')[i]===l)toggle(i)},260)});
+const m=l.match(/^( *)((?:folder +)?"(?:[^"\\]|\\.)*"|(?:(?:num|number|numbers|list|point|points|color|colors|shape|shapes|part) +|action +|var +|fcn +|draw +|every +)?(?:[^\s\d\W]|[^\x00-\x7f])\w*)/);if(!m||k<m[1].length||k>m[0].length||!isBlock(l.at(-1))&&lastUnder(L,i)===i)return;waits=setTimeout(()=>{if(code.value.split('\n')[i]===l)toggle(i)},260)});
 // typing never comes behind or into a folded block
 code.addEventListener('beforeinput',e=>{const s=code.selectionStart,v=code.value;if(folding||s!==code.selectionEnd)return;if(/^insert(Text|FromPaste|Composition)/.test(e.inputType)&&isBlock(v[s-1])&&!/^\n/.test(e.data||''))code.setSelectionRange(s-1,s-1);
 if(e.inputType==='deleteContentBackward'&&folds.has(v[s-1])||e.inputType==='deleteContentForward'&&folds.has(v[s])){e.preventDefault();openAt(e.inputType==='deleteContentBackward'?s-1:s)}});
@@ -133,16 +133,18 @@ const in_=v.slice(v.lastIndexOf('\n',s-1)+1,s).match(/^ *$/)?.[0]||'';write(s,z,
 
 // ---- each block tinted by what it is
 // a title alone on its line, with more than options under it, is a folder
-const isFolder=(L,i)=>{const t=L[i].trim();if(!/^(?:"(?:[^"\\]|\\.)*"|(?:[^\s\d\W]|[^\x00-\x7f])\w*(?: +\w+)*)$/.test(t)||/^(ticker|every tick|if|then|else|with|for|action|when|match|table|record|enum|image|sequence|part)\b/.test(t))return false;const to=lastUnder(L,i),d=deep(L[i]);let e=0;for(let j=i+1;j<=to;j++){const n=deep(L[j]);if(n<0||/^ *#(?!#)/.test(L[j]))continue;e||=n;if(n===e&&!/^ *\w+ *:/.test(L[j]))return e>d}return false};
+const isFolder=(L,i)=>{const t=L[i].trim();if(!/^(?:"(?:[^"\\]|\\.)*"|(?:[^\s\d\W]|[^\x00-\x7f])\w*(?: +\w+)*)$/.test(t)||/^(ticker|every tick|if|then|else|with|for|action|when|match|table|record|enum|image|sequence|part)\b|^quote$/.test(t))return false;const to=lastUnder(L,i),d=deep(L[i]);let e=0;for(let j=i+1;j<=to;j++){const n=deep(L[j]);if(n<0||/^ *#(?!#)/.test(L[j]))continue;e||=n;if(n===e&&!/^ *\w+ *:/.test(L[j]))return e>d}return false};
 const layer=document.createElement('div');layer.id='blocks';layer.setAttribute('aria-hidden','true');$('pad').prepend(layer);
 let tinted=localStorage.hotplotBlocks!=='no';
 // [{from, to (lines from 0, last one included), depth, kind}] of a program
-function blocksOf(text){const L=text.split('\n'),plain=L.map(l=>l.replace(/"(?:[^"\\]|\\.)*"/g,'""').replace(/#.*$/,'')),depth=l=>l.search(/\S/),out=[],body=new Map(),heads=[...text.matchAll(HEADS)].filter(m=>m[2]==='part').map(m=>m[3]).join('|');
+// the rows a text goes on in: as an option, so every row reads right by itself
+const flatTexts=t=>t.replace(/#.*$|"(?:[^"\\]|\\.)*"/gm,m=>m[0]==='#'||!m.includes('\n')?m:m.split('\n').map((r,i)=>i?' '.repeat(99)+'x: 0':m.slice(0,m.indexOf('\n')).trimEnd()+'"').join('\n'));
+function blocksOf(text){text=flatTexts(text);const L=text.split('\n'),plain=L.map(l=>l.replace(/"(?:[^"\\]|\\.)*"/g,'""').replace(/#.*$/,'')),depth=l=>l.search(/\S/),out=[],body=new Map(),heads=[...text.matchAll(HEADS)].filter(m=>m[2]==='part').map(m=>m[3]).join('|');
 for(let i=0;i<L.length;i++){const l=L[i],d=depth(l);if(d<0)continue;const t=l.slice(d);if(/^#(?!#)/.test(t))continue;let to=i;
 if(/^folder\b/.test(t)||/^part +\w+ *\(.*\)\s*(?:#.*)?$/.test(t)||isFolder(L,i)){while(to+1<L.length&&/^\s+(open|hidden|showInFront|hideFromStudents) *:/.test(L[to+1])&&depth(L[to+1])>d)to++;out.push({from:i,to,depth:d,kind:'folder'});i=to;continue}
 for(let j=i+1;j<L.length;j++){const e=depth(L[j]);if(e>=0&&e<=d)break;if(e>d)to=j}
-const all=plain.slice(i,to+1).join('\n').slice(d),m=all.match(/^(?:draw +)?(?:var +|fcn +|action +|(?:number|numbers|list|point|points|color|colors|shape|shapes|part) +)?([^\s\d\W]\w*|[^\x00-\x7f\s]\w*) *(\([^()]*\))? *=(?!=)([^]*)$/),shown=/\n *show *: *yes\b/.test(all)||/^draw\b/.test(all);let kind='value';
-if(/^##/.test(t)||/^"(?:[^"\\]|\\.)*"\s*$/.test(t))kind='note';else if(/^part +\w+ *=/.test(all)||new RegExp(`^(?:${heads||'-'}) *\\(`).test(all))kind='shown';else if(/^(sequence|action|every|ticker(?=\s))\b/.test(all)||/->/.test(all.replace(/\n *\w+ *:[^]*$/,'')))kind='action';else if(/^(image\b|"")/.test(all))kind='shown';else if(/^(include|raw)\b/.test(all))kind='folder';else if(/^(table|record|enum)\b/.test(all))kind='value';
+const all=plain.slice(i,to+1).join('\n').slice(d),m=all.match(/^(?:draw +)?(?:var +|fcn +|action +|(?:num|number|numbers|list|point|points|color|colors|shape|shapes|part) +)?([^\s\d\W]\w*|[^\x00-\x7f\s]\w*) *(\([^()]*\))? *=(?!=)([^]*)$/),shown=/\n *show *: *yes\b/.test(all)||/^draw\b/.test(all);let kind='value';
+if(/^##/.test(t)||/^(?:quote +)?"(?:[^"\\]|\\.)*"\s*$|^quote\s*$/.test(t))kind='note';else if(/^part +\w+ *=/.test(all)||new RegExp(`^(?:${heads||'-'}) *\\(`).test(all))kind='shown';else if(/^(sequence|action|every|ticker(?=\s))\b/.test(all)||/->/.test(all.replace(/\n *\w+ *:[^]*$/,'')))kind='action';else if(/^(image\b|"")/.test(all))kind='shown';else if(/^(include|raw)\b/.test(all))kind='folder';else if(/^(table|record|enum)\b/.test(all))kind='value';
 else if(!m||/^[xyr]$/.test(m[1])&&!m[2])kind='shown';else if(m[2])kind='function';else if(shown)kind='shown';else if(/^\s*(?:[^]*\b)?(?:rgb|hsv|okhsv|oklab|oklch|lab)\s*\(/.test(m[3]))kind='color';
 const b={from:i,to,depth:d,kind};out.push(b);if(m)body.set(m[1],{b,text:m[3]});else{const a=all.match(/^action +(\w+)/);if(a)body.set(a[1],{b,text:''})}i=to}
 // UAll = Uwall, Cycle: made of actions, so an action; one that is only colours is a colour
@@ -161,7 +163,7 @@ function lookUp(at){const w=wordAt(at),name=w.text;if(!name||/^\d/.test(name))re
 const text=full(),L=text.split('\n'),here=lines(v.slice(0,w.a))-1,B=blocksOf(text),b=B.find(b=>b.from<=here&&here<=b.to),next=v.slice(w.b),known=words.cards[name];
 if(name==='repeat'&&/^\s*repeat *:/.test(L[here]))return{name,known:{kind:'word',template:'repeat: yes\nrepeat: money > 3',text:'Under a sequence: when it is through, it starts again; always, or as long as the condition holds.'},kind:'folder'};
 if(/^ *$/.test(before)&&/^ *:(?!:)/.test(next)&&known)return{name,known,kind:'folder'};
-if(b&&b.kind!=='folder'){const head=L[b.from],params=(head.match(/^[^"=]*?\(([^()]*)\)\s*(?:=|$)/)?.[1]||'').split(',').map(x=>x.trim()),of=head.trim().match(/^(?:action +|fcn +|var +|(?:number|numbers|list|point|points|color|colors|shape|shapes|part) +)?([^\s(=]+)/)?.[1]||'';
+if(b&&b.kind!=='folder'){const head=L[b.from],params=(head.match(/^[^"=]*?\(([^()]*)\)\s*(?:=|$)/)?.[1]||'').split(',').map(x=>x.trim()),of=head.trim().match(/^(?:action +|fcn +|var +|(?:num|number|numbers|list|point|points|color|colors|shape|shapes|part) +)?([^\s(=]+)/)?.[1]||'';
 if(before[before.length-1]!=='.'){for(let i=b.from+1;i<=b.to;i++)if(new RegExp(`^ +${name} *=(?!=)`).test(L[i])){let up=i;while(up>b.from&&(deep(L[up])<0||deep(L[up])>=deep(L[i])))up--;const loop=/^ *(for|with)\s*$/.test(L[up])||/^ *(for|with)\b/.test(L[up])&&up>b.from;return{name,what:loop?'loop variable':'local variable',more:`only inside ${of}`,kind:'',line:i+1,from:i,to:lastUnder(L,i)}}
 if(params.includes(name)&&(here>b.from||w.a-ls>head.indexOf('(')))return{name,what:'parameter',more:`what ${of}(${params.join(', ')}) is given`,kind:'function',line:b.from+1,from:b.from,to:b.from};
 for(let i=b.from;i<=b.to;i++)if(new RegExp(`\\b(?:for|with|lower *:|,)\\s+(?:[^"]*, *)?${name} *(?:=(?!=)|in\\b)|\\b(?:sum|product|integral)\\( *${name} *=`).test(L[i]))return{name,what:'loop variable',more:`only inside ${of}`,kind:'',line:i+1,from:i,to:i}}}

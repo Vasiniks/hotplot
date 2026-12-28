@@ -5,7 +5,7 @@ use crate::print::{as_written, from_json, latex, to_json};
 use crate::value::{Ty, Val};
 use serde_json::{json, Map, Value as Json};
 use std::rc::Rc;
-use std::time::Instant;
+use web_time::Instant;
 
 pub struct Done {
     /// what was written, as Desmos would write it into the formulas
@@ -315,28 +315,32 @@ impl Clock {
 /// {"tick": 16, "until": "a=5", "most": 1000}, {"click": "P_{lace}"} (a formula for the point).
 /// {"scene": "name"}: from here on the time counts for this scene (`bench`); {"scene": ""} for none.
 /// {"save": "name"} writes every value to out.name.json.
-/// With `each`, one line per step. Returns whether everything agreed.
+/// {"show": "m_{oney}"} or {"show": ["m_{oney}", "s_{core}+1"]} prints what these are now.
+/// With `each`, one line per step: many ticks are one step, with the last value of each variable they wrote. Returns whether everything agreed.
 pub fn play(g: &mut Graph, script: &Json, each: bool, out: Option<&str>, mut clock: Option<&mut Clock>) -> Result<bool, String> {
     let recorded = script["steps"].is_array();
     let steps = if recorded { &script["steps"] } else { script }.as_array().ok_or("a script is a list of steps")?;
     let mut check = Check::default();
     let mut ticks: Vec<f64> = vec![];
     give(g, &script["drawn"])?;
+    let short = |v: &Val| latex(v).replace("\\left", "").replace("\\right", "").replace("NaN\\cdot 10^{0}", "undefined");
     for (at, step) in steps.iter().enumerate() {
+        let mut line = json!({ "step": step, "writes": {} });
         let mut one = |g: &mut Graph, what: Json, hit: Option<(usize, u32)>, done: Done| -> Result<(), String> {
             if recorded {
                 return check.step(g, at, step, hit, &done);
             }
             if each {
-                let writes: Map<String, Json> = done.writes.iter().map(|w| (g.names.list[w.0 as usize].clone(), json!(latex(&w.1)))).collect();
-                let mut line = json!({ "step": what, "writes": writes });
+                line["step"] = what;
+                for w in &done.writes {
+                    line["writes"][&g.names.list[w.0 as usize]] = json!(short(&w.1));
+                }
                 if let Some((i, k)) = hit {
                     line["hit"] = json!({ "id": g.items[i].id, "index": k });
                 }
                 if let Some(e) = &done.error {
                     line["error"] = json!(&**e);
                 }
-                println!("{line}");
             }
             Ok(())
         };
@@ -347,6 +351,7 @@ pub fn play(g: &mut Graph, script: &Json, each: bool, out: Option<&str>, mut clo
             let until = step["until"].as_str().map(|u| format!("\\left\\{{{u}:1,0\\right\\}}"));
             let most = step["times"].as_u64().or(step["most"].as_u64()).unwrap_or(if until.is_some() || span.is_some() { 10_000 } else { 1 });
             let mut held = until.is_none();
+            let mut count = 0;
             for _ in 0..most {
                 if let Some(u) = &until {
                     if g.eval(u)?.0.num().v() == 1.0 {
@@ -373,7 +378,8 @@ pub fn play(g: &mut Graph, script: &Json, each: bool, out: Option<&str>, mut clo
                 if let Some(c) = &mut clock {
                     c.list(g);
                 }
-                one(g, json!({ "tick": dt }), None, done)?;
+                count += 1;
+                one(g, json!({ "tick": dt, "times": count }), None, done)?;
             }
             if !held && g.eval(&until.unwrap())?.0.num().v() != 1.0 {
                 return Err(format!("step {at}: after {most} ticks still not {}", step["until"]));
@@ -391,6 +397,14 @@ pub fn play(g: &mut Graph, script: &Json, each: bool, out: Option<&str>, mut clo
             one(g, json!({ "click": p }), hit, done)?;
         } else if step["set"].is_object() {
             set(g, &step["set"])?;
+        } else if !step["show"].is_null() {
+            let all = step["show"].as_array().cloned().unwrap_or_else(|| vec![step["show"].clone()]);
+            let mut now = Map::new();
+            for l in all.iter().map(|l| l.as_str().unwrap_or("")) {
+                let v = g.eval(l).map_err(|e| format!("step {at}: {l}: {e}"))?.0;
+                now.insert(l.into(), json!(short(&v)));
+            }
+            println!("{}", json!({ "show": now }));
         } else if let Some(name) = step["scene"].as_str() {
             if let Some(c) = &mut clock {
                 g.screen();
@@ -410,6 +424,9 @@ pub fn play(g: &mut Graph, script: &Json, each: bool, out: Option<&str>, mut clo
             }
         } else {
             return Err(format!("step {at}: {step} is no step"));
+        }
+        if each && !recorded && ["tick", "click", "set"].iter().any(|k| !step[*k].is_null()) {
+            println!("{line}");
         }
         give(g, &step["drawn"])?;
     }

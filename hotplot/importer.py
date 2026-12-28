@@ -18,10 +18,10 @@ from .build import FIELD_OF, FREE, IN_LABEL, WORD, Builder, compile_project, loa
 from .differ import differences
 from .formula import raw, read, show, split_define
 from .graphs import FORMULAS, INSIDE, PICTURE, Kinds, functions, labels, load, spots
-from .check import sets_of
+from .check import endless, late, rings, sets_of
 from .groups import arrange, dot, inner
 from .names import desmos, guess, guess_local
-from .short import expand_all, shorten_all
+from .short import expand_all, sayable, shorten_all
 from .project import EMPTY, Project
 from .tree import bound_in, children, is_action, is_constant, names_in, rename
 
@@ -67,7 +67,8 @@ def stamp(e):
 class Taker:
     """one graph being taken over"""
 
-    def __init__(self, project, state, draft=False):
+    def __init__(self, project, state, draft=False, known=None):
+        self.known = known or {}                              # {name in the graph: its name in a source that is already there}
         self.project, self.table, self.draft = project, project.names, draft
         self.state = project.hook("before", json.loads(json.dumps(state)))
         self.items = self.state["expressions"]["list"]
@@ -92,6 +93,8 @@ class Taker:
                     self.remarks.append(f"{n} is defined twice (id {self.defined[n]} and {e['id']}): the second one is kept as a shape")
                     n, params, b = None, None, e["latex"]
                 t = ("latex", [b]) if n is None and split_define(e["latex"])[0] else read(b, self.fns)
+                if n and t[0] == "compare":                    # a = 4y = 2: nothing Desmos understands either
+                    t = raw(b)
                 self.body[e["id"]] = (n, params, t)
                 if n:
                     self.defined[n], self.trees[n], self.params[n] = e["id"], t, params
@@ -99,6 +102,18 @@ class Taker:
                 n = split_define(c.get("latex", "") + "=")[0]
                 if n and n not in self.defined:
                     self.defined[n], self.trees[n] = e["id"], ("list", [])
+        while ring := self.hopeless():                        # a = a + 1, which Desmos marks as wrong: kept as it is
+            i = self.defined[ring[0]]
+            b = next(split_define(e["latex"])[2] for e in self.items if e["id"] == i)
+            self.trees[ring[0]] = t = ("latex", [b])
+            self.body[i] = (*self.body[i][:2], t)
+
+    def hopeless(self):
+        """definitions that need each other and never come to an end"""
+        reads = {n: {m for m in names_in(t) if m in self.trees} - set(self.params.get(n) or ()) for n, t in self.trees.items() if not list(sets_in(t))}
+        for ring in rings({n: r & reads.keys() for n, r in reads.items()}):
+            if any(self.params.get(n) is None for n in ring) or all(endless(late(self.trees[n], set(ring)), set(ring)) for n in ring):
+                return ring
 
     def find_actions(self):
         self.actions = set()
@@ -123,6 +138,8 @@ class Taker:
                 new[n] = table.new[n]
             elif n in by_rule:
                 new[n] = by_rule[n]
+            elif n in self.known:
+                new[n] = self.known[n]
             else:
                 if table:
                     self.problems.append(f"no name for {n}")
@@ -130,7 +147,7 @@ class Taker:
                 name = name if re.match(r"[A-Za-z]", name) else guess(n)
                 name = name + "Value" if name in syntax.RESERVED or name in syntax.FRAGILE else name
                 base, k = name, 2
-                while name in new.values():
+                while name in new.values() or name in self.known.values():
                     name, k = f"{base}{k}", k + 1
                 new[n] = name
         graph_name = {}
@@ -181,9 +198,9 @@ class Taker:
             self.memory["locals"][key] = {v: k for k, v in mine.items()}
         return lambda n: mine.get(n) or self.new.get(n) or n
 
-    def told(self, key, tree, params=(), old=None):
+    def told(self, key, tree, params=(), old=None, drawn=False):
         """a formula with the names of the source"""
-        f = self.names_of(key, tree, params, old) if self.known_words(tree) else None
+        f = self.names_of(key, tree, params, old) if self.known_words(tree) and sayable(tree, drawn) else None
         if f is None:                                         # as it stands, then
             text = show(tree)
             tree = raw(text)
@@ -252,7 +269,7 @@ class Taker:
         if t == "text" and set(rest) == {"text"}:
             d = {"kind": "note", "text": self.mention(e["text"])}
             try:
-                if syntax.read(syntax.write([d], 4).replace("    ##", "##"))[0]["text"] == d["text"] and self.unmention(d["text"]) == e["text"]:
+                if syntax.read(syntax.write([d]))[0]["text"] == d["text"] and self.unmention(d["text"]) == e["text"]:
                     return d, self.key_for("note", "#" + hashlib.sha1(d["text"].encode()).hexdigest()[:12]), keep
             except (ValueError, syntax.SourceError, IndexError):
                 pass
@@ -286,7 +303,7 @@ class Taker:
                 d = {"kind": "action", "name": title or f"nameless {i}", "nameless": True, "fields": {}} if act else \
                     {"kind": "draw", "name": title or None, "fields": {}}
                 key = f"id {i}"                               # until its formula is told: it may be known by that
-                d["body"] = (self.doing if act else self.told)(key, tree)
+                d["body"] = self.doing(key, tree) if act else self.told(key, tree, drawn=True)
                 key = self.key_for(d["kind"], d["name"] or "#" + hashlib.sha1(repr(d["body"]).encode()).hexdigest()[:12])
                 if f"id {i}" in self.memory["locals"]:
                     self.memory["locals"][key] = self.memory["locals"].pop(f"id {i}")
@@ -418,7 +435,7 @@ class Taker:
         if self.table:
             files = self.files_by_table(real)
         else:
-            files, name = {}, "01-start.plot"
+            files, name, here, into = {}, "01-start.plot", None, []
             for e in real:
                 d = self.decls[e["id"]]
                 if e["type"] == "folder":
@@ -427,7 +444,7 @@ class Taker:
                     files[name] = [d]
                 elif not e.get("folderId"):
                     files.setdefault(name, []).append(d)
-                elif e["folderId"] in self.decls and e["folderId"] != here:
+                elif e["folderId"] != here:
                     raise SystemExit(f"item {e['id']} stands apart from its folder: Desmos never writes that")
                 else:
                     into.append(d)

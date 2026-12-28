@@ -712,7 +712,7 @@ mod tests {
     #[ignore]
     fn keypads_picture() {
         let folder = std::env::var("KEYPAD").unwrap();
-        let (mut gpu, _) = crate::gpu::Gpu::new(&wgpu::Instance::default(), None).unwrap();
+        let (mut gpu, _) = pollster::block_on(crate::gpu::Gpu::new(&wgpu::Instance::default(), None)).unwrap();
         for (name, shown, page, functions, scroll, mouse) in [
             ("closed", false, Page::Main, false, 0.0, None), ("main", true, Page::Main, false, 0.0, None), ("letters", true, Page::Letters, false, 0.0, None),
             ("capitals", true, Page::Capitals, false, 0.0, None), ("functions", true, Page::Main, true, 0.0, None), ("further", true, Page::Main, true, 1290.0, Some((900.0, 420.0, false))),

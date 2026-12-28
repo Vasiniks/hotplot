@@ -1,0 +1,477 @@
+//! What a Desmos graph (its JSON) is made of: which fields hold formulas, and what a definition is.
+use crate::formula::{normal, read, show, split_define};
+use crate::fragile::is_fragile;
+use crate::json::{self, Object, dump};
+use crate::python::{strip, without_backslashes};
+use crate::tree::{Names, Node, Piece, Str, Tree, any, names_in};
+use Node::*;
+use serde_json::Value;
+use std::collections::HashMap;
+
+/// fields of an item that hold a formula
+#[rustfmt::skip]
+pub const FORMULAS: [&str; 15] = ["center", "width", "height", "angle", "opacity", "mask", "colorLatex", "fillOpacity", "lineOpacity", "lineWidth",
+    "pointOpacity", "pointSize", "movablePointSize", "labelSize", "labelAngle"];
+/// formulas one level further down
+#[rustfmt::skip]
+pub const INSIDE: [(&str, &[&str]); 7] = [("clickableInfo", &["latex"]), ("slider", &["min", "max", "step", "animationPeriod"]), ("domain", &["min", "max"]),
+    ("parametricDomain", &["min", "max"]), ("polarDomain", &["min", "max"]), ("cdf", &["min", "max"]), ("vizProps", &["binAlignment", "breadth", "axisOffset"])];
+
+/// a text of an item; "" if it has none
+pub fn text_of<'a>(e: &'a Object, key: &str) -> &'a str {
+    e.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// `if x` of Python
+pub fn is_truthy(v: Option<&Value>) -> bool {
+    match v {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(yes)) => *yes,
+        Some(Value::Number(n)) => n.as_f64() != Some(0.0),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Array(xs)) => !xs.is_empty(),
+        Some(Value::Object(o)) => !o.is_empty(),
+    }
+}
+
+/// a graph file: its JSON, or that JSON as a quoted text (what copying Calc.getState() out of a console gives)
+pub fn load(text: &str) -> Result<Object, String> {
+    let text = strip(text);
+    let quote = text.chars().next().filter(|c| matches!(c, '\'' | '"') && text.ends_with(*c));
+    let mut state = None;
+    if quote.is_some() {
+        let inside = text.get(1..text.len() - 1).unwrap_or("");
+        state = Some(match json::parse(text) {
+            Ok(Value::String(s)) => s,
+            _ if inside.contains("\\\\") => without_backslashes(inside),
+            _ => inside.into(),
+        });
+    }
+    match json::parse(state.as_deref().unwrap_or(text))? {
+        Value::Object(state) => Ok(whole(state)),
+        _ => Err("this is no graph".into()),
+    }
+}
+
+/// Desmos leaves out where a picture is and how large if that is as in the beginning: a program says it
+pub fn whole(mut state: Object) -> Object {
+    for e in items_mut(&mut state).filter(|e| text_of(e, "type") == "image") {
+        for (key, usual) in [("center", "\\left(0,0\\right)"), ("width", "10"), ("height", "10")] {
+            e.entry(key).or_insert_with(|| usual.into());
+        }
+    }
+    state
+}
+
+/// the text of a graph file: one item per line, so that a diff shows what changed
+pub fn save(state: &Object) -> String {
+    let rows: Vec<String> = state.iter().map(|(k, v)| match v {
+        Value::Object(parts) if k == "expressions" => {
+            let inner: Vec<String> = parts.iter().map(|(a, b)| match b {
+                Value::Array(list) if a == "list" => {
+                    let items: Vec<String> = list.iter().map(|e| format!("      {}", dump(e))).collect();
+                    format!("    {}: [\n{}\n    ]", quoted(a), items.join(",\n"))
+                }
+                b => format!("    {}: {}", quoted(a), dump(b)),
+            }).collect();
+            format!("  \"expressions\": {{\n{}\n  }}", inner.join(",\n"))
+        }
+        v => format!("  {}: {}", quoted(k), dump(v)),
+    }).collect();
+    format!("{{\n{}\n}}\n", rows.join(",\n"))
+}
+
+fn quoted(s: &str) -> String {
+    dump(&Value::from(s))
+}
+
+/// a place in an item that holds a formula
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spot {
+    /// of a table: the number of its column
+    pub column: Option<usize>,
+    /// "slider", "domain" ...: the formula stands in there
+    pub inside: Option<&'static str>,
+    pub key: String,
+}
+
+impl Spot {
+    /// is it the formula of the item itself?
+    pub fn is_main(&self) -> bool {
+        self.key == "latex" && self.column.is_none() && self.inside.is_none()
+    }
+}
+
+/// every formula of an item, in order, to be read or changed
+pub fn spots(e: &mut Object, f: &mut dyn FnMut(&Spot, &mut String)) {
+    spots_of(e, None, f);
+}
+
+fn spots_of(e: &mut Object, column: Option<usize>, f: &mut dyn FnMut(&Spot, &mut String)) {
+    let mut at = |e: &mut Object, inside, key: &str| {
+        if let Some(Value::String(s)) = e.get_mut(key) {
+            f(&Spot { column, inside, key: key.into() }, s);
+        }
+    };
+    for key in ["latex"].into_iter().chain(FORMULAS) {
+        at(e, None, key);
+    }
+    for (inside, keys) in INSIDE {
+        if let Some(Value::Object(o)) = e.get_mut(inside) {
+            keys.iter().for_each(|key| at(o, Some(inside), key));
+        }
+    }
+    let Some(Value::Array(columns)) = e.get_mut("columns") else { return };
+    for (n, c) in columns.iter_mut().enumerate() {
+        let Value::Object(c) = c else { continue };
+        spots_of(c, Some(n), f);
+        if let Some(Value::Array(values)) = c.get_mut("values") {
+            for (i, v) in values.iter_mut().enumerate() {
+                if let Value::String(s) = v {
+                    f(&Spot { column: Some(n), inside: Some("values"), key: i.to_string() }, s);
+                }
+            }
+        }
+    }
+}
+
+/// the formulas of an item, to be read only
+pub fn formulas_of(e: &Object) -> Vec<(Spot, String)> {
+    let mut out = vec![];
+    spots(&mut e.clone(), &mut |spot, s| out.push((spot.clone(), std::mem::take(s))));
+    out
+}
+
+pub fn items(state: &Object) -> &[Value] {
+    state.get("expressions").and_then(|x| x.get("list")).and_then(Value::as_array).map_or(&[], |list| list)
+}
+
+pub fn items_mut(state: &mut Object) -> impl Iterator<Item = &mut Object> {
+    let list = state.get_mut("expressions").and_then(|x| x.get_mut("list")).and_then(Value::as_array_mut);
+    list.into_iter().flatten().filter_map(Value::as_object_mut)
+}
+
+pub fn ticker_spots(state: &mut Object, f: &mut dyn FnMut(&mut String)) {
+    let Some(Value::Object(ticker)) = state.get_mut("expressions").and_then(|x| x.get_mut("ticker")) else { return };
+    for key in ["handlerLatex", "minStepLatex"] {
+        if let Some(Value::String(s)) = ticker.get_mut(key) {
+            f(s);
+        }
+    }
+}
+
+/// the names defined with parameters. prefix: how notes that keep a definition start
+pub fn functions(state: &Object, prefix: Option<&str>) -> Names {
+    let defined = items(state).iter().filter_map(Value::as_object).map(|e| split_define(formula_of(e, prefix)));
+    defined.filter(|d| d.params.is_some()).filter_map(|d| d.name).collect()
+}
+
+pub fn formula_of<'a>(e: &'a Object, prefix: Option<&str>) -> &'a str {
+    let kind = text_of(e, "type");
+    if let Some(prefix) = prefix.filter(|p| !p.is_empty())
+        && kind == "text"
+        && let Some(formula) = text_of(e, "text").strip_prefix(prefix)
+    {
+        return formula;
+    }
+    if kind == "expression" { text_of(e, "latex") } else { "" }
+}
+
+/// the same graph with every formula in its normal form; nothing else changes
+pub fn normal_state(state: &Object, prefix: Option<&str>) -> Object {
+    let mut state = state.clone();
+    let fns = functions(&state, prefix);
+    for e in items_mut(&mut state) {
+        spots(e, &mut |spot, s| *s = if spot.is_main() { normal(s, &fns) } else { show(&read(s, &fns)) });
+        if let Some(Value::String(label)) = e.get_mut("label") {
+            *label = labels(label, &mut |n, _| Some(format!("${{{}}}", n.replace(['{', '}'], ""))));
+        }
+        let formula = formula_of(e, prefix).to_string();
+        if text_of(e, "type") == "text" && !formula.is_empty() {
+            e.insert("text".into(), format!("{}{}", prefix.unwrap_or(""), normal(&formula, &fns)).into());
+        }
+    }
+    ticker_spots(&mut state, &mut |s| *s = show(&read(s, &fns)));
+    state
+}
+
+/// a label with every ${R_ound} or ${R_{ound}} replaced by f(name, had it braces?); None: it stays
+pub fn labels(text: &str, f: &mut dyn FnMut(&str, bool) -> Option<String>) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(at) = rest.find("${") {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        match graph_name(&rest[2..]) {
+            Some((name, braces, size)) => {
+                out.push_str(&f(&name, braces).filter(|s| !s.is_empty()).unwrap_or_else(|| rest[..2 + size].into()));
+                rest = &rest[2 + size..];
+            }
+            None => {
+                out.push_str("${");
+                rest = &rest[2..];
+            }
+        }
+    }
+    out + rest
+}
+
+/// `R_{ound}}`, `R_ound}` or `R}` at the start of a text: (the name, has it braces, how long that is)
+fn graph_name(s: &str) -> Option<(String, bool, usize)> {
+    let letter = s.chars().next().filter(char::is_ascii_alphabetic)?;
+    let rest = &s[1..];
+    if rest.starts_with('}') {
+        return Some((letter.into(), false, 2));
+    }
+    let index = rest.strip_prefix('_')?;
+    let inside = index.strip_prefix('{').unwrap_or(index);
+    let size = inside.bytes().take_while(u8::is_ascii_alphanumeric).count();
+    let braces = inside.len() < index.len();
+    if size == 0 || !inside[size..].starts_with(if braces { "}}" } else { "}" }) {
+        return None;
+    }
+    Some((format!("{letter}_{{{}}}", &inside[..size]), braces, 3 + size + 2 * usize::from(braces)))
+}
+
+/// `data:image/png;base64,` at the start of an address: (png, what follows)
+pub fn picture_in(url: &str) -> Option<(&str, &str)> {
+    let (kind, data) = url.strip_prefix("data:image/")?.split_once(";base64,")?;
+    (!kind.is_empty() && kind.bytes().all(|b| b.is_ascii_lowercase() || b == b'+')).then_some((kind, data))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum What {
+    Number,
+    Point,
+    Shape,
+    Color,
+    Action,
+    Equation,
+}
+
+impl What {
+    pub fn word(self) -> &'static str {
+        match self {
+            What::Number => "number",
+            What::Point => "point",
+            What::Shape => "shape",
+            What::Color => "color",
+            What::Action => "action",
+            What::Equation => "equation",
+        }
+    }
+}
+
+/// names that are no definitions: is it a list?
+pub type Lists = HashMap<Str, bool>;
+
+/// what the definitions are: numbers, points, actions ... or lists of them
+#[derive(Default)]
+pub struct Kinds {
+    trees: HashMap<Str, Tree>,
+    params: HashMap<Str, Vec<Str>>,
+    known: HashMap<Str, What>,
+    /// is a function's result a list, when these of its values are?
+    given: HashMap<(Str, Vec<bool>), bool>,
+    /// is a definition a list, whatever its values are?
+    lists: HashMap<Str, bool>,
+    /// how often that was asked while it was looked at: a definition that needs itself
+    cut: usize,
+    strange: HashMap<Str, bool>,
+}
+
+fn first_decides(f: &str) -> bool {
+    matches!(f, "join" | "sort" | "shuffle" | "unique" | "random" | "mean" | "total" | "repeat" | "max" | "min" | "median")
+}
+
+fn made_by(f: &str) -> Option<What> {
+    Some(match f {
+        "polygon" | "segment" | "line" | "ray" | "vector" | "circle" | "arc" | "triangle" | "histogram" | "dotplot" | "boxplot" | "rotate" | "dilate"
+        | "translate" | "reflect" => What::Shape,
+        "rgb" | "hsv" | "okhsv" | "oklab" | "oklch" | "lab" => What::Color,
+        "midpoint" => What::Point,
+        _ => return None,
+    })
+}
+
+/// one value made of a list
+fn makes_one(f: &str) -> bool {
+    matches!(
+        f,
+        "total" | "length" | "count" | "mean" | "median" | "max" | "min" | "stdev" | "stdevp" | "var" | "varp" | "mad" | "cov" | "covp" | "corr" | "spearman" | "polygon"
+    )
+}
+
+impl Kinds {
+    pub fn new(trees: HashMap<Str, Tree>, params: HashMap<Str, Vec<Str>>) -> Self {
+        Kinds { trees, params, ..Kinds::default() }
+    }
+
+    pub fn of(&mut self, name: &Str) -> What {
+        if let Some(known) = self.known.get(name) {
+            return *known;
+        }
+        let mut what = What::Number;
+        self.known.insert(name.clone(), what); // a name that needs itself
+        if let Some(tree) = self.trees.get(name).cloned() {
+            let own = self.params.get(name).cloned().unwrap_or_default();
+            what = self.kind(&tree, &own);
+            self.known.insert(name.clone(), what);
+        }
+        what
+    }
+
+    fn first_special<'a>(&mut self, xs: impl IntoIterator<Item = &'a Tree>, own: &[Str]) -> What {
+        xs.into_iter().map(|x| self.kind(x, own)).find(|what| *what != What::Number).unwrap_or(What::Number)
+    }
+
+    /// own: names that are no definitions
+    pub fn kind(&mut self, x: &Tree, own: &[Str]) -> What {
+        let Some(_room) = crate::room::enter() else { return What::Number };
+        match &**x {
+            Set(..) => What::Action,
+            Name(n) => if own.contains(n) { What::Number } else { self.of(n) },
+            Call(f, ..) => self.of(f),
+            Builtin(f, xs, _) => match (made_by(f), xs.first()) {
+                (Some(what), _) => what,
+                (None, Some(x)) if first_decides(f) => self.kind(x, own),
+                _ => What::Number,
+            },
+            Op(..) => {
+                let (mut parts, mut at) = (vec![], x);
+                while let Op(_, a, b, _) = &**at {
+                    parts.push(b);
+                    at = a;
+                }
+                parts.push(at);
+                self.first_special(parts.into_iter().rev(), own)
+            }
+            Neg(a) | At(a, _) | For(a, _) | With(a, _) => self.kind(a, own),
+            List(xs) => xs.first().map_or(What::Number, |x| self.kind(x, own)),
+            Group(xs) => {
+                if xs.iter().any(|y| self.kind(y, own) == What::Action) {
+                    What::Action
+                } else if xs.len() == 2 {
+                    What::Point
+                } else {
+                    What::Number
+                }
+            }
+            When(cases, other) => self.first_special(cases.iter().map(|(_, v)| v).chain(other), own),
+            Compare(..) => What::Equation,
+            Latex(pieces) if pieces.iter().any(|p| matches!(p, Piece::Name(n) if matches!(&**n, Name(n) if matches!(&**n, "x" | "y")))) => What::Equation,
+            _ => What::Number,
+        }
+    }
+
+    /// is this a list? What a parameter is isn't known: it counts as one value
+    pub fn many(&mut self, x: &Tree, own: &Lists) -> bool {
+        self.many_in(x, own, &[])
+    }
+
+    /// seen: the functions this stands in
+    fn many_in(&mut self, x: &Tree, own: &Lists, seen: &[Str]) -> bool {
+        let Some(_room) = crate::room::enter() else { return false };
+        match &**x {
+            List(_) | For(..) | Range(..) => true,
+            Name(n) => own.get(n).copied().unwrap_or_else(|| self.defined_many(n, seen)),
+            Call(n, xs, _) => {
+                let params = self.params.get(n).filter(|p| !p.is_empty() && p.len() == xs.len()).cloned();
+                if let (Some(params), Some(tree)) = (params, self.trees.get(n).filter(|_| !seen.contains(n)).cloned()) {
+                    let given: Vec<bool> = xs.iter().map(|y| self.many_in(y, own, seen)).collect(); // with what it is given here
+                    if let Some(known) = self.given.get(&(n.clone(), given.clone())) {
+                        return *known;
+                    }
+                    let inner = params.into_iter().zip(given.iter().copied()).collect();
+                    let many = self.many_in(&tree, &inner, &[seen, std::slice::from_ref(n)].concat());
+                    self.given.insert((n.clone(), given), many);
+                    return many;
+                }
+                self.defined_many(n, seen) || self.any_many(xs, own, seen)
+            }
+            Slope(n, xs) => self.defined_many(n, seen) || self.any_many(xs, own, seen),
+            Builtin(f, xs, _) => match (&**f, &xs[..]) {
+                ("sum" | "prod" | "int", [x]) if matches!(**x, For(..)) => x.children().first().is_some_and(|y| self.many_in(y, own, seen)), // one sum, unless what is added is a list
+                ("max" | "min", [_, _, ..]) => self.any_many(xs, own, seen), // max(1, list) compares each with 1
+                ("join" | "sort" | "shuffle" | "unique" | "repeat", _) => true,
+                ("quantile" | "quartile", [_, shares @ ..]) => self.any_many(shares, own, seen), // quantile(list, [0.1, 0.9]): one for each share
+                ("gcd" | "lcm", [_]) => false,
+                ("random", [from]) => !self.many_in(from, own, seen), // random(list) picks one, random(3) and random(list, 1) make a list
+                ("random", [_, ..]) => true,
+                (f, _) => !makes_one(f) && self.any_many(xs, own, seen),
+            },
+            With(a, binds) => {
+                let mut inner = own.clone();
+                for (n, v) in binds {
+                    let many = self.many_in(v, own, seen);
+                    inner.insert(n.clone(), many);
+                }
+                self.many_in(a, &inner, seen)
+            }
+            At(_, xs) => self.any_many(xs, own, seen),
+            Member(a, part) => !makes_one(part) && &**part != "random" && self.many_in(a, own, seen),
+            Op(..) => {
+                let (mut parts, mut at) = (vec![], x);
+                while let Op(_, a, b, _) = &**at {
+                    parts.push(b);
+                    at = a;
+                }
+                self.many_in(at, own, seen) || parts.into_iter().rev().any(|b| self.many_in(b, own, seen))
+            }
+            _ => x.children().into_iter().any(|y| self.many_in(y, own, seen)),
+        }
+    }
+
+    fn any_many(&mut self, xs: &[Tree], own: &Lists, seen: &[Str]) -> bool {
+        xs.iter().any(|y| self.many_in(y, own, seen))
+    }
+
+    /// is this definition a list, by itself?
+    fn defined_many(&mut self, n: &Str, seen: &[Str]) -> bool {
+        let Some(tree) = self.trees.get(n).cloned() else { return false };
+        if seen.contains(n) {
+            self.cut += 1;
+            return false;
+        }
+        if let Some(known) = self.lists.get(n) {
+            return *known;
+        }
+        let cut = self.cut;
+        let inner = self.params.get(n).into_iter().flatten().map(|p| (p.clone(), false)).collect();
+        let many = self.many_in(&tree, &inner, &[seen, std::slice::from_ref(n)].concat());
+        if self.cut == cut || seen.is_empty() {
+            self.lists.insert(n.clone(), many); // else known only for this way here
+        }
+        many
+    }
+
+    /// does this need something whose type isn't known: a hidden function, or a formula left as latex?
+    pub fn unsure(&mut self, x: &Tree) -> bool {
+        let Some(_room) = crate::room::enter() else { return false };
+        any(x, |y| match &**y {
+            Latex(_) => true,
+            Builtin(f, ..) => is_fragile(f),
+            Name(n) | Call(n, ..) | Slope(n, _) => self.is_strange(n),
+            _ => false,
+        })
+    }
+
+    fn is_strange(&mut self, n: &Str) -> bool {
+        if let Some(known) = self.strange.get(n) {
+            return *known;
+        }
+        let Some(tree) = self.trees.get(n).cloned() else { return false };
+        self.strange.insert(n.clone(), false); // a name that needs itself
+        let strange = self.unsure(&tree);
+        self.strange.insert(n.clone(), strange);
+        strange
+    }
+
+    /// does Desmos draw this when it isn't hidden?
+    pub fn draws(&mut self, x: &Tree, params: Option<&[Str]>) -> bool {
+        let kind = self.kind(x, params.unwrap_or(&[]));
+        match params {
+            Some(params) => matches!(params, [p] if &**p == "x") && matches!(kind, What::Number | What::Point),
+            None => matches!(kind, What::Point | What::Shape | What::Equation) || names_in(x).iter().any(|n| matches!(&**n, "x" | "y")),
+        }
+    }
+}

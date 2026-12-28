@@ -1,15 +1,15 @@
-# Desmos can calculate with these functions, but you can't type them there. Here you can.
+quote "Desmos can calculate with these functions, but you can't type them there. Here you can."
 
 folder "Try these"
-    number angle1 = 0.6
+    num angle1 = 0.6
         slider: 0 to 6.28
         step: 0.01
 
-    number along = 0.5
+    num along = 0.5
         slider: 0 to 3
         step: 0.01
 
-    numbers numbers = [5, 1, 4, 2, 3]
+    list numbers = [5, 1, 4, 2, 3]
 
 folder "A turned shape"
     shape triangle1 = polygon((2, 1), (6, 1), (2, 4))
@@ -24,14 +24,14 @@ folder "A turned shape"
         color: red
         fillOpacity: 0.4
 
-    # A point that walks along the edge.
+    quote "A point that walks along the edge."
     walker = polygonGlider(turned, along)
         show: yes
         color: black
         label: "${along}"
 
 folder "Lists"
-    # The positions in sorted order, counted from 0, and the values there.
+    quote "The positions in sorted order, counted from 0, and the values there."
     order = sortPerm(numbers)
 
     sorted = elementsAt(numbers, order)

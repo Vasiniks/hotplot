@@ -3,7 +3,6 @@
 source -> checks (check.py) -> the graph with its kept names and places (memory.json: ids, places, how a formula was
 spelled) -> the tools of "builds" -> the places of the source, and the names of the source if project.json says so.
 """
-import base64
 import hashlib
 import json
 import os
@@ -18,11 +17,12 @@ from . import syntax
 from .check import both_ways, check, overwritten, rings, slow
 from .formula import normal, read, show
 from .fragile import FRAGILE
+from .functions import about
 from .graphs import FORMULAS, Kinds, save, spots
 from .groups import apart, doings, joined
 from .names import Locals, desmos
 from .parts import put_in_place
-from .project import Project
+from .project import Project, data_address
 from .rename import rename
 from .short import expand_all, writes
 from .steps import Cannot, late, merged, nested
@@ -86,10 +86,25 @@ def lost(decls):
     return once(out)
 
 
+INSTEAD = {"circle": "write (x - 1)^2 + (y - 2)^2 = 9", "triangle": "write polygon(P, Q, R)", **dict.fromkeys(("segment", "line", "vector"), "write \"side\": [P, Q] with `lines: yes` under it")}
+
+
+def geometry(decls):
+    """notes: functions of Desmos's geometry tool, which its graphing calculator refuses"""
+    those, out = {n for n, card in about().items() if card.get("geometry")}, []
+
+    def used(x):
+        return ([x[1][1:]] if x[0] == "call" and x[1][1:] in those and x[1][0] == "\\" else []) + [n for y in children(x) for n in used(y)]
+    for d in decls:
+        if isinstance(d.get("body"), tuple) and (found := used(d["body"])):
+            out.append(told(d, f"{found[0]} works only in Desmos's geometry tool, the graphing calculator refuses it" + (f": {INSTEAD[found[0]]}" if found[0] in INSTEAD else "")))
+    return once(out)
+
+
 def rings_of(defs):
     """[functions that call themselves, or each other]"""
     fns = {n for n, d in defs.items() if d.get("params") is not None}
-    return rings({n: {m for m in names_in(defs[n]["body"]) if m in fns and m not in defs[n]["params"]} for n in fns})
+    return rings({n: {m for m in names_in(defs[n]["body"]) if m in fns and m not in defs[n]["params"]} for n in defs if n in fns})
 
 
 class Refused(SystemExit):
@@ -99,6 +114,11 @@ class Refused(SystemExit):
 def told(d, message):
     """a message with its place; of a part: also where that is used"""
     return f"{d['file']}:{d['line']}: {message}" + (f" (used in {d['used']})" if d.get("used") else "")
+
+
+def a_type(what, many):
+    """the word in front of a name: what a list holds, only its formula says"""
+    return "list" if many else syntax.TODAY.get(what, what)
 
 
 def once(messages):
@@ -131,7 +151,7 @@ def hidden_used(decls):
 
 def written_in(x):
     """the names a tree writes with ->  (held.price is heldPrice)"""
-    out = {joined(*x[1].split(".")) if "." in x[1] else x[1]} if x[0] == "set" else set()
+    out = {joined(*x[1].split(".")) if x[1].count(".") == 1 else x[1]} if x[0] == "set" else set()
     return out.union(*map(written_in, children(x)))
 
 
@@ -169,8 +189,9 @@ def load(project):
     try:
         items = file("main.plot", "project")
         loops = sorted({(d["file"], n) for d in items for n in d.get("loops", ())})
+        words = sorted({(d["file"], n, w) for d in items for n, w in d.get("words", ())})
         items, parts = put_in_place(items)
-        parts.loops = loops
+        parts.loops, parts.words = loops, words
         walk([y for d in items for y in apart(d)], None)
     except syntax.SourceError as e:
         raise Refused(str(e))
@@ -322,7 +343,10 @@ class Builder:
             if "click" not in fields and "inert" not in fields:
                 e["disableGraphInteractions"] = True
             if "inert" in fields:
-                v = fields.pop("inert")[1]
+                v = fields.pop("inert")
+                if isinstance(v, str) or v[0] != "json" or v[1] not in (True, False, None):
+                    raise Refused(f"{at}: inert is yes or no")
+                v = v[1]
                 if v is not None:
                     e["disableGraphInteractions"] = v
         else:
@@ -349,7 +373,10 @@ class Builder:
             e["clickableInfo"] = {"enabled": True, "latex": show(rename_tree(fields.pop("click"), f))}
         for x, into in (("clickOptions", "clickableInfo"), ("sliderOptions", "slider")):
             if x in fields:
-                v = self.inside({into: fields.pop(x)[1]}, f)[into]
+                v = fields.pop(x)
+                if isinstance(v, str) or v[0] != "json" or not isinstance(v[1], dict):
+                    raise Refused(f"{at}: {x} needs what Desmos has there, like `{x}: json \"{{...}}\"`")
+                v = self.inside({into: v[1]}, f)[into]
                 e[into] = {a: b for a, b in {**e.get(into, {}), **v}.items() if b is not None}
         for x, v in fields.items():
             x = x if isinstance(v, str) else FIELD_OF.get(x, x)
@@ -385,9 +412,8 @@ class Builder:
         path = self.project.path(pic)
         if ":" not in pic and (os.path.exists(path) or pic.startswith("pictures/") or not self.project.set["webPictures"]):
             if not os.path.exists(path):
-                raise Refused(f"{at}: no such file: {path}")
-            kind = {"jpg": "jpeg", "svg": "svg+xml"}.get(pic.rsplit(".", 1)[-1], pic.rsplit(".", 1)[-1])
-            return f"data:image/{kind};base64," + base64.b64encode(Path(path).read_bytes()).decode()
+                raise Refused(f"{at}: no such file: {pic}")
+            return data_address(pic, Path(path).read_bytes())
         return pic if ":" in pic else self.project.set["webPictures"] + pic
 
     def build(self, ticker, rest):
@@ -459,14 +485,14 @@ class Builder:
         return out
 
     def type_words(self):
-        """[(declaration, the word for what it is: "point", "numbers", "fcn" ... or None)] of every definition"""
+        """[(declaration, the word for what it is: "point", "list", "fcn" ... or None)] of every definition. "var": an action writes to it, and nothing in front of it says so"""
         types, out = self.types(), []
         kinds = Kinds({d["name"]: d["body"] for d in self.decls if d["kind"] in ("define", "action") and d["name"] in types}, {})
         for d in self.decls:
             is_, many, params = types.get(d.get("name"), (None, False, None)) if d["kind"] in ("define", "action") and named(d) else (None, False, None)
             if is_ not in (None, "action") and params is None and kinds.unsure(d["body"]):
                 is_ = None
-            out.append((d, None if is_ in (None, "equation") else "action" if is_ == "action" else "fcn" if params is not None else "list" if d["body"] == ("list", []) else is_ + "s" * bool(many)))
+            out.append((d, "var" if d.get("var") == "found" else None if is_ in (None, "equation") else "action" if is_ == "action" else "fcn" if params is not None else a_type(is_, many)))
         return out
 
     def words_by_line(self, file):
@@ -475,7 +501,7 @@ class Builder:
         for d, w in self.type_words():
             if w and d.get("file") == file and not d.get("made") and not (d["kind"] == "action" and d["name"] in {s["name"] for s in self.parts.sequences}):
                 found.setdefault(d["line"], set()).add(w)
-        return {**{n: next(iter(ws)) for n, ws in found.items() if len(ws) == 1}, **{d["line"]: "part" for d in self.parts.named if d["file"] == file}}
+        return {**{n: "var" if "var" in ws else next(iter(ws)) for n, ws in found.items() if len(ws) == 1 or "var" in ws}, **{d["line"]: "part" for d in self.parts.named if d["file"] == file}}
 
     def untyped(self):
         """[(declaration, the word that is missing in front of it)]"""
@@ -483,20 +509,24 @@ class Builder:
         for d, w in self.type_words():
             if w and d.get("bare"):
                 found.setdefault((d["file"], d["line"]), []).append((d, w))
-        out = [ws[0] for ws in found.values() if len({w for _, w in ws}) == 1]        # a part that is used for a number and for a list says neither
+        out = [next((x for x in ws if x[1] == "var"), ws[0]) for ws in found.values() if len({w for _, w in ws}) == 1 or "var" in {w for _, w in ws}]        # a part that is used for a number and for a list says neither
         return out + [(d, "part") for d in self.parts.named if d.get("bare")]
 
+    def changed(self):
+        """[declaration] with a type in front, though an action writes to it"""
+        return list({(d["file"], d["line"]): d for d, w in self.type_words() if w == "var" and d.get("typeWord")}.values())
+
     def missing_types(self):
-        """for check --strict: every definition says its type, and a loop is written in one way"""
-        return [f"{f}:{n}: write a loop with =, `for k = list`, not `for k in list` (`in` asks: 3 in list)" for f, n in self.loops] + [told(d, f"{d.get('own') or d['name']} doesn't say its type: write {w} {d.get('own') or d['name']}") for d, w in self.untyped()] + lost(self.decls)
+        """for check --strict: every definition says its type, in the words of today, and a loop is written in one way"""
+        return [f"{f}:{n}: write a loop with =, `for k = list`, not `for k in list` (`in` asks: 3 in list)" for f, n in self.loops] + [f"{f}:{n}: " + (syntax.OLD_SIGNS.get(w) or f"write {syntax.TODAY[w]}, not {w}") for f, n, w in self.old_words] + [told(d, f"{d.get('own') or d['name']} doesn't say its type: write {w} {d.get('own') or d['name']}") for d, w in self.untyped()] + [told(d, f"an action changes {d.get('own') or d['name']}: write var {d.get('own') or d['name']}, not {d['typeWord']}") for d in self.changed()] + lost(self.decls)
 
     def wrong_types(self):
         """point P = 3 is a mistake: a type that is written must be right"""
         out = []
-        a = lambda w: "a list" + (" of " + w if w != "list" else "") if w.endswith("s") or w == "list" else ("an " if w[0] == "a" else "a ") + w  # noqa: E731
+        a = lambda w: ("an " if w[0] == "a" else "a ") + w  # noqa: E731
         for d, right in self.type_words() if any(d.get("typeWord") for d in self.decls) else ():
             said = d.get("typeWord")
-            if said and right and said != right and not (said == "list" and right.endswith("s") or right == "list" and said.endswith("s")):
+            if said and right not in (None, "var", said):
                 out.append(told(d, f"{d.get('own') or d['name']} is called {a(said)}, but it is {'a function: write fcn' if right == 'fcn' else f'{a(right)}: write {right}'}"))
         words = {d["name"]: d for d in self.decls if d.get("typeWord") not in (None, "action") and d["kind"] == "define"}
         kinds = Kinds({d["name"]: d["body"] for d in self.decls if d["kind"] == "define"}, {d["name"]: d.get("params") for d in self.decls if d["kind"] == "define"})
@@ -507,8 +537,8 @@ class Builder:
                     said = words[n]["typeWord"] if n in words and n not in own else None
                     if said is None or v[0] == "latex" or kinds.unsure(v) or own & set(names_in(v)):
                         continue
-                    now = "list" if v == ("list", []) else kinds.kind(v) + "s" * bool(kinds.many(v))
-                    if now != said and not (now == "list" and said.endswith("s") or said == "list" and now.endswith("s")):
+                    now = a_type(kinds.kind(v), kinds.many(v))
+                    if now != said:
                         out.append(told(words[n], f"{words[n].get('own') or n} is called {a(said)}, but {d['file']}:{d['line']} writes {a(now)} to it: write var {words[n].get('own') or n}, which may change its type"))
         return once(out)
 
@@ -640,7 +670,7 @@ def compile_(project, memory=None):
     if long:
         raise SystemExit("\n".join(long))
     b = Builder(project, decls, memory)
-    b.parts, b.loops = parts, parts.loops
+    b.parts, b.loops, b.old_words = parts, parts.loops, parts.words
     b.folder_ids = {x["id"]: x for x in memory["items"] if x.get("key", "").startswith("folder:")}
     new_names = project.set["graphNames"] == "source"
     every = decls + ([ticker] if ticker else [])
@@ -663,7 +693,7 @@ def compile_(project, memory=None):
         for d in every:
             one_with(d)
     b.slow = [] if bad else slow(every)
-    b.notes = [] if bad else overwritten(every) + unseen(b.decls) + lost(b.decls) + once(
+    b.notes = [] if bad else overwritten(every) + unseen(b.decls) + lost(b.decls) + geometry(b.decls) + once(
         told(d, f"{d.get('own') or d.get('name') or 'this'} sets {n} in two `if`s after each other. If both hold at once, Desmos refuses the whole action and says nothing: `else if` makes sure that only one does")
         for d, n in both)
     b.notes += [] if bad else parts.notes()

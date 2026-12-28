@@ -86,7 +86,7 @@ pub struct Scene {
     /// the graph paper, as long as nothing about it changes
     sheet: Option<(PaperKey, Vec<Mark>)>,
     /// where the labels stand that chose their place, by item and element, and when they were last drawn
-    placed: HashMap<(usize, usize), (usize, u64)>,
+    placed: HashMap<(usize, u64), (usize, u64)>,
     fill: FillTessellator,
     stroke: StrokeTessellator,
     count: u64,
@@ -123,7 +123,7 @@ enum Known {
 
 /// a label that still needs its place
 struct Label {
-    who: (usize, usize),
+    who: (usize, u64),
     x: f64,
     y: f64,
     w: f64,
@@ -335,7 +335,7 @@ impl Scene {
         }
         let mut inked = None;
         for n in marks.notes {
-            let who = match n.of { Of::Point(i, k) => (i, k as usize | 1 << 40), Of::Grey(_) => (usize::MAX, (n.at[0].to_bits() ^ n.at[1].to_bits().rotate_left(17)) as usize), Of::Trace => (usize::MAX - 1, 0) };
+            let who = match n.of { Of::Point(i, k) => (i, k as u64 | 1 << 40), Of::Grey(_) => (usize::MAX, (n.at[0].to_bits() ^ n.at[1].to_bits().rotate_left(17))), Of::Trace => (usize::MAX - 1, 0) };
             const SIZE: f64 = 17.6;
             let [mut w, h] = labels::NOTE.size_of(&n.text, SIZE);
             let export = self.exports && matches!(n.of, Of::Grey(_));
@@ -1042,7 +1042,7 @@ impl Scene {
                 let text = if written.is_empty() && !field { labels::coordinates(p, &latex, [scale / v.unit, scale / v.unit_y], [right - left, top - bottom]) } else { g.label_text(&written, k) };
                 // "small" and other words for a size count for nothing
                 let size = Some(size.at(k)).filter(|s| !s.is_nan()).unwrap_or(1.0) * 17.6 * self.look.letters * if self.look.projector { 1.2 } else { 1.0 };
-                if !(size > 0.0) || text.trim().is_empty() && !field {
+                if !(size > 0.0) || opacity.at(k) <= 0.0 || text.trim().is_empty() && !field {
                     continue;
                 }
                 let text = if math && !text.contains('`') { format!("`{text}`") } else { text };
@@ -1070,7 +1070,7 @@ impl Scene {
                     _ if g.items[i].label_only => vec![(0.0, 0.0)],
                     _ => places.to_vec(),
                 };
-                todo.push(Label { who: (i, k), x, y, w, h, some, text: Text { text, size: size as f32, angle: turn as f32, color, around, halo: [self.look.paper[0], self.look.paper[1], self.look.paper[2]], math: false, part: [0; 2] }, field });
+                todo.push(Label { who: (i, k as u64), x, y, w, h, some, text: Text { text, size: size as f32, angle: turn as f32, color, around, halo: [self.look.paper[0], self.look.paper[1], self.look.paper[2]], math: false, part: [0; 2] }, field });
             }
         }
         // a label keeps the place it has got for as long as it is on the screen; only new ones look for one

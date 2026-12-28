@@ -1,0 +1,53 @@
+# git tag v0.1.0 && git push origin v0.1.0
+name: Release
+on:
+  push: { tags: ['v*'] }
+permissions: { contents: write }
+jobs:
+  extension:
+    uses: ./.github/workflows/extension.yml
+    permissions: { contents: read }
+
+  release:
+    needs: extension
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env: { GH_TOKEN: '${{ github.token }}' }
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag says the version of package.json
+        run: test "v$(jq -r .version extension/package.json)" = "$GITHUB_REF_NAME"
+      - uses: actions/download-artifact@v8
+        with: { name: hotplot-extension }
+      - run: |
+          mv hotplot-extension.zip "hotplot-extension-$GITHUB_REF_NAME.zip"
+          gh release create "$GITHUB_REF_NAME" "hotplot-extension-$GITHUB_REF_NAME.zip" --generate-notes --verify-tag
+
+  # only when the store's secrets are there: docs/extension.md
+  store:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLIENT_ID: ${{ secrets.STORE_CLIENT_ID }}
+      CLIENT_SECRET: ${{ secrets.STORE_CLIENT_SECRET }}
+      REFRESH_TOKEN: ${{ secrets.STORE_REFRESH_TOKEN }}
+      ITEM: publishers/${{ secrets.STORE_PUBLISHER }}/items/${{ secrets.STORE_ITEM }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { name: hotplot-extension }
+      - name: Send it to the Chrome Web Store
+        run: |
+          if [ -z "$REFRESH_TOKEN" ]; then echo "::notice::No secrets for the Chrome Web Store: not sent"; exit 0; fi
+          api=https://chromewebstore.googleapis.com
+          token=$(curl -sS --fail-with-body https://oauth2.googleapis.com/token -d "client_id=$CLIENT_ID" -d "client_secret=$CLIENT_SECRET" -d "refresh_token=$REFRESH_TOKEN" -d grant_type=refresh_token | jq -r .access_token)
+          echo "::add-mask::$token"
+          state=$(curl -sS --fail-with-body -H "Authorization: Bearer $token" -X POST -T hotplot-extension.zip "$api/upload/v2/$ITEM:upload" | jq -r .uploadState)
+          for i in $(seq 30); do
+            [ "$state" = IN_PROGRESS ] || break
+            sleep 5
+            state=$(curl -sS --fail-with-body -H "Authorization: Bearer $token" "$api/v2/$ITEM:fetchStatus" | jq -r .lastAsyncUploadState)
+          done
+          echo "upload: $state"
+          test "$state" = SUCCEEDED
+          curl -sS --fail-with-body -H "Authorization: Bearer $token" -X POST "$api/v2/$ITEM:publish"

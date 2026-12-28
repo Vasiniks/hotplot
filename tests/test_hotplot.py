@@ -473,7 +473,7 @@ class Slow(Folder):
 class Mistakes(Folder):
     def test_what_desmos_cannot_work_out(self):
         """a formula with x in it is a curve: check --strict says so, for the rest it is a note. r may be a value"""
-        text = "number r = 8\nnumber a = x + r\nfcn g(x) = x + 1\ny = x + 2\nr = 2 * theta\nnumbers c = [x^2 for x = [1...3]]\npoint p2 = (cos(t), sin(t))\n"
+        text = "num r = 8\nnum a = x + r\nfcn g(x) = x + 1\ny = x + 2\nr = 2 * theta\nlist c = [x^2 for x = [1...3]]\npoint p2 = (cos(t), sin(t))\n"
         b = compile_project(project(self.dir, main_plot=text))[3]
         self.assertEqual([m.split(":")[1] for m in b.missing_types()], ["2"])
         self.assertTrue(set(b.missing_types()) <= set(map(str, b.notes)))
@@ -498,11 +498,11 @@ class Mistakes(Folder):
 
     def test_yes_no_in_a_list(self):
         """a condition for each picks, as list[list > 1] does; a yes/no name there is said to be a place"""
-        text = "numbers alive = [1, 0, 1]\nnumbers b = %s\n"
+        text = "list alive = [1, 0, 1]\nlist b = %s\n"
         want = self.built(text % "[4, 5, 6][[alive[k] == 1 for k = [1...3]] == 1]")
         self.assertIn("=1\\right]", self.built(text % "[4, 5, 6][alive[k] == 1 for k = [1...3]]")[1]["latex"])
         self.assertEqual(self.built(text % "[4, 5, 6][[alive[k] == 1 for k = [1...3]]]"), want)
-        b = compile_project(project(self.dir, main_plot="numbers bought = [k > 1 for k = [1...3]]\nnumbers b = [4, 5, 6][bought]\nnumbers c = [4, 5, 6][bought == 1]\n"))[3]
+        b = compile_project(project(self.dir, main_plot="list bought = [k > 1 for k = [1...3]]\nlist b = [4, 5, 6][bought]\nlist c = [4, 5, 6][bought == 1]\n"))[3]
         self.assertEqual([m.split(":")[1] for m in b.missing_types()], ["2"])
 
     def test_long_formulas(self):
@@ -547,13 +547,13 @@ class Mistakes(Folder):
             ("abc = 1\naction go\n    abc", 2, "abc is a value, not an action"),
             ("abc = (1", 1, "( is never closed"), ("f(x) = tanhx", 1, "write tanh(x)"), ("sum = 3", 1, "'sum' is a word of the language"), ("abc = 2\nb = 2random(max(abc) - 1\nc = 3\nd = (1, 2)", 2, "random( is never closed: there is a ) missing"),
             ("abc = if 1 then 2", 1, "a condition compares"),
-            ("points abc = [(1, 2), (3, 4)]\npoints abc\n    color: red", 2, "needs its value behind it"),
+            ("list abc = [(1, 2), (3, 4)]\npoints abc\n    color: red", 2, "needs its value behind it"),
             ("var abc = 1\naction go =\n    if abc == 1\n        then if abc > 0\n            then abc -> 2\n        else\n            abc -> 3", 6, "could belong to either if"),
             ("var abc = 1\naction go =\n    if abc == 1\n        then if abc > 0 then abc -> 2\n        else abc -> 3", 5, "could belong to either if"),
             ("var abc = 1\naction go =\n    if abc == 1 then if abc > 0 then abc -> 2\n    else abc -> 3", 3, "could belong to either if"),
             ("abc = [1, 2]\nbcd = sum(abc)", 2, "write total(list)"),
-            ("number y = 3", 1, "y means something to Desmos"), ("point x = (1, 2)", 1, "x means something to Desmos"),
-            ("abc = 1\nnumber bcd = " + "+".join(["1"] * 3000), 2, "this formula is too long"),
+            ("num y = 3", 1, "y means something to Desmos"), ("point x = (1, 2)", 1, "x means something to Desmos"),
+            ("abc = 1\nnum bcd = " + "+".join(["1"] * 3000), 2, "this formula is too long"),
             ("abc = if 1 == 1 then if 2 == 2 then 3 else 4", 1, "needs brackets"),
             ("abc = 1 = 2", 1, "use == to compare"),
             ("var abc = 1\naction go\n    if abc == 1\n    abc -> 2", 3, "needs something indented"),
@@ -585,7 +585,8 @@ class Mistakes(Folder):
             ("abc = if mony then 2", 1, "nothing is called mony"),
             ("var on = no\naction go\n    on -> 2", 2, "on is a yes/no value"),
             ("abc = 1 and 2 > 1", 1, "1 is not a yes/no value"),
-            ("table = 1", 1, "'table' is a word of the language"),
+            ("table = 1", 1, "'table' is a word of the language"), ("var a = 1\naction draw = a -> 2", 2, "'draw' is a word of the language"), ("num image = 2", 1, "'image' is a word of the language"),
+            ("folder = 2", 1, "'folder' is a word of the language"), ("q = [k for k = [1...5] if k > 2]", 1, "a loop has no `if`: pick from the list, list[list > 2]"),
         ):
             with self.subTest(text=text):
                 said = self.refused(text)
@@ -689,7 +690,7 @@ class Language(Folder):
 
     def test_tidy_leaves_notes_and_names(self):
         from hotplot.tidy import tidy
-        for text in ('folder "a"\n    b = 1\n\n    ## one\\n\n    ## two\n', "enum phase\n    draw\n    play\n", "a = [1...5]\n"):
+        for text in ('folder "a"\n    b = 1\n\n    quote\n        "one\n        two"\n', "enum phase\n    draw\n    play\n", "a = [1...5]\n"):
             self.assertEqual(tidy(text), text)
         self.assertEqual(tidy("a = [1..5]\n"), "a = [1...5]\n")
 
@@ -723,9 +724,44 @@ class Language(Folder):
         self.assertEqual([e.get("text") for e in a if e["type"] == "text"], ["this is a quote", "one\ntwo", "three four"])
         self.assertEqual([e.get("folderId") is not None for e in a if e["type"] == "text"], [False, True, True])
         self.assertEqual(len(a), 6)
-        self.assertEqual(tidy(text), text.replace('folder', '\nfolder', 1).replace('"bar"', '\n"bar"'))
+        now = 'quote "this is a quote"\n\nfolder "a"\n    quote\n        "one\n        two"\n    b = 1\n    quote "three four"\n\n"bar": (1, 1)\n'
+        self.assertEqual(tidy(text), now)
+        self.assertEqual(self.built(now), a)
         self.assertEqual(self.built('"hi"'), self.built("## hi"))
+        self.assertEqual(self.built('"hi"'), self.built('quote "hi"'))
         self.assertIn("nothing can stand indented under a note", self.refused('## hi\n    a = 1'))
+        self.assertIn("nothing can stand indented under a quote", self.refused('quote "hi"\n    a = 1'))
+
+    def test_a_text_over_several_lines(self):
+        from hotplot.syntax import read, write
+        from hotplot.tidy import tidy
+        texts = lambda s: [e["text"] for e in self.built(s) if e["type"] == "text"]  # noqa: E731
+        self.assertEqual(texts('quote\n    "START\n    end"\nquote "one\n    two\n      further\n\n    # no comment, a -> b"\n'), ["START\nend", "one\ntwo\n  further\n\n# no comment, a -> b"])
+        p = 'p = (1, 0)\n    label: "first\n        second"\n    color: red\n'
+        self.assertEqual(self.built(p)[0]["label"], "first\nsecond")
+        self.assertEqual(tidy(p), p)
+        self.assertEqual(tidy('p = (1, 0)\n    label: "first\\nsecond"\n    color: red\n'), p)
+        self.assertEqual(tidy('p = (1, 0)\n    label: "first\\n\\\n   second"\n    color: red\n'), p)
+        self.assertEqual(tidy("a = 1 + \\\n  2\n"), "a = 1 + 2\n")
+        self.assertEqual(tidy('folder "f"\n  quote\n      "x\n      a -> b\n\n\n        y"\n  a = 1\n'), 'folder "f"\n    quote\n        "x\n        a -> b\n\n\n          y"\n    a = 1\n')
+        for s in ("a", "a\nb", "a\n  b\n\n\nc\n", "\n", 'a\\nb "q" \\', "a \n b ", "  x\n   \n#z", "${a}\n->"):
+            for told, got in (([{"kind": "note", "text": s}], lambda d: d), ([{"kind": "folder", "name": "f", "fields": {}, "items": [{"kind": "note", "text": s}]}], lambda d: d["items"][0])):
+                self.assertEqual(got(read(write(told))[0])["text"], s)
+        for text, line in (('p = (1, 0)\n    label: "no end\n    color: red\n', 2), ('quote "no end\na = 1\n', 1), ('a = 1\nquote\n    "no end\nb = 2\n', 3)):
+            self.assertIn(f'main.plot:{line}: this text has no closing "', self.refused(text))
+        self.assertIn("write the text in quotes", self.refused("quote\n    hello\n"))
+        self.assertIn("a quote can't stand inside an action", self.refused('a = 1\ngo =\n    quote "x"\n    a -> 2\n'))
+        self.built("quote = 3\nb = quote")                    # still a name, too
+
+    def test_strict_wants_a_quote(self):
+        from hotplot.tidy import types_into
+        old = '## why\\n\n## so\nnum a = 1\n"alone"\npoint p = (a, \\\n    1)\n    show: yes\n    label: "x\\ny"\n# seen by nobody\n'
+        b = compile_project(project(self.dir, main_plot=old))[3]
+        self.assertEqual([m.split(": ", 1)[0] for m in b.missing_types()], [f"main.plot:{n}" for n in (1, 2, 4, 5, 8, 9)])
+        folder = b.project.folder
+        types_into(folder)
+        left = compile_project(b.project.__class__(folder))[3].missing_types()
+        self.assertEqual([m.split(": ")[1] for m in left], ["nobody sees a comment in Desmos"])
 
     def test_folder_without_the_word(self):
         from hotplot.tidy import tidy
@@ -765,24 +801,39 @@ class Language(Folder):
     def test_types_in_front(self):
         from hotplot.tidy import tell_types, tidy
         bare = "T = (1, 2)\nw = [1, 2]\nsize = 3\nvar b = size / 2\nf(x) = 2 * x\npile = []\ngo = b -> 1\nc = rgb(1, 2, 3)\nm = max(1, w)\nis1 = w == 1\n"
-        said = "point T = (1, 2)\nnumbers w = [1, 2]\nnumber size = 3\nvar b = size / 2\nfcn f(x) = 2 * x\nlist pile = []\naction go = b -> 1\ncolor c = rgb(1, 2, 3)\n" \
-               "numbers m = max(1, w)\nnumbers is1 = w == 1\n"
+        said = "point T = (1, 2)\nlist w = [1, 2]\nnum size = 3\nvar b = size / 2\nfcn f(x) = 2 * x\nlist pile = []\naction go = b -> 1\ncolor c = rgb(1, 2, 3)\n" \
+               "list m = max(1, w)\nlist is1 = w == 1\n"
         self.assertEqual(tell_types(bare, True), said)
         self.assertEqual(tell_types(said, False), bare)
         self.assertEqual(tidy(said), said)
         self.assertEqual(self.built(bare), self.built(said))
-        for text, says in (("point a = 3", "write number"), ("number a = [1, 2]", "write numbers"), ("action a = 3", "write number"), ("number f(q) = q", "write fcn")):
+        for text, says in (("point a = 3", "write num"), ("num a = [1, 2]", "write list"), ("action a = 3", "write num"), ("num f(q) = q", "write fcn")):
             with self.assertRaises(SystemExit) as e:
                 self.built(text)
             self.assertIn(says, str(e.exception))
         self.built("number = 3\npoint = (number, 1)")          # they are still names, too
 
     def test_strict(self):
-        bare = "a = 1\nT = (1, 2)\nf(x) = 2 * x\ngo = a -> 2\nvar b = 3\nnumber c = 4\naction stop\n    a -> 1\nenum mode\n    on\n    off\ny = x\n"
+        bare = "a = 1\nT = (1, 2)\nf(x) = 2 * x\ngo = a -> 2\nvar b = 3\nnum c = 4\naction stop\n    a -> 1\nenum mode\n    on\n    off\ny = x\n"
         b = compile_project(project(self.dir, main_plot=bare))[3]
-        self.assertEqual([m.split("write ")[1] for m in b.missing_types()], ["number a", "point T", "fcn f", "action go"])
+        self.assertEqual([m.split("write ")[1] for m in b.missing_types()], ["var a", "point T", "fcn f", "action go"])
         from hotplot.tidy import tell_types
         self.assertEqual(compile_project(project(self.dir, main_plot=tell_types(bare, True)))[3].missing_types(), [])
+
+    def test_types_as_they_were_called(self):
+        """number, numbers, points ... are read, tidy writes num and list, and check --strict asks for them"""
+        from pathlib import Path
+        from hotplot.tidy import tidy, types_into
+        old = 'number a = 1\nnumbers b = [1, 2]\n\nfolder "f"\n    points p = [(1, 2)]\n        show: yes\n\n    colors c = [red]\n    shapes s = [polygon((0, 0), (1, 0), (1, 1))]\n\nnumber(q) = q\npoints2 = number(3)\n'
+        new = old.replace("number a", "num a").replace("numbers b", "list b").replace("points p", "list p").replace("colors c", "list c").replace("shapes s", "list s")
+        self.assertEqual(tidy(old), new)
+        self.assertEqual(self.built(old), self.built(new))
+        b = compile_project(project(self.dir, main_plot=old))[3]
+        self.assertEqual([m.split(": ", 1)[1] for m in b.missing_types()][:5], ["write num, not number", "write list, not numbers", "write list, not points", "write list, not colors", "write list, not shapes"])
+        folder = project(self.dir, main_plot='include "b.plot"\n').folder
+        Path(folder, "b.plot").write_text(old, "utf-8")
+        types_into(folder)
+        self.assertEqual(Path(folder, "b.plot").read_text("utf-8"), new.replace("number(q)", "fcn number(q)").replace("points2", "num points2"))
 
     def test_types_into_a_project(self):
         from pathlib import Path
@@ -791,26 +842,38 @@ class Language(Folder):
         Path(folder, "b.plot").write_text("folder \"b\"\n    k = 3\n    g(x) = x\n", "utf-8")
         types_into(folder)
         self.assertEqual(Path(folder, "main.plot").read_text("utf-8"), 'include "b.plot"\npoint T = (1, k)  # why\nvar open1 = no\n')
-        self.assertEqual(Path(folder, "b.plot").read_text("utf-8"), "folder \"b\"\n    number k = 3\n    fcn g(x) = x\n")
+        self.assertEqual(Path(folder, "b.plot").read_text("utf-8"), "folder \"b\"\n    num k = 3\n    fcn g(x) = x\n")
 
     def test_tidy_gives_air(self):
         from hotplot.tidy import tidy
         self.assertEqual(tidy("a = 1\nb = 2\np = (1, 2)\n    color: red\n\n\n\nc = 3\n\"why\"\ngo = a -> 1, b -> 2\n"),
-                         "a = 1\nb = 2\n\np = (1, 2)\n    color: red\n\nc = 3\n\n\"why\"\ngo =\n    a -> 1,\n    b -> 2\n")
+                         "a = 1\nb = 2\n\np = (1, 2)\n    color: red\n\nc = 3\n\nquote \"why\"\ngo =\n    a -> 1,\n    b -> 2\n")
         long = "q = [" + ", ".join(["123456"] * 40) + "]\n"
         self.assertTrue(all(len(r) <= 100 for r in tidy(long).split("\n")))
         self.assertEqual(tidy(tidy(long)), tidy(long))
         rows = "abc = max(1,\n    -2 + 3)\nbcd = 1\n    - 2\n"
         self.assertEqual(tidy(rows).replace("\n\n", "\n"), rows)
 
-    def test_the_page_for_llms(self):
-        import re
-        from pathlib import Path
-        from hotplot.tidy import tell_types
-        blocks = re.findall(r"```\n(.*?)```", (Path(__file__).parents[1] / "docs" / "for-llms.md").read_text("utf-8"), re.S)
-        self.assertEqual(len(blocks), 5)
-        for text in blocks:
-            self.assertEqual(tell_types(text, True), text)
+    def test_one_value_or_a_list(self):
+        from hotplot.functions import about
+        start = "list a = [1, 2]\nlist b = [3, 4]\nlist z = [(1, 2), (3, 4)]\n"
+        both = lambda word, value: start + f"{word} q = {value}"  # noqa: E731
+        plots = ("polygon", "rgb", "hsv", "okhsv", "oklab", "oklch", "stats", "tone", "histogram", "dotplot", "boxplot")
+        cases = [("list" if c["value"].startswith("[") else "point" if c["value"].startswith("(") else "num", c["example"])
+                 for n, c in about().items() if c.get("example") and n not in plots]
+        cases += [("num", v) for v in ("random(a)", "a.random", "gcd(a)", "quantile(a, 0.5)", "corr(a, b)", "random()", "length(z)")]
+        cases += [("list", v) for v in ("random(a, 1)", "random(3)", "quantile(a, [0.1, 0.9])", "gcd(a, 2)", "max(a, 2)")] + [("point", "random(z)"), ("list", "random(z, 2)")]
+        for word, value in cases:
+            with self.subTest(value=value):
+                self.built(both(word, value))
+                wrong = {"num": "list", "list": "num", "point": "list"}[word]
+                self.assertIn(f"write {word}", self.refused(both(wrong, value)))
+
+    def test_functions_of_the_geometry_tool(self):
+        from hotplot.build import compile_project
+        notes = compile_project(project(self.dir, main_plot='shape c = circle((0, 0), 2)\n"s": rotate(polygon((0, 0), (1, 0), (0, 1)), (0, 0), 1)\nnum d = abs(distance((0, 0), (1, 1)))\n'))[3].notes
+        self.assertEqual(notes, ["main.plot:1: circle works only in Desmos's geometry tool, the graphing calculator refuses it: write (x - 1)^2 + (y - 2)^2 = 9",
+                                 "main.plot:2: rotate works only in Desmos's geometry tool, the graphing calculator refuses it"])
 
     def test_every_function_is_explained(self):
         from hotplot.functions import about
@@ -869,10 +932,8 @@ class Language(Folder):
         e = self.built("var abc = 1\naction go\n    half = abc / 2\n    rest = half + 1\n    abc -> rest")[1]
         self.assertEqual(e["latex"], r"g_{o}=a_{bc}\to r_{est}\operatorname{with}r_{est}=\frac{a_{bc}}{2}+1")
 
-    def test_the_core_as_the_design_shows_it(self):
-        text = Path(HERE, "docs", "language.md").read_text("utf-8")
-        core = text.split("## The core (1)")[1].split("```")[1].replace("art/joker.png", "https://example.org/joker.png")
-        out = self.built(core + "\nrerolls = 0\njokerPlace = (0, 0)\nvar jokers = []\nvar clock = 0\n")
+    def test_only_curves_show_by_themselves(self):
+        out = self.built("circleArea(r) = pi * r^2\nprice = 5\ny = x^2\n    color: blue\ntarget = (3, 4)\n    show: yes\nplace = (1, 2)\naction buy\n    price -> 6")
         self.assertEqual([e.get("latex") for e in out if "hidden" not in e and e["type"] == "expression" and "to" not in e["latex"]],
                          ["y=x^{2}", rf"t_{{arget}}={L}3,4{R}"])
 
@@ -915,7 +976,7 @@ class RoundTrip(Folder):
 
     def test_example(self):
         out = os.path.join(self.dir, "out")
-        quiet(build, Project(os.path.join(HERE, "example")), out)
+        quiet(build, Project(os.path.join(HERE, "plugin", "skills", "hotplot", "examples", "catch-the-star")), out)
         self.prove(load(os.path.join(out, "graph.txt")))
 
     def test_odd_items(self):

@@ -1,0 +1,79 @@
+"""The manual, which is also the skill for Claude (plugin/): every program in it works, and it stays short."""
+import contextlib
+import io
+import json
+import re
+import tempfile
+import unittest
+from pathlib import Path
+
+from hotplot import functions
+from hotplot.build import compile_project
+from hotplot.project import Project
+from hotplot.syntax import BUILTINS
+from hotplot.tidy import tidy
+
+ROOT = Path(__file__).resolve().parents[1]
+SKILL = ROOT / "plugin" / "skills" / "hotplot"
+PAGES = [SKILL / "SKILL.md", *sorted((SKILL / "manual").glob("*.md"))]
+
+
+def read(path):
+    return path.read_text("utf-8")
+
+
+def programs(text):
+    return [code for kind, code in re.findall(r"^```(\w*)\n(.*?)^```", text, re.M | re.S) if not kind]
+
+
+class Manual(unittest.TestCase):
+    def right(self, folder):
+        """what `check --strict` asks for, and nothing to remark"""
+        with contextlib.redirect_stdout(io.StringIO()):
+            _, finish, _, b = compile_project(Project(str(folder)))
+            finish()
+        self.assertEqual((b.missing_types(), list(map(str, b.slow + b.notes))), ([], []))
+
+    def test_programs_in_the_pages(self):
+        for page in PAGES:
+            for n, code in enumerate(programs(read(page)), 1):
+                with self.subTest(page=page.name, program=n), tempfile.TemporaryDirectory() as folder:
+                    Path(folder, "main.plot").write_text(code, "utf-8")
+                    self.right(folder)
+                    self.assertEqual(tidy(code), code)
+
+    def test_example_projects(self):
+        for folder in (SKILL / "examples").iterdir():
+            with self.subTest(example=folder.name):
+                self.right(folder)
+                for file in folder.glob("*.plot"):
+                    self.assertEqual(tidy(read(file)), read(file))
+                self.assertIn(f"`examples/{folder.name}`", read(SKILL / "SKILL.md"))
+
+    def test_page_of_functions(self):
+        self.assertEqual(read(SKILL / "manual" / "functions.md"), functions.page(), "python -m hotplot.functions > plugin/skills/hotplot/manual/functions.md")
+        self.assertEqual([n for n in sorted(BUILTINS) if f"`{n}`" not in functions.page() and f"`{n}(" not in functions.page()], [])
+
+    def test_links(self):
+        named = {f"manual/{p.name}" for p in PAGES[1:]}
+        self.assertEqual(set(re.findall(r"`(manual/[\w-]+\.md)`", read(PAGES[0]))), named)
+        for page in PAGES:
+            for link in re.findall(r"\]\(([\w./-]+)\)", read(page)):
+                self.assertTrue((page.parent / link).exists(), f"{page.name}: {link}")
+
+    def test_short(self):
+        """whoever reads it, reads it all, and it stays in the head of an LLM: a new thing goes on the page of its subject"""
+        for page in PAGES:
+            if page.name != "functions.md":                   # that one is searched
+                self.assertLess(len(read(page).split()), 1200, page.name)
+
+    def test_plugin(self):
+        head = re.match(r"---\nname: hotplot\ndescription: (.+)\n---\n", read(PAGES[0]))
+        self.assertTrue(head and head[1].startswith("Use when") and len(head[1]) < 1000)
+        self.assertEqual(json.loads(read(ROOT / "plugin" / ".claude-plugin" / "plugin.json"))["name"], "hotplot")
+        [entry] = json.loads(read(ROOT / ".claude-plugin" / "marketplace.json"))["plugins"]
+        self.assertTrue((ROOT / entry["source"] / ".claude-plugin" / "plugin.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

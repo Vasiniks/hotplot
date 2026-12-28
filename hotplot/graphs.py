@@ -27,7 +27,17 @@ def load(path):
             text = json.loads(text)
         except ValueError:
             text = re.sub(r"\\(['\"\\])", r"\1", text[1:-1]) if "\\\\" in text else text[1:-1]
-    return json.loads(text)
+    return whole(json.loads(text))
+
+
+UNSAID = {"center": "\\left(0,0\\right)", "width": "10", "height": "10"}
+
+
+def whole(state):
+    """Desmos leaves out where a picture is and how large if that is as in the beginning: a program says it"""
+    if not state.get("expressions", {}).get("list"):
+        return state
+    return {**state, "expressions": {**state["expressions"], "list": [{**e, **{k: v for k, v in UNSAID.items() if k not in e}} if e.get("type") == "image" else e for e in state["expressions"]["list"]]}}
 
 
 def save(state, path):
@@ -110,7 +120,7 @@ class Kinds:
 
     def __init__(self, trees, params):
         self.trees, self.params, self.known = trees, params, {}
-        self.asked = {}
+        self.asked, self.lists, self.cut = {}, {}, 0
 
     def of(self, name):
         if name not in self.known:
@@ -152,7 +162,20 @@ class Kinds:
         return "number"
 
     LISTS = {"join", "sort", "shuffle", "unique", "repeat"}
-    ONE = {"total", "length", "count", "mean", "median", "max", "min", "stdev", "stdevp", "var", "varp", "mad", "quantile", "quartile", "polygon"}
+    ONE = {"total", "length", "count", "mean", "median", "max", "min", "stdev", "stdevp", "var", "varp", "mad", "cov", "covp", "corr", "spearman", "polygon"}
+
+    def listed(self, name, seen):
+        """is this definition a list, by itself?"""
+        if name in seen:
+            self.cut += 1
+            return False
+        if name not in self.lists:
+            cut = self.cut
+            is_ = self.many(self.trees[name], dict.fromkeys(self.params.get(name) or (), False), (*seen, name))
+            if self.cut > cut and seen:                       # known only for this way here
+                return is_
+            self.lists[name] = is_
+        return self.lists[name]
 
     def many(self, x, own=(), seen=()):
         """is this a list? What a parameter is isn't known: it counts as one value"""
@@ -168,7 +191,7 @@ class Kinds:
                 if (x[1], given) not in self.asked:
                     self.asked[x[1], given] = self.many(self.trees[x[1]], dict(zip(params, given)), (*seen, x[1]))
                 return self.asked[x[1], given]
-            if x[1] in self.trees and x[1] not in seen and self.many(self.trees[x[1]], dict.fromkeys(self.params.get(x[1]) or (), False), (*seen, x[1])):
+            if x[1] in self.trees and self.listed(x[1], seen):
                 return True
             return k != "name" and any(go(y) for y in x[2])
         if k == "call":
@@ -177,13 +200,19 @@ class Kinds:
                 return go(x[2][0][1])
             if f in ("max", "min") and len(x[2]) > 1:         # max(1, list) compares each with 1
                 return any(go(y) for y in x[2])
-            return f in self.LISTS or f == "random" and bool(x[2]) or f not in self.ONE and any(go(y) for y in x[2])
+            if f in ("quantile", "quartile"):                 # quantile(list, [0.1, 0.9]): one for each share
+                return any(go(y) for y in x[2][1:])
+            if len(x[2]) == 1 and f in ("gcd", "lcm"):
+                return False
+            if f == "random":                                 # random(list) picks one, random(3) and random(list, 1) make a list
+                return len(x[2]) > 1 or len(x[2]) == 1 and not go(x[2][0])
+            return f in self.LISTS or f not in self.ONE and any(go(y) for y in x[2])
         if k == "with":
             return self.many(x[1], {**(own if isinstance(own, dict) else dict.fromkeys(own, False)), **{n: go(v) for n, v in x[2]}}, seen)
         if k == "at":
             return any(go(y) for y in x[2])
         if k == "member":
-            return x[2] not in self.ONE and go(x[1])
+            return x[2] not in self.ONE | {"random"} and go(x[1])
         if k == "when":
             return any(go(c) or go(v) for c, v in x[1]) or bool(x[2]) and go(x[2])
         return any(go(y) for y in children(x))

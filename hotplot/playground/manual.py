@@ -1,11 +1,14 @@
-"""docs/*.md as pages of the playground: /manual is the language, /manual/for-llms the one page, and so on."""
+"""The manual (plugin/skills/hotplot) as pages of the playground: /manual is the one page with the rules, /manual/see one of the others."""
 import html
 import re
 from pathlib import Path
 
-DOCS = Path(__file__).resolve().parents[2] / "docs"
-PAGES = {"language": "The language", "for-llms": "On one page (also for LLMs)", "hidden-functions": "Hidden functions", "engine": "The engine"}
-CODE = re.compile(r'(?P<c>#(?![0-9a-fA-F]{6}\b).*)|(?P<s>"[^"\n]*")|(?P<k>\b(?:number|numbers|point|points|color|colors|shape|shapes|list|fcn|action|var|part|sequence|wait|repeat|'
+TOP = Path(__file__).resolve().parents[2]
+MANUAL = TOP / "plugin" / "skills" / "hotplot"
+PAGES = {"start": ("On one page", MANUAL / "SKILL.md"), **{n: (t, MANUAL / "manual" / f"{n}.md") for n, t in {
+    "language": "The language", "see": "Things to see", "happen": "Things that happen", "data": "Data and parts", "functions": "Functions",
+    "testing": "Testing", "projects": "Projects and commands"}.items()}, "engine": ("The engine", TOP / "docs" / "engine.md")}
+CODE = re.compile(r'(?P<c>#(?![0-9a-fA-F]{6}\b).*)|(?P<s>"[^"\n]*")|(?P<k>\b(?:num|number|numbers|point|points|color|colors|shape|shapes|list|fcn|action|var|part|sequence|wait|repeat|'
                   r'ticker|enum|table|record|when|match|if|then|else|for|with|in|and|or|not|folder|image|sum|product|integral|yes|no)\b)')
 
 
@@ -24,6 +27,7 @@ def inline(s):
     def keep(m):
         kept.append(f"<code>{html.escape(m.group(1))}</code>")
         return f"\0{len(kept) - 1}\0"
+    s = re.sub(r"`manual/([\w-]+)[.]md`", r"[\1](\1.md)", s)
     s = html.escape(re.sub(r"`([^`]+)`", keep, s), quote=False)
     s = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", lambda m: '<a href="' + re.sub(r"^([\w-]+)[.]md$", r"{under}/manual/\1", m[2]) + f'">{m[1]}</a>', s)
     s = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s)
@@ -36,7 +40,7 @@ def slug(s):
 
 
 def blocks(rows, heads):
-    """the part of Markdown that docs/ uses: headings, lists (also in lists), tables, code, paragraphs"""
+    """the part of Markdown that the manual uses: headings, lists (also in lists), tables, code, paragraphs"""
     out, k = [], 0
     while k < len(rows):
         row = rows[k]
@@ -82,11 +86,11 @@ def blocks(rows, heads):
 
 
 def page(name, under):
-    """the page of docs/name.md, or None"""
-    if name not in PAGES or not (DOCS / f"{name}.md").exists():
+    """the page of this name, or None"""
+    if name not in PAGES or not PAGES[name][1].exists():
         return None
     heads = []
-    body = "".join(blocks((DOCS / f"{name}.md").read_text("utf-8").split("\n"), heads))
-    tabs = "".join(f'<a href="{under}/manual/{n}"{" aria-current=page" if n == name else ""}>{t}</a>' for n, t in PAGES.items())
+    body = "".join(blocks(re.sub(r"\A---\n.*?\n---\n", "", PAGES[name][1].read_text("utf-8"), flags=re.S).split("\n"), heads))
+    tabs = "".join(f'<a href="{under}/manual/{n}"{" aria-current=page" if n == name else ""}>{t}</a>' for n, (t, _) in PAGES.items())
     parts = "".join(f'<a href="#{s}">{html.escape(t)}</a>' for level, t, s in heads if level == 2)
-    return (Path(__file__).parent / "manual.html").read_text("utf-8").replace("{title}", PAGES[name]).replace("{tabs}", tabs).replace("{parts}", parts).replace("{body}", body).replace("{under}", under)
+    return (Path(__file__).parent / "manual.html").read_text("utf-8").replace("{title}", PAGES[name][0]).replace("{tabs}", tabs).replace("{parts}", parts).replace("{body}", body).replace("{under}", under)

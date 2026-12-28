@@ -49,7 +49,7 @@ fn origin(v: Area, size: (f64, f64), log: [bool; 2]) -> [f64; 2] {
     [if log[0] { f64::NEG_INFINITY } else { -v[0] / (v[1] - v[0]) * size.0 }, if log[1] { f64::INFINITY } else { v[3] / (v[3] - v[2]) * size.1 }]
 }
 /// as much again of each axis, around a pixel that stays where it is
-fn scaled(v: Area, size: (f64, f64), log: [bool; 2], [x, y]: [f64; 2], by: [f64; 2]) -> Area {
+pub fn scaled(v: Area, size: (f64, f64), log: [bool; 2], [x, y]: [f64; 2], by: [f64; 2]) -> Area {
     let r = ruler(v, log);
     let (cx, cy) = (r[0] + (r[1] - r[0]) * x / size.0, r[3] - (r[3] - r[2]) * y / size.1);
     off_ruler([cx + (r[0] - cx) * by[0], cx + (r[1] - cx) * by[0], cy + (r[2] - cy) * by[1], cy + (r[3] - cy) * by[1]], log)

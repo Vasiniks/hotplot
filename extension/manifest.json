@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "Hotplot for Desmos",
+  "version": "0.0.0",
+  "description": "Write Desmos graphs as code, and run them in a faster engine. Not made by or connected with Desmos.",
+  "minimum_chrome_version": "120",
+  "icons": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "permissions": ["storage", "unlimitedStorage"],
+  "content_scripts": [
+    { "matches": ["https://www.desmos.com/calculator*"], "js": ["bridge.js"], "run_at": "document_start" },
+    { "matches": ["https://www.desmos.com/calculator*"], "js": ["page.js"], "css": ["page.css"], "run_at": "document_idle", "world": "MAIN" }
+  ],
+  "web_accessible_resources": [{ "resources": ["editor.html", "engine.html"], "matches": ["https://www.desmos.com/*"] }],
+  "cross_origin_embedder_policy": { "value": "require-corp" },
+  "cross_origin_opener_policy": { "value": "same-origin" },
+  "content_security_policy": { "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'" }
+}

@@ -185,6 +185,10 @@ pub struct Graph {
     /// (as long as `known_for` is the reader: until then no name can have another value)
     pub depth: usize,
     pub too_deep: bool,
+    /// of these so many go on the stack at once; those around them, and the one that has to wait for its turn (run.rs)
+    pub step: usize,
+    pub around: usize,
+    pub waits: Option<crate::run::Waits>,
     pub known: HashMap<(u32, Vec<u64>), Val>,
     pub known_for: u64,
     pub acting: bool,
@@ -223,7 +227,7 @@ impl Graph {
             draw_places: 0, own: vec![], functions: HashSet::new(), lost: HashSet::new(), defined: HashSet::new(), twice: HashSet::new(), columns: HashSet::new(), own_cells: HashMap::new(), fits: HashMap::new(), recursive: HashSet::new(), started: HashSet::new(), starts: vec![], kinds_changed: 0, said: vec![], ticker: None, min_step: None, dt: 0, index: 1, role: Role::Plain, graph: json["graph"].clone(), options: Json::Null, degrees: json["graph"]["degreeMode"] == true && json["graph"]["complex"] != true, viewport,
             size, shown: vec![],
             now: 1, count: 0, reader: 0, reading: vec![], failed: None, slots: Vec::with_capacity(1 << 14), base: 0, ix: 0, loop_key: 0, seed: 0, draws: 0,
-            depth: 0, too_deep: false, known: HashMap::new(), known_for: 0,
+            depth: 0, too_deep: false, step: crate::run::STEP, around: 0, waits: None, known: HashMap::new(), known_for: 0,
             acting: false, drawn_slots: vec![], watch: false, slow: 0.0, compiling: 0.0 };
         for b in json["randomSeed"].as_str().unwrap_or("").bytes() {
             g.seed = (g.seed ^ b as u64).wrapping_mul(0x100000001B3);
@@ -291,6 +295,13 @@ impl Graph {
     }
 
     /// a name the way it is told to people
+    /// definitions with something in them this engine doesn't have
+    pub fn unknown(&self) -> Vec<String> {
+        self.defs.iter().zip(&self.names.list).filter_map(|(d, name)| {
+            let e = d.error.as_ref().filter(|e| e.unknown && !e.text.contains("' is in error: "))?;
+            Some(format!("{}: {}", name.trim(), e.text))
+        }).collect()
+    }
     pub fn shown_name(&self, n: Name) -> String {
         crate::parse::shown_name(&self.names.list[n as usize])
     }
@@ -660,7 +671,7 @@ impl Graph {
         if self.defs[n as usize].state != State::New {
             return;
         }
-        let start = self.watch.then(std::time::Instant::now);
+        let start = self.watch.then(web_time::Instant::now);
         let _ = self.kind_of(n);
         if let Some(s) = start {
             self.compiling += s.elapsed().as_secs_f64() * 1e3;

@@ -17,6 +17,7 @@ project.json, all of it optional:
                     after(state) (the opposite), names(facts) (more names, by rule: importer.py calls it),
                     rows({}) ({table: the names of its rows}, for tables an import finds)
 """
+import base64
 import importlib.util
 import json
 import os
@@ -59,3 +60,21 @@ class Project:
     def hook(self, name, value):
         f = getattr(self.hooks, name, None)
         return f(value) if f else value
+
+
+def lay_out(files, folder, main="main.plot"):
+    """{name: text} as a folder; a picture's text is its data address (data:image/png;base64,...)"""
+    for name, text in files.items():
+        path = Path(folder, "main.plot" if name == main else name)
+        if not path.resolve().is_relative_to(Path(folder).resolve()):
+            raise SystemExit(f"{name} is outside of the project")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if name.startswith("pictures/"):
+            path.write_bytes(base64.b64decode(text.partition(",")[2]))
+        else:
+            path.write_text(text, "utf-8", newline="\n")
+
+
+def data_address(name, raw):
+    end = name.rsplit(".", 1)[-1]
+    return f"data:image/{ {'jpg': 'jpeg', 'svg': 'svg+xml'}.get(end, end)};base64," + base64.b64encode(raw).decode()

@@ -428,12 +428,15 @@ fn follow(g: &mut Graph, f: &mut dyn FnMut(&mut Graph, f64) -> Option<P>, from: 
             _ => out.push(vec![from, to]),
         }
     }
-    fn between(g: &mut Graph, f: &mut dyn FnMut(&mut Graph, f64) -> Option<P>, a: (f64, Option<P>), b: (f64, Option<P>), deep: u32, s: &Screen, whole: bool, out: &mut Vec<Vec<P>>) {
+    fn between(g: &mut Graph, f: &mut dyn FnMut(&mut Graph, f64) -> Option<P>, a: (f64, Option<P>), b: (f64, Option<P>), deep: u32, s: &Screen, whole: bool, left: &mut u32, out: &mut Vec<Vec<P>>) {
         let x = (a.0 + b.0) / 2.0;
         match (a.1, b.1) {
             (None, None) if deep > 1 => {}
             (Some(p), Some(q)) if s.away(p, q) => if whole { add(out, p, q) },
+            (Some(p), Some(q)) if *left == 0 => add(out, p, q),
+            (None, _) | (_, None) if *left == 0 => {}
             _ => {
+                *left -= 1;
                 let m = (x, f(g, x));
                 if let (Some(p), Some(q), Some(m)) = (a.1, b.1, m.1) {
                     let (whole, half) = (s.way(p, q), s.way(p, m));
@@ -455,17 +458,19 @@ fn follow(g: &mut Graph, f: &mut dyn FnMut(&mut Graph, f64) -> Option<P>, from: 
                     }
                     return;
                 }
-                between(g, f, a, m, deep + 1, s, whole, out);
-                between(g, f, m, b, deep + 1, s, whole, out);
+                between(g, f, a, m, deep + 1, s, whole, left, out);
+                between(g, f, m, b, deep + 1, s, whole, left, out);
             }
         }
     }
     let mut out = vec![];
+    // a line of random numbers is never right: it ends all the same
+    let mut left = 100_000;
     let mut a = (from, f(g, from));
     for k in 1..=steps {
         let x = if k == steps { to } else { from + (to - from) * k as f64 / steps as f64 };
         let b = (x, f(g, x));
-        between(g, f, a, b, 0, screen, whole, &mut out);
+        between(g, f, a, b, 0, screen, whole, &mut left, &mut out);
         a = b;
     }
     out

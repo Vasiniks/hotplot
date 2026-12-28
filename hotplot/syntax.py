@@ -4,7 +4,7 @@ read(text, file) -> [declaration]      write([declaration]) -> text      read(wr
 A declaration is a dict: kind, name, params, body, fields, slider, shown, items (of a folder), line, file.
 Kinds: "define" (with "var", "params"), "draw", "action", "image", "folder", "note", "every", "include", "raw", and those that
 stand for several: "enum", "table" (with "rows"), "record", "when" (with "cond") (groups.py), "part", "use", "sequence" (parts.py).
-The language itself: docs/language.md.
+The language itself: plugin/skills/hotplot.
 """
 import json
 import difflib
@@ -38,7 +38,12 @@ def colored(text):
 
 CURVE = ("x", "y", "r")                                       # y = x^2 is a curve, not a definition of y
 WIDE = 116
-TYPES = {"number", "numbers", "list", "point", "points", "color", "colors", "shape", "shapes", "action", "part"}      # may stand in front of a name
+TODAY = {"number": "num", **dict.fromkeys(("numbers", "points", "colors", "shapes"), "list")}      # types as they were called until 2026-12-28: read, and `tidy` writes the new ones
+TYPES = {"num", "point", "color", "shape", "list", "action", "part", "quote", *TODAY}      # may stand in front of a name; quote: of a text
+OLD_SIGNS = {"##": 'write quote "text", not ##', '"': "write quote in front of a text of its own", "\\n": "break the line in the text itself, without \\n",
+             "\\": "leave out the \\: a line goes on inside of brackets, or when the next one starts with a sign",
+             "#": 'nobody sees a comment in Desmos: write quote "text" on a line of its own, or leave it out'}      # read as well, but `check --strict` asks for what is written today
+MARK, EMPTY = "\ue000", "\ue001"                               # stand for a line break in a text, and an empty row of one, until its indentation is known
 STEP = 4
 OWN = {"clamp": (3, 3)}                                     # functions of the language that Desmos hasn't: how many values they take
 LOGIC = 1.2                                                   # how tightly a condition must hold together: see level()
@@ -94,10 +99,14 @@ class Line:
         self.does = False                                     # name =  with actions under it
         self.said = None                                      # the type written in front of the name: point P = ...
 
+    @property
+    def is_quote(self):
+        return self.note is not None or self.said == "quote"
 
-OTHER_WORDS = {**dict.fromkeys(("num", "int", "float", "double"), "write number NAME = ..."), "bool": "write var NAME = no (or yes)", "boolean": "write var NAME = no (or yes)",
+
+OTHER_WORDS = {**dict.fromkeys(("int", "float", "double"), "write num NAME = ..."), "bool": "write var NAME = no (or yes)", "boolean": "write var NAME = no (or yes)",
                "string": "there are no texts as values: a text stands in a label or a title", "str": "there are no texts as values: a text stands in a label or a title",
-               **dict.fromkeys(("let", "const"), "write the type in front: number NAME = ..., or var NAME = ... if actions change it"),
+               **dict.fromkeys(("let", "const"), "write the type in front: num NAME = ..., or var NAME = ... if actions change it"),
                **dict.fromkeys(("def", "function", "func", "fn"), "write fcn NAME(a, b) = ..."), "class": "write part NAME(a, b) with its lines under it",
                "return": "leave out return: the last line of a function is its value"}      # how other languages say it
 
@@ -107,8 +116,10 @@ def typed(tokens):
     return len(tokens) > 2 and tokens[0][0] == tokens[1][0] == "name" and tokens[0][1] in TYPES and looks_defined(tokens[1:])
 
 
-def lines_of(text, file):
-    """the lines of a file as a tree (line.under: the lines indented below it), lines that go on joined"""
+def lines_of(text, file, groups=None):
+    """the lines of a file as a tree (line.under: the lines indented below it), lines that go on joined.
+    groups: gets (first row, last row, their text as one, the old signs in it, does it end with \\) of what is read in one piece, without that \\"""
+    groups = [] if groups is None else groups
     opened = []                                               # [(line, "random(")] the brackets that are open
     out, depth, blank, more = [], 0, True, False              # more: the line above ended with \ (it goes on here)
     rows = list(enumerate(text.replace("\r\n", "\n").split("\n"), 1))[::-1]
@@ -130,21 +141,33 @@ def lines_of(text, file):
             else:
                 out.append(Line(indent, number, note=[note]))
             blank = False
+            groups.append((number, number, row, ["##"], False))
             continue
-        tokens, at, first_row = [], indent, number
+        tokens, at, first_row, old = [], indent, number, []
         while at < len(row):
             m = TOKEN.match(row, at)
             if not m and row[at] == '"':
                 end = OPEN_TEXT.match(row, at).end()
-                if row[end:].strip() != "\\" or not rows:      # "a text \  goes on in the next line, without its indentation
-                    raise SourceError('this text has no closing " (end the line with \\ to go on in the next one)', file, number)
+                if row[end:].strip() == "\\" and rows:         # "a text \  goes on in the next line, without its indentation
+                    number, after_it = rows.pop()
+                    row = row[:end] + after_it.lstrip(" ")
+                    old.append("\\")
+                    continue
+                step = indent + STEP * (at > indent)          # a text goes on under its first line, one step further in than the row it starts in
+                if end < len(row) or not rows or rows[-1][1].strip() and len(rows[-1][1]) - len(rows[-1][1].lstrip(" ")) < step:
+                    raise SourceError('this text has no closing " (it may go on in the next line, ' + ("four spaces further in" if at > indent else "under its first one") + ")", file, number)
                 number, after_it = rows.pop()
-                row = row[:end] + after_it.lstrip(" ")
+                row += "\n" + after_it[step:]
                 continue
             if not m:
                 raise SourceError(next((say for sign, say in NOT_HERE.items() if row.startswith(sign, at)), f"cannot read {row[at:at + 20]!r}"), file, number)
             if m.lastgroup == "goes_on":
+                old.append("\\")
                 break
+            if m.lastgroup == "comment":
+                old.append("#")
+            elif m.lastgroup == "text" and re.search(r"(?<!\\)(?:\\\\)*\\n", m.group()):
+                old.append("\\n")
             t = token(m)
             if isinstance(t, str):
                 raise SourceError(t, file, number)
@@ -152,9 +175,16 @@ def lines_of(text, file):
                 tokens.append((*t, number))
             at = m.end()
         goes_on = at < len(row)
+        groups.append((first_row, number, row[:at], old, goes_on))
         if not tokens and not goes_on:
             continue
         blank, said = False, None
+        if depth == 0 and not more and [t[0] for t in tokens[-1:]] == ["text"]:
+            if len(tokens) == 2 and tokens[0][:2] == ("name", "quote"):
+                said = tokens.pop(0)[1]
+            elif len(tokens) == 1 and not goes_on and out and [t[:2] for t in out[-1].tokens or ()] == [("name", "quote")] and indent > out[-1].indent:
+                out[-1].tokens, out[-1].said = tokens, "quote"      # quote  with its text under it
+                continue
         if depth == 0 and not more and typed(tokens):         # everything below reads the line as if it weren't there
             said = tokens.pop(0)[1]
         last = out[-1] if out else None
@@ -210,8 +240,15 @@ def lines_of(text, file):
 
 def writes_below(rows, indent):
     """does a -> stand in the lines that belong to a line indented by `indent`? (a click under a drawing is its option)"""
+    inside = False                                            # a text that goes on from the row above
     for _, row in rows:
+        if inside:
+            m = re.match(r'(?:[^"\\]|\\.)*"', row)
+            if not m:
+                continue
+            row, inside = " " * (indent + 1) + row[m.end():], False
         bare = row.strip()
+        inside = re.sub(r'"(?:[^"\\]|\\.)*"|#.*', "", bare).count('"') == 1
         if not bare or bare[0] == "#":
             continue
         if len(row) - len(row.lstrip(" ")) <= indent or re.match(r"click\s*:", bare):
@@ -381,7 +418,7 @@ class Reader:
         if self.kind() != "text":
             self.fail("expected a text in quotes")
         self.i += 1
-        return re.sub(r"\\(.)", lambda m: "\n" if m.group(1) == "n" else m.group(1), self.t[self.i - 1][1][1:-1])
+        return said(self.t[self.i - 1][1])
 
     def properties_next(self):
         return self.peek() == "(" and self.kind(1) == "name" and self.peek(2) == ":"
@@ -404,6 +441,8 @@ class Reader:
         while self.peek() == "," and self.kind(1) == "name" and self.peek(2) == sign:
             self.i += 1
             binds.append(self.binding(word))
+        if word == "for" and self.peek() == "if":
+            self.fail("a loop has no `if`: pick from the list, list[list > 2]")
         return word, binds
 
     def binding(self, word):
@@ -743,9 +782,11 @@ def part_of(path):
 class File:
     def __init__(self, text, file):
         self.file = file
-        self.top = lines_of(text, file)
+        self.groups = []
+        self.top = lines_of(text, file, self.groups)
         self.given = ()                                       # the parameters of the part that is being read
         self.old_loops = []                                   # the lines with `for k in list`
+        self.old_words = []                                   # [(line, "numbers")]: types as they were called before
 
     def reader(self, line):
         return Reader(line.tokens, self.file, line.number, self.old_loops)
@@ -757,8 +798,10 @@ class File:
         return [self.declaration(x) for x in lines]
 
     def declaration(self, x):
-        n = len(self.old_loops)
+        n, w = len(self.old_loops), len(self.old_words)
         d = self.declared(x)
+        if len(self.old_words) > w:
+            d["words"] = self.old_words[w:]
         if len(self.old_loops) > n:
             d["loops"] = sorted(set(self.old_loops[n:]))
         return d
@@ -766,21 +809,30 @@ class File:
     def declared(self, x):
         d = {"line": x.number, "file": self.file}
         if x.said:
-            d["typeWord"] = x.said
+            d["typeWord"] = TODAY.get(x.said, x.said)
+            if x.said in TODAY:
+                self.old_words.append((x.number, x.said))
         if x.note is not None:
             if x.under:
                 self.fail(x.under[0], "nothing can stand indented under a note")
             return {**d, "kind": "note", "text": unwrap(x.note)}
+        if [t[:2] for t in x.tokens] == [("name", "quote")]:
+            self.fail(x, 'write the text in quotes: quote "text", or under it if it has several lines')
+        if x.said == "quote" and x.under:
+            self.fail(x.under[0], "nothing can stand indented under a quote")
         if [t[1] for t in x.tokens[:1]] == ["part"] and x.under and re.fullmatch(r"part [a-z]\w*", " ".join(t[1] for t in x.tokens)):
             n = x.tokens[1][1]
             self.fail(x, f'a part needs brackets, also when it takes no values: part {n}()   (a folder with this title: "part {n}")')
-        if is_title(x.tokens) and any(y.note is not None or [t[0] for t in y.tokens[:1]] != ["name"] or [t[1] for t in y.tokens[1:2]] != [":"] for y in x.under):
+        if is_title(x.tokens) and any(y.is_quote or [t[0] for t in y.tokens[:1]] != ["name"] or [t[1] for t in y.tokens[1:2]] != [":"] for y in x.under):
             said = x.tokens[0] if x.tokens[0][0] == "text" else (*token(TOKEN.match('"' + " ".join(t[1] for t in x.tokens) + '"')), x.number)
             x.tokens = [("name", "folder", x.number), said]   # a title with things under it: folder "title"
         r = self.reader(x)
         if r.kind() == "text" and r.kind(1) == "end":         # "a text by itself" is a note, as in Desmos
             if x.under:
-                self.fail(x.under[0], "nothing can stand indented under a note")
+                self.fail(x.under[0], "nothing can stand indented under a quote")
+            if not x.said:
+                self.old_words.append((x.number, '"'))
+            d.pop("typeWord", None)
             return {**d, "kind": "note", "text": r.string()}
         word = r.peek()
         if word == "part" and not x.said and r.kind(1) == "name":
@@ -794,6 +846,8 @@ class File:
             return used
         if r.kind() == "name" and r.kind(1) == "name" and word in OTHER_WORDS:
             r.fail(OTHER_WORDS[word].replace("NAME", r.t[r.i + 1][1]))
+        if word in ("draw", "folder", "image", "include", "raw") and r.peek(1) == "=":
+            r.ident()                                         # says that it can't be a name
         d["fields"] = {}
         if word in ("folder", "image", "include", "raw"):
             r.i += 1
@@ -1030,7 +1084,7 @@ class File:
             now, wait = [], None
 
         for y in x.under:
-            r = self.reader(y) if y.note is None else self.fail(y, "a note can't stand inside a sequence (use # for a comment)")
+            r = self.reader(y) if not y.is_quote else self.fail(y, "a quote can't stand inside a sequence: write it above")
             if r.peek() == "repeat" and r.peek(1) == ":":
                 if "repeat" in d:
                     self.fail(y, "repeat is written twice")
@@ -1106,7 +1160,7 @@ class File:
             parts(r, x.number)
         r.end()
         for y in x.under:
-            if y.note is not None:
+            if y.is_quote:
                 d["items"].append(self.declaration(y))
                 continue
             parts(self.reader(y), y.number)
@@ -1120,8 +1174,8 @@ class File:
         d["name"] = r.ident("the name of the table")
         r.end()
         for y in x.under:
-            if y.note is not None or y.under:
-                self.fail(y, "only rows stand in a table, all indented alike (use # for a comment)")
+            if y.is_quote or y.under:
+                self.fail(y, "only rows stand in a table, all indented alike")
         if len(x.under) < 2:
             self.fail(x, "a table needs a line with the names of its columns and rows under it")
         head, rows = x.under[0], []
@@ -1254,7 +1308,7 @@ class File:
         """names for parts, one a line, then the value: (the value, the lines after it)"""
         binds, lines = [], list(lines)
         for k, x in enumerate(lines):
-            r = self.reader(x) if x.note is None else self.fail(x, "a note can't stand between steps (use # for a comment)")
+            r = self.reader(x) if not x.is_quote else self.fail(x, "a quote can't stand between steps: write it above")
             if r.peek() == "return" and r.kind(1) != "end":
                 r.fail(OTHER_WORDS["return"])
             if r.kind() == "name" and r.peek(1) == "=":
@@ -1295,8 +1349,8 @@ class File:
         """the lines under `match x`:  1, 2: value  ...  else: value"""
         out, other, seen = [], None, []
         for x in lines:
-            if x.note is not None:
-                self.fail(x, "a note can't stand inside a match (use # for a comment)")
+            if x.is_quote:
+                self.fail(x, "a quote can't stand inside a match: write it above")
             if other is not None:
                 self.fail(x, "nothing comes after the else of a match")
             r = self.reader(x)
@@ -1315,7 +1369,7 @@ class File:
                 else:
                     v = r.statement()
             elif r.kind() == "end":
-                if len(x.under) != 1 or x.under[0].note is not None:
+                if len(x.under) != 1 or x.under[0].is_quote:
                     self.fail(x, "one value stands under this")
                 x = x.under[0]
                 r = self.reader(x)
@@ -1404,8 +1458,8 @@ class File:
         while k < len(lines):
             x = lines[k]
             k += 1
-            if x.note is not None:
-                self.fail(x, "a note can't stand inside an action (use # for a comment)")
+            if x.is_quote:
+                self.fail(x, "a quote can't stand inside an action: write it above")
             r = self.reader(x)
             if r.peek() == "if":
                 y, lines = self.chosen(lines, k - 1)
@@ -1469,10 +1523,10 @@ def settle(d, fail):
         if d["kind"] in ("action", "every"):
             fail("something that happens can't be shown: give what is seen `click: name -> value` instead")
         if show not in (("json", True), ("json", False)):     # show: money > 3   only then, as in a `when` (groups.py)
-            if show[0] in ("json", "text", "num", "list", "group"):
+            if isinstance(show, str) or show[0] in ("json", "text", "num", "list", "group"):
                 fail("show is yes, no or a condition, like `show: money > 3`")
             if d["kind"] == "draw" and d["body"][0] == "compare":
-                fail("a curve is shown by yes or no; to show it only sometimes write `y = if money > 3 then ...`")
+                fail("a curve is shown by yes or no; to show it only sometimes write `y = (if money > 3 then ...)`")
             d["fields"]["show"] = show
             if d["kind"] == "define":
                 d["shown"] = True
@@ -1548,7 +1602,11 @@ def runs(binds):
 
 def read(text, file="source"):
     f = File(text, file)
-    return f.declarations(f.top)
+    out = f.declarations(f.top)
+    signs = [(n, sign) for n, _, _, old, _ in f.groups for sign in old]
+    if out and signs:
+        out[0]["words"] = [*out[0].get("words", ()), *signs]
+    return out
 
 
 def marked(text):
@@ -1658,7 +1716,7 @@ def flat(x):
         s = " else ".join(f"if {show(c, LOGIC)} then {show(v, LOGIC)}" for c, v in x[1])
         return s if x[2] is None else s + " else " + show(x[2], LOGIC)
     if k in ("for", "with"):
-        return show(x[1], LOGIC) + f" {k} " + ", ".join(f"{n} = {show(v, 1)}" for n, v in x[2])
+        return show(unmatched(x[1]), LOGIC) + f" {k} " + ", ".join(f"{n} = {show(v, 1)}" for n, v in x[2])
     raise ValueError(f"not a value: {x!r}"[:200])
 
 
@@ -1707,7 +1765,7 @@ def tall(x, base, col):
         return gap.join(out)
     if k in ("for", "with"):
         far = inner + len(k) + 1
-        return show(x[1], LOGIC, base, col) + pad + k + " " + (",\n" + " " * far).join(
+        return show(unmatched(x[1]), LOGIC, base, col) + pad + k + " " + (",\n" + " " * far).join(
             f"{n} = " + show(v, 1, far, far + len(n) + 3) for n, v in x[2])
     return flat(x)
 
@@ -1818,7 +1876,12 @@ def literal(v):
 
 
 def quote(s):
-    return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", MARK) + '"'
+
+
+def said(text):
+    """what stands in the quotes"""
+    return re.sub(r"\\(.)", lambda m: "\n" if m.group(1) == "n" else m.group(1), text[1:-1])
 
 
 def unwrap(rows):
@@ -1835,24 +1898,25 @@ def unwrap(rows):
     return out
 
 
-def wrap(text, at):
+def settled(text):
+    """the text of a declaration, with the line breaks of its texts: they go on one step further in than the row they start in, or right under their beginning"""
+    if MARK not in text:
+        return text
     rows = []
-    paragraphs = text.split("\n")
-    for n, p in enumerate(paragraphs):
-        words, row = p.split(" "), None
-        for w in words:
-            if row is None:
-                row = w
-            elif at + len(row) + len(w) + 4 > WIDE and w and not row.endswith("\\n") and row.strip():
-                rows.append(row)
-                row = w
-            else:
-                row += " " + w
-        rows.append(row + ("\\n" if n < len(paragraphs) - 1 else ""))
-    rows = ["## " + r if r else "##" for r in rows]
-    if unwrap([r[2:] for r in rows]) != text or any("\r" in r or r != r.rstrip("\t") for r in rows):
-        raise ValueError(f"a note the source can't hold: {text[:80]!r}")
-    return "\n".join(" " * at + r for r in rows)
+    for row in text.split("\n"):
+        at = len(row) - len(row.lstrip(" "))
+        first = OPEN_TEXT.match(row, at)
+        n = first.end() if first else at
+        far = lambda s, step: re.sub(MARK + r"( *)(?=(" + MARK + ")?)", lambda m: "\n" + ("" if m[2] and not m[1] else " " * step) + m[1], s)  # noqa: E731
+        rows.append(far(row[:n], at) + far(row[n:], at + STEP))
+    return "\n".join(rows)
+
+
+def quoted(text, at):
+    if any("\r" in r for r in text):
+        raise ValueError(f"a text the source can't hold: {text[:80]!r}")
+    pad = " " * at
+    return f"{pad}quote {quote(text)}" if "\n" not in text else f"{pad}quote\n{pad}    {quote(text)}"
 
 
 def written(d):
@@ -1916,7 +1980,7 @@ def write_group(d, at):
         return one
     out = f"{pad}{k} {d['name']}"
     for n, (y, r) in enumerate(zip(d["items"], rows)):
-        out += "\n" + ("\n" * (n > 0) + wrap(y["text"], at + STEP) if r is None else more + r)
+        out += "\n" + ("\n" * (n > 0) + quoted(y["text"], at + STEP) if r is None else more + r)
     return out
 
 
@@ -1941,7 +2005,7 @@ def write_part(d, at):
 
 def is_curve(tokens):
     """y = ..., x = ...: Desmos draws it; r = ... with theta in it, too"""
-    first, second = [t[1] for t in tokens[:2]]
+    first, second = [*[t[1] for t in tokens[:2]], "", ""][:2]
     return second == "=" and (first in ("x", "y") or first == "r" and any(t[1] == "theta" for t in tokens))
 
 
@@ -1965,9 +2029,13 @@ def looks_defined(ts):
 
 def write_one(d, at):
     """the text of a declaration that starts in column `at`"""
+    return settled(written_one(d, at))
+
+
+def written_one(d, at):
     k, pad = d["kind"], " " * at
     if k == "note":
-        return wrap(d["text"], at)
+        return quoted(d["text"], at)
     hidden = k in ("define", "draw", "image") and d.get("fields", {}).get("hidden") == ("json", True)
     if hidden or k == "define" and d.get("shown"):
         said = {} if hidden and k == "define" else {"show": ("json", not hidden)}

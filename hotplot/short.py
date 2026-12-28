@@ -1,6 +1,6 @@
 """Yes/no values: the short forms of the source <-> what Desmos has for them.
 
-A yes/no value is 1 or 0. Desmos can only test a comparison, so (docs/language.md, "Yes/no values"):
+A yes/no value is 1 or 0. Desmos can only test a comparison, so (docs/design.md, "What yes/no values become"):
 
     as a value                                          as a condition
     a > b          {a>b:1,0}                            a>b
@@ -434,6 +434,16 @@ def expand_all(decls):
             records.setdefault(d["group"][1], []).append(d["name"])
     actions = {d["name"]: d for d in decls if d["kind"] == "action"}
     return bad + uneven(decls, records, lambda x: sets_of(x, actions)[1])
+
+
+def sayable(x, drawn):
+    """does a formula of Desmos mean the same in Hotplot? Not [1, 2 < 3], where Desmos sees a mistake and Hotplot a yes/no value"""
+    none = Flags({})
+    back = Expand(none)
+    try:
+        return back.whole(x, {}, drawn) == x or back.whole(Shorten(none).whole(x, {}, drawn), {}, drawn) == x
+    except ValueError:                                        # {a -> 2: 1}, an action where a value belongs
+        return False
 
 
 def shorten_all(decls, ticker, blocks=()):

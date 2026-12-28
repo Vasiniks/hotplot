@@ -1,0 +1,19 @@
+name: Compiler (Python)
+on:
+  push: { branches: [main], paths: [hotplot/**, tests/**, plugin/**, .claude-plugin/**, .github/workflows/python.yml] }
+  pull_request: { paths: [hotplot/**, tests/**, plugin/**, .claude-plugin/**, .github/workflows/python.yml] }
+  workflow_dispatch:
+concurrency: { group: "python-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy: { matrix: { python: ['3.10', '3.14'] } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: '${{ matrix.python }}' }
+      - run: pip install pillow
+      - run: python -m unittest discover -s tests
+      - run: for e in plugin/skills/hotplot/examples/*; do python -m hotplot check --strict "$e" || exit 1; done

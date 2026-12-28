@@ -11,6 +11,15 @@ use std::rc::Rc;
 pub const LONGEST: usize = 10_000;
 /// so many calls of functions that call themselves may be open at once, as in Desmos
 const DEEPEST: usize = 10_000;
+/// so many one inside the other at once, with what the stack takes. A browser's is small: what lies deeper is worked out first there (`inner_first`)
+pub const STEP: usize = if cfg!(target_arch = "wasm32") { 150 } else { DEEPEST };
+/// a call that has to wait for the stack: the function, what it is given, that as a key, and how many calls are open around it
+pub struct Waits {
+    code: u32,
+    args: Vec<Val>,
+    key: Vec<u64>,
+    around: usize,
+}
 
 pub fn un(op: Un, a: Num) -> Num {
     match op {
@@ -164,10 +173,10 @@ impl Graph {
         };
         self.count += 1;
         let before = (self.reader, self.failed.take(), self.reading.len(), self.loop_key, std::mem::take(&mut self.acting));
-        let calls = (std::mem::take(&mut self.depth), std::mem::take(&mut self.too_deep));
+        let calls = (std::mem::take(&mut self.depth), std::mem::take(&mut self.too_deep), std::mem::take(&mut self.around), self.waits.take());
         self.reader = self.count;
         self.loop_key = 0;
-        let start = self.watch.then(std::time::Instant::now);
+        let start = self.watch.then(web_time::Instant::now);
         let v = self.run(&code, &[]);
         let failed = self.failed.take();
         let def = &mut self.defs[k];
@@ -185,7 +194,7 @@ impl Graph {
         def.reads.clear();
         def.reads.extend(self.reading.drain(before.2..));
         (self.reader, self.failed, self.loop_key, self.acting) = (before.0, before.1, before.3, before.4);
-        (self.depth, self.too_deep) = calls;
+        (self.depth, self.too_deep, self.around, self.waits) = calls;
     }
 
     /// d is read by what is being worked out now
@@ -226,7 +235,8 @@ impl Graph {
         if self.depth == 0 {
             self.too_deep = false;
         }
-        if self.too_deep || self.depth >= DEEPEST {
+        // (three times STEP: there are things that can't be kept for later, as actions)
+        if self.too_deep || self.around + self.depth >= DEEPEST || self.depth >= self.step.saturating_mul(3) {
             self.too_deep = true;
             return or;
         }
@@ -238,7 +248,7 @@ impl Graph {
     /// a function that calls itself in several places: what it gave for the same numbers is remembered, as in Desmos
     fn value_of(&mut self, c: &Code, code: u32, args: &[Id]) -> Option<Val> {
         let of = &self.codes[code as usize];
-        if !of.again || !of.remember {
+        if !of.again || !(of.remember || self.step < DEEPEST) {
             return None;
         }
         let ty = of.tys[of.root as usize];
@@ -250,6 +260,12 @@ impl Graph {
                     key.extend([n.n.to_bits(), n.d.to_bits()]);
                 }
                 Ty::Point => key.extend(self.point(c, a).iter().flat_map(|n| [n.n.to_bits(), n.d.to_bits()])),
+                // lists only where the stack asks for it
+                Ty::Nums if self.step < DEEPEST => {
+                    let v = self.val(c, a);
+                    key.push(v.len() as u64);
+                    key.extend(v.nums().iter().flat_map(|n| [n.n.to_bits(), n.d.to_bits()]));
+                }
                 _ => return None,
             }
         }
@@ -261,12 +277,52 @@ impl Graph {
         if let Some(v) = self.known.get(&key) {
             return Some(v.clone());
         }
+        if self.step < DEEPEST && self.depth >= self.step && self.around + self.depth < DEEPEST {
+            if !std::mem::replace(&mut self.too_deep, true) {
+                let args = args.iter().map(|&a| self.val(c, a)).collect();
+                self.waits = Some(Waits { code, args, key: key.1, around: self.around + self.depth });
+            }
+            return Some(Val::undefined(ty));
+        }
         let draws = self.draws;
-        let v = self.call(c, code, args, Val::undefined(ty), |g, c| g.val(c, c.root));
+        let mut v = self.call(c, code, args, Val::undefined(ty), |g, c| g.val(c, c.root));
+        if self.depth == 0 && self.waits.is_some() {
+            let args = args.iter().map(|&a| self.val(c, a)).collect();
+            v = self.inner_first(Waits { code, args, key: key.1.clone(), around: 0 }, draws);
+        }
         if self.draws == draws && self.known_for == self.reader && !self.too_deep {
             self.known.insert(key, v.clone());
         }
         Some(v)
+    }
+    /// The call `first` met another one too deep in it, which waits: that one is worked out before, or what it waits for, and remembered.
+    fn inner_first(&mut self, first: Waits, draws: u64) -> Val {
+        let nothing = Val::undefined(self.codes[first.code as usize].tys[self.codes[first.code as usize].root as usize]);
+        let mut todo = vec![first];
+        todo.extend(self.waits.take());
+        while let Some(w) = todo.pop() {
+            (self.draws, self.too_deep, self.around, self.depth) = (draws, false, w.around, 1);
+            let (code, from, key) = (self.codes[w.code as usize].clone(), self.slots.len(), std::mem::take(&mut self.loop_key));
+            self.slots.extend_from_slice(&w.args);
+            let v = self.framed(&code, from, |g, c| g.val(c, c.root));
+            (self.loop_key, self.around, self.depth) = (key, 0, 0);
+            match self.waits.take() {
+                Some(inner) => todo.extend([w, inner]),
+                None if self.too_deep => break,
+                None if todo.is_empty() => return v,
+                // what was drawn by chance would be another number the next time
+                None if self.draws != draws => break,
+                None => {
+                    if self.known_for != self.reader {
+                        self.known.clear();
+                        self.known_for = self.reader;
+                    }
+                    self.known.insert((w.code, w.key), v);
+                }
+            }
+        }
+        self.too_deep = true;
+        nothing
     }
     fn called<T>(&mut self, c: &Code, code: u32, args: &[Id], f: impl FnOnce(&mut Self, &Code) -> T) -> T {
         let from = self.slots.len();
