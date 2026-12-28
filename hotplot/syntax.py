@@ -12,7 +12,7 @@ import re
 
 from .fragile import FRAGILE
 from .signs import ALONE, GREEK, LETTER, SIGNS, TYPED
-from .tree import Held
+from .tree import Held, each_formula, own_theta, thetas
 
 BUILTINS = set("""max min sin cos tan csc sec cot arctan arcsin arccos arccsc arcsec arccot sinh cosh tanh csch sech coth
 arcsinh arccosh arctanh log ln exp floor ceil round mod sign abs sqrt nCr nPr lcm gcd join sort shuffle unique random
@@ -21,7 +21,7 @@ okhsv oklab oklch lab distance midpoint repeat normaldist tdist poissondist bino
 histogram dotplot boxplot segment line ray vector circle arc angle directedangle triangle center radius area perimeter
 vertices segments dilate rotate translate reflect start end unit intersection coterminal tone real imag conj arg
 erf""".split())
-YIELDS = set("""nthroot arccsch arcsech arccoth det trace rref rank rows columns transpose chisqdist geodist discretedist ztest ttest zproptest
+YIELDS = set("""derivative nthroot arccsch arcsech arccoth det trace rref rank rows columns transpose chisqdist geodist discretedist ztest ttest zproptest
 chisqtest chisqgof tscore null pleft pright score dof stderr conf lower upper estimate
 parallel perpendicular anglebisector glider angles directedangles supplement""".split())      # functions of Desmos, too, but no reserved words: what a program itself calls so comes first (build.py, given_back)
 WORDS = {"pi", "tau", "theta", "infinity", "dt", "index", "width", "height"}
@@ -451,8 +451,12 @@ class Reader:
             self.fail("a loop has no `if`: pick from the list, list[list > 2]")
         return word, binds
 
+    def own(self, what="a name"):
+        """a name for a loop, a sum or a parameter: theta may be one"""
+        return "theta" if self.take("theta") else self.ident(what)
+
     def binding(self, word):
-        n = self.ident()
+        n = self.own()
         if word == "for" and self.take("in"):                 # for k in [1, 2]: read, but Tidy up writes `=`
             self.loops.append(self.t[self.i - 1][2])
         else:
@@ -703,7 +707,7 @@ class Reader:
 
     def first(self):
         """k = 1, where a sum starts"""
-        n = self.ident()
+        n = self.own()
         self.need("=")
         return n, self.sum()
 
@@ -853,6 +857,7 @@ class File:
     def declaration(self, x):
         n, w = len(self.old_loops), len(self.old_words)
         d = self.declared(x)
+        each_formula(d, lambda x: own_theta(thetas(x), d.get("params") or () if d["kind"] != "part" else (), "theta"))
         if len(self.old_words) > w:
             d["words"] = self.old_words[w:]
         if len(self.old_loops) > n:
@@ -1291,13 +1296,15 @@ class File:
         out = []
         r.need("(")
         while not r.take(")"):
-            out.append(r.ident("a parameter"))
+            out.append(r.own("a parameter"))
             if r.peek() != ")":
                 r.need(",")
         return out
 
     def definition(self, d, r):
         d["kind"] = "define"
+        if d.get("fcn") and is_curve(r.t[r.i:]):
+            r.fail(f"{r.peek()}(...) = ... is a curve, which defines no function: leave out fcn")
         d["name"] = r.ident()
         if r.peek() == "(":
             d["params"] = self.params(r)
@@ -1365,7 +1372,7 @@ class File:
             if r.peek() == "return" and r.kind(1) != "end":
                 r.fail(OTHER_WORDS["return"])
             if r.kind() == "name" and r.peek(1) == "=":
-                n = r.ident()
+                n = r.own()
                 r.need("=")
                 of, word = r.match(), r.peek()
                 if word in SUMS and r.kind(1) == "end":
@@ -1720,6 +1727,9 @@ def items(xs):
 
 def equation(x):
     """a drawn equation or inequality: with = in place of =="""
+    if x[0] in ("for", "with") and (s := equation(x[1])):
+        s += f" {x[0]} " + ", ".join(f"{n} = {show(v, 1)}" for n, v in x[2])
+        return s if len(s) <= WIDE else None
     return " ".join(p if isinstance(p, str) else show(p, 3) for p in x[1]) if x[0] == "compare" else None
 
 
@@ -1799,9 +1809,13 @@ def tall(x, base, col):
     b = head_items(x)
     if b or k == "at":
         name, o, xs, c = b or (show(x[1], 7, base, col), "[", x[2], "]")
-        if len(xs) == 1:                                      # one long value in brackets goes on in the line
+        if k == "call" and x[1] in SUM_OF:
+            _, body, [(n, (_, [(_, low, high)]))] = xs[0]
+            name, parts = SUM_OF[x[1]], [f"{n} = {show(low, 3)}", show(high, 1, inner), show(body, 1, inner)]
+        elif len(xs) == 1:                                    # one long value in brackets goes on in the line
             return name + o + (flat(xs[0]) if xs[0][0] == "range" else show(xs[0], 0, base, end(name + o, col))) + c
-        parts = [flat(v) if v[0] == "range" else show(v, 1, inner) for v in xs]
+        else:
+            parts = [flat(v) if v[0] == "range" else show(v, 1, inner) for v in xs]
         short = all("\n" not in p and len(p) < 40 for p in parts)
         return name + o + pad + (fill(parts, inner) if short else ("," + pad).join(parts)) + c
     if k == "op" and x[1] != "^":
@@ -2069,8 +2083,10 @@ def write_part(d, at):
 
 
 def is_curve(tokens):
-    """y = ..., x = ...: Desmos draws it; r = ... with theta in it, too"""
+    """y = ..., x = ..., y(t) = ...: Desmos draws it; r = ... with theta in it, too"""
     first, second = [*[t[1] for t in tokens[:2]], "", ""][:2]
+    if second == "(" and first in ("x", "y") and looks_defined(tokens):
+        return True
     return second == "=" and (first in ("x", "y") or first == "r" and any(t[1] == "theta" for t in tokens))
 
 

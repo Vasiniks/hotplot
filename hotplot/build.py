@@ -27,7 +27,7 @@ from .project import Project, data_address
 from .rename import rename
 from .short import ONE, expand_all, writes
 from .steps import Cannot, late, merged, nested
-from .tree import Held, children, each_formula, is_action, names_in, over, transposed
+from .tree import Held, children, curve_of, each_formula, is_action, names_in, over, transposed
 from .tree import rename as rename_tree
 
 FIELD_OF = {"color": "colorLatex", "hideFromStudents": "secret", "showInFront": "inFrontOfEverything"}                            # the property of the source that Desmos calls otherwise
@@ -35,6 +35,11 @@ WORD = re.compile(r"\$\[([A-Za-z][A-Za-z0-9]*)\]|\$([A-Za-z][A-Za-z0-9]*)")     
 IN_LABEL = re.compile(rf"\$\{{([{LETTER}][A-Za-z0-9]*)\}}")                                 # names in labels and in json
 LOOK = ("color", "pointSize", "lineWidth", "pointStyle", "lineStyle", "fill")
 FREE = set("exytr")                                           # letters that mean something to Desmos by themselves
+
+
+def is_complex(rest):
+    """does a graph calculate with complex numbers? Then i is their unit everywhere"""
+    return bool(((rest or {}).get("graph") or {}).get("complex"))
 
 
 def bound(x):
@@ -126,6 +131,27 @@ def matrices(decls):
     for d in decls:
         each_formula(d, lambda x, d=d: look(x, d, set(d.get("params") or ())))
     return out
+
+
+def called_curves(decls):
+    """notes: y(3) beside a curve y(t) = 2 * t"""
+    those = {d["body"][1][0][1] for d in decls if d["kind"] == "draw" and isinstance(d.get("body"), tuple) and curve_of(unbound(d["body"]))}
+    out = []
+
+    def look(x, d, first=False):
+        if x[0] == "call" and x[1] in those and not first:
+            s = syntax.show(x)
+            out.append(told(d, f"{s} is {x[1]} times what stands in the brackets: Desmos draws the curve {x[1]}(...) = ..., but no formula can call it. Write a function (fcn height(t) = ...) and draw that"))
+        for n, y in enumerate(children(x)):
+            look(y, d, bool(curve_of(x)) and n == 0)
+        return x
+    for d in decls if those else ():
+        each_formula(d, lambda x, d=d: look(x, d))
+    return once(out)
+
+
+def unbound(x):
+    return unbound(x[1]) if x[0] in ("for", "with") else x
 
 
 INSTEAD = {"circle": "write (x - 1)^2 + (y - 2)^2 = 9", "triangle": "write polygon(P, Q, R)", **dict.fromkeys(("segment", "line", "vector"), "write \"side\": [P, Q] with `lines: yes` under it")}
@@ -321,8 +347,10 @@ def load(project):
 class Builder:
     """declarations -> items of the graph, with the names and ids memory.json has for them"""
 
-    def __init__(self, project, decls, memory):
+    def __init__(self, project, decls, memory, rest=None):
         self.project, self.memory, self.decls = project, memory, decls
+        self.complex = is_complex(rest)
+        self.free = FREE | {"i"} if self.complex else FREE
         self.was = {x["key"]: x for x in memory["items"] if "key" in x}
         self.names, self.locals = {}, {}
         for d in decls:
@@ -330,7 +358,7 @@ class Builder:
                 self.names[n] = memory["names"].get(n) or desmos(n)
         self.fns = {self.names[d["name"]] for d in decls if d.get("params") is not None}
         self.count, self.ids = {}, {}
-        self.local = Locals({*self.names.values(), *(old for own in memory["locals"].values() for old in own.values())})
+        self.local = Locals({*self.names.values(), *(self.free - FREE), *(old for own in memory["locals"].values() for old in own.values())})
 
     def key(self, d):
         """what memory.json knows a declaration by"""
@@ -366,7 +394,7 @@ class Builder:
                 return mine[n]
             if n in self.names:
                 return self.names[n]
-            if n in FREE:
+            if n in self.free:
                 return n
             used[n] = self.local((key, n), n)
             return used[n]
@@ -744,7 +772,7 @@ def compile_(project, memory=None):
     long = [told(d, "this formula is too long: give its parts names of their own, or use sum") for d in decls + ([ticker] if ticker else []) if too_deep(d)]
     if long:
         raise SystemExit("\n".join(long))
-    b = Builder(project, decls, memory)
+    b = Builder(project, decls, memory, rest)
     b.parts, b.loops, b.old_words = parts, parts.loops, parts.words
     b.folder_ids = {x["id"]: x for x in memory["items"] if x.get("key", "").startswith("folder:")}
     new_names = project.set["graphNames"] == "source"
@@ -768,7 +796,7 @@ def compile_(project, memory=None):
         for d in every:
             one_with(d)
     b.slow = [] if bad else slow(every)
-    b.notes = [] if bad else overwritten(every) + unseen(b.decls) + lost(b.decls) + once([told(d, m) for d, m, wrong in matrices(b.decls) if not wrong]) + geometry(b.decls) + once(
+    b.notes = [] if bad else overwritten(every) + unseen(b.decls) + lost(b.decls) + once([told(d, m) for d, m, wrong in matrices(b.decls) if not wrong]) + geometry(b.decls) + called_curves(b.decls) + once(
         told(d, f"{d.get('own') or d.get('name') or 'this'} sets {n} in two `if`s after each other. If both hold at once, Desmos refuses the whole action and says nothing: `else if` makes sure that only one does")
         for d, n in both)
     b.notes += [] if bad else parts.notes()
@@ -778,7 +806,7 @@ def compile_(project, memory=None):
         raise Refused("\n".join(bad) + f"\n{len(bad)} mistake" + "s" * (len(bad) > 1))
     state, order = b.build(ticker, rest)
     if wrong := b.wrong_types():
-        raise Refused("\n".join(wrong))
+        raise Refused("\n".join(once([told(d, m) for d, m, refused in matrices(b.decls) if refused]) or wrong))       # A[1] of a matrix: its type isn't what is wrong
     state = project.hook("after", state)
 
     def finish(old_names=False):

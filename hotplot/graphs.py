@@ -16,6 +16,7 @@ INSIDE = {"clickableInfo": ("latex",), "slider": ("min", "max", "step", "animati
           "parametricDomain": ("min", "max"), "polarDomain": ("min", "max"), "cdf": ("min", "max"),
           "vizProps": ("binAlignment", "breadth", "axisOffset")}
 IN_LABEL = re.compile(r"\$\{([A-Za-z])_(?:\{([A-Za-z0-9]+)\}|([A-Za-z0-9]+))\}|\$\{([A-Za-z])\}")
+RADIUS = re.compile(r"(?:\\ |\s)*r(?:\\ |\s)*=")
 PICTURE = re.compile(r"data:image/([a-z+]+);base64,")
 
 
@@ -71,12 +72,13 @@ def ticker_spots(state):
 
 def functions(state, prefix=None):
     """the names defined with parameters (prefix: how notes that keep a definition start)"""
-    out = set()
+    out, curves = set(), 0
     for e in state["expressions"]["list"]:
         name, params, _ = split_define(formula_of(e, prefix))
         if params is not None:
             out.add(name)
-    return out
+        curves += name == "r" or RADIUS.match(formula_of(e, prefix)) is not None
+    return out - {"r"} if curves > 1 else out                 # r(t)=... beside r=...: two curves, and r(2) is a mistake in Desmos
 
 
 def formula_of(e, prefix=None):

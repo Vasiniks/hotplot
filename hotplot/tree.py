@@ -57,13 +57,43 @@ def children(x):
 
 
 def bound_in(x, out=None):
-    """the names `for` / `with` bind in a tree: [(word, name)]"""
+    """the names `for` / `with`, a sum or a curve bind in a tree: [(word, name)]"""
     out = [] if out is None else out
     if x[0] in ("for", "with"):
         out += [(x[0], n) for n, _ in x[2]]
+    out += [("curve", n) for n in curve_of(x)]
+    if x[0] == "call" and x[1] in ("\\sum", "\\prod", "\\int"):      # may have the name of a definition
+        x = x[2][0]
+        out += [("sum", x[2][0][0])]
+        x = ("group", [x[1], x[2][0][1]])
     for y in children(x):
         bound_in(y, out)
     return out
+
+
+def curve_of(x):
+    """the parameters of a curve y(t) = 2 * t, else []. Desmos draws it, but defines nothing called y by it"""
+    if x[0] == "compare" and len(x[1]) == 3 and x[1][1] == "=" and x[1][0][0] == "call" and x[1][0][1] in ("x", "y") and all(y[0] == "name" for y in x[1][0][2]):
+        return [y[1] for y in x[1][0][2]]
+    return []
+
+
+def own_theta(x, own, name="θ"):
+    """\\theta alone is Desmos's angle, a word; where a loop, a sum or a function calls its own value so, it is a name"""
+    if name not in own:
+        return x
+    return ("name", name) if x == ("word", "theta") else over(x, lambda y: own_theta(y, own, name))
+
+
+def thetas(x):
+    """the same in the source, for every loop and curve in a tree"""
+    x = over(x, thetas) if x[0] != "latex" else x
+    if x[0] in ("for", "with"):
+        return (x[0], own_theta(x[1], [n for n, _ in x[2]], "theta"), x[2])
+    if x[0] == "compare" and len(x[1]) == 3 and ("word", "theta") in children(x[1][0]):      # y(theta) = ...
+        y = ("compare", [own_theta(x[1][0], ["theta"], "theta"), *x[1][1:]])
+        x = y if curve_of(y) else x
+    return ("compare", [x[1][0], "=", own_theta(x[1][2], curve_of(x), "theta")]) if curve_of(x) else x
 
 
 def over(x, f):

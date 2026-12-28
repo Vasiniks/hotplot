@@ -76,7 +76,7 @@ class Formulas(unittest.TestCase):
         self.assertEqual(show(parse(r"\frac{a}{b}^{2}")), rf"{L}\frac{{a}}{{b}}{R}^{{2}}")
 
     def test_what_it_has_no_words_for_stays(self):
-        for s in (r"\sum_{n=1}^{5}n^{2}", r"\int_{0}^{1}xdx", r"y_{1}\sim mx_{1}+b", r"5!", r"\frac{d}{dx}x^{2}", r"f''\left(3\right)", r"\log_{2}8"):
+        for s in (r"y_{1}\sim mx_{1}+b", r"f''\left(3\right)", r"\int_{0}^{1}x+1dx", r"\sin b\cos b", r"\sin^{3}x", r"b^{2}^{3}", r"2 3"):
             self.assertEqual(show(read(s)), s)
             self.assertEqual(read(s)[0], "latex")
 

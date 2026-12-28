@@ -541,7 +541,11 @@ fn compiled(project: &Project, memory: Memory) -> Result<Compiled> {
     let (state, order) = b.build(project, &mut every, ticker.as_ref(), source.rest)?;
     let out = Compiled { b, decls: every, parts: source.parts, slow, notes, hidden, state, order };
     let wrong = out.wrong_types();
-    if wrong.is_empty() { Ok(out) } else { Err(Refused(wrong.join("\n"))) }
+    if wrong.is_empty() {
+        return Ok(out);
+    }
+    let odd = once(matrices(&out.decls).into_iter().filter(|(_, refused)| *refused).map(|(said, _)| said));
+    Err(Refused(if odd.is_empty() { wrong } else { odd }.join("\n"))) // A[1] of a matrix: its type isn't what is wrong
 }
 
 /// Desmos refuses a `with` inside another one: steps.rs

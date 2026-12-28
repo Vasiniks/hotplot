@@ -1,4 +1,5 @@
 """Matrices, functions behind a point with values, and the functions of Desmos whose names a program may take for itself."""
+import json
 import unittest
 from pathlib import Path
 
@@ -44,7 +45,7 @@ class Matrices(unittest.TestCase):
         for said, want, _ in formulas:                        # it is written as it is read, and an import finds it again
             with self.subTest(said):
                 self.assertEqual(syntax.write(syntax.read(f"a = {said}")), f"a = {said}\n")
-                if "sum(" not in said and "if" not in said:
+                if "if" not in said:
                     self.assertEqual(tidy(f"a = {said}"), f"a = {said}\n")
                     self.assertNotEqual(read(want, {"t_{urn}", "t_{imes}"})[0], "latex")
                 self.assertEqual(show(read(want, {"t_{urn}", "t_{imes}"})), want)
@@ -58,9 +59,13 @@ class Matrices(unittest.TestCase):
         self.assertIn("matrix A = [1, 2; 3, 4]\n", text)
         self.assertIn(" = [1, 2; 3, 4][2; 1]\n", text)
         self.assertIn(" = [i * j for i = [1...3]; j = [1...4]]\n", text)
-        self.assertEqual(text.count("latex "), 1)               # a sum stays as Desmos has it
+        self.assertNotIn("latex ", text)
         again = service.call({"do": "compile", "files": r["files"]})
         self.assertEqual([e["latex"] for e in again["graph"]["expressions"]["list"]], latex)
+
+    def test_one_place_in_a_matrix(self):
+        r = service.call({"do": "compile", "files": {"main.plot": "matrix A = [1, 2; 3, 4]\nnum a = A[1]\n"}})
+        self.assertIn("one cell of it is A[row; column]", json.dumps(r))      # and not that a is no number
 
     def test_layout(self):
         text = "matrix a =[1,2 ;3 , 4]\nnum b= a[1;2]\nmatrix c = a[;1]\nmatrix d = [\n    1,0;\n    0,1\n]\nmatrix e = [i+j for i=[1...2];j=[1...3]]\n"

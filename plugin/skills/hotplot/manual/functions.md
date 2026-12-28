@@ -20,6 +20,7 @@ The words of the language itself (`sum`, `product`, `integral`, `clamp`, `if`, `
 - `exp(x)`: e to the power x. `exp(0)` is 1.
 - `ln(x)`: Natural logarithm: e to which power gives x. `ln(e^2)` is 2.
 - `log(x)`, `log(x, base)`: Logarithm to the base 10: 10 to which power gives x. Or to another base. `log(1000)` is 3.
+- `derivative(f, x)`: The slope of the formula f along the name x, at the value x has. Of a function curve write curve'(3). `[derivative(k^2, k) for k = [1, 2, 3]]` is [2, 4, 6].
 - `gcd(a, b)`: The largest number that divides both. `gcd(12, 18)` is 6.
 - `lcm(a, b)`: The smallest number that a and b both divide. `lcm(4, 6)` is 12.
 - `nCr(n, r)`: In how many ways r things can be picked out of n, order not counting. `nCr(5, 2)` is 10.

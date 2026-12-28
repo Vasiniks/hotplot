@@ -28,6 +28,7 @@ arccsch | arccsch(value) | The x whose csch is this value. | arccsch(1)
 arcsech | arcsech(value) | The x whose sech is this value. | arcsech(1)
 arccoth | arccoth(value) | The x whose coth is this value. | arccoth(2)
 log | log(x) or log(x, base) | Logarithm to the base 10: 10 to which power gives x. Or to another base. | log(1000)
+derivative | derivative(f, x) | The slope of the formula f along the name x, at the value x has. Of a function curve write curve'(3). | [derivative(k^2, k) for k = [1, 2, 3]]
 ln | ln(x) | Natural logarithm: e to which power gives x. | ln(e^2)
 exp | exp(x) | e to the power x. | exp(0)
 floor | floor(x) | Rounds down to a whole number. | floor(2.7)
@@ -197,7 +198,7 @@ dragMode | dragMode: "XY" | How it can be dragged: "NONE", "X", "Y", "XY" or "AU
 
 # The page for the manual: python -m hotplot.functions > plugin/skills/hotplot/manual/functions.md
 SECTIONS = {
-    "Numbers": "abs sign floor ceil round mod min max sqrt nthroot exp ln log gcd lcm nCr nPr erf",
+    "Numbers": "abs sign floor ceil round mod min max sqrt nthroot exp ln log derivative gcd lcm nCr nPr erf",
     "Angles": "sin cos tan arcsin arccos arctan",
     "Lists": "join sort shuffle unique repeat random length count total",
     "Statistics": "mean median quantile quartile stdev stdevp var varp mad cov covp corr spearman stats histogram dotplot boxplot",
@@ -274,7 +275,7 @@ VALUES = {
     "3", "median": "2", "quantile": "2", "quartile": "3", "stdev": "1", "stdevp": "1", "varp": "1", "cov": "2", "covp": "1", "mad": "0.666667",
     "corr": "1", "spearman": "1", "distance": "5", "midpoint": "(1, 2)", "repeat": "[7, 7, 7]", "erf": "0", "normaldist": "0.682689", "tdist":
     "0.636783", "poissondist": "0.224042", "binomialdist": "0.375", "uniformdist": "0.25", "pdf": "0.398942", "cdf": "0.5", "inversecdf": "0",
-    "nthroot": "-3", "arccsch": "0.881374", "arcsech": "0", "arccoth": "0.549306", "chisqdist": "0.632121", "geodist": "0.25", "discretedist": "0.75",
+    "nthroot": "-3", "derivative": "[2, 4, 6]", "arccsch": "0.881374", "arcsech": "0", "arccoth": "0.549306", "chisqdist": "0.632121", "geodist": "0.25", "discretedist": "0.75",
     "ztest": "0.000532006", "ttest": "0.0741799", "zproptest": "0.371093", "chisqtest": "0.00982327", "chisqgof": "0.00673795", "tscore": "3.4641",
     "null": "0.225403", "pleft": "0.96291", "pright": "0.03709", "score": "3.4641", "dof": "2", "stderr": "0.57735", "estimate": "2",
     "conf": "-0.484138", "lower": "-0.484138", "upper": "4.48414", "det": "-2", "trace": "5", "rref": "[1, 0, -4; 0, 1, 4.5]", "rank": "1",
