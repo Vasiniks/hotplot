@@ -1274,8 +1274,8 @@ mod tests {
     fn upright_borders_are_dashed_like_others() {
         let (sheet, all) = sheet_of("\\sin\\left(20x\\right)\\sin\\left(20y\\right)>0", 10.0);
         let long: f64 = all[0].lines.iter().flat_map(|l| l.windows(2)).map(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]) * 50.0).sum();
-        // 127 lines up and 76 across
-        assert!((140_000.0..170_000.0).contains(&long), "{long} pixels long");
+        // 127 lines up and 76 across, and what is just out of sight
+        assert!((140_000.0..200_000.0).contains(&long), "{long} pixels long");
         let border = sheet.vertices.len() - all[0].area.len() * 3;
         assert!((border as f64) < long * 6.0, "{border} corners for a border of {long:.0} pixels");
         // straight: no place is off its line by more than a tenth of a pixel, but beside the corners

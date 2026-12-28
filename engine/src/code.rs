@@ -28,11 +28,11 @@ fn named<T>(y: R<T>, text: impl FnOnce() -> String) -> R<T> {
     y.map_err(|e| if e.text == MISFIT { Error { text: text(), unknown: false } } else { e })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Un {
     Neg, Floor, Ceil, Round, Abs, Sign, Sqrt, Exp, Ln, Log, Sin, Cos, Tan, Arcsin, Arccos, Arctan, Sinh, Cosh, Tanh, Csc, Sec, Cot, Fact,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Bin {
     Add, Sub, Mul, Div, Pow, Mod, Min, Max, RoundTo, LogBase, Arctan2, Gcd, Lcm,
 }

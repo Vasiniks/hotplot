@@ -8,6 +8,7 @@ mod colour;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod command;
 mod complain;
+mod crew;
 mod curves;
 mod desk;
 mod doc;
@@ -17,6 +18,7 @@ mod field;
 mod formula;
 mod complex;
 mod fit;
+mod flat;
 mod frame;
 mod glyphs;
 mod gpu;
@@ -53,6 +55,7 @@ mod stage;
 mod versions;
 mod table;
 mod things;
+mod tiles;
 #[cfg(target_arch = "wasm32")]
 mod traced;
 mod value;
