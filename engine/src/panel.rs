@@ -77,6 +77,11 @@ pub struct Ui {
     pub chosen: Option<Id>,
     pub hover: Option<Act>,
     pub menu: Option<Menu>,
+    /// how far what a menu holds is moved up, and how far it could be: in low windows
+    pub menu_off: f32,
+    pub menu_room: f32,
+    /// what the keys work in an open menu, by its name ("": the sign it belongs to), and whether that is shown
+    pub stop: Option<(Rc<str>, bool)>,
     /// the settings below "More Options" are open
     pub more: bool,
     /// the slider whose limits are typed
@@ -171,6 +176,8 @@ pub struct Panel {
     pub set: usize,
 }
 
+/// the first thing in a menu (`Ui::stop`)
+pub const FIRST: &str = "\u{1}";
 pub const HEAD: f32 = 48.0;
 const SEARCH: f32 = 46.0;
 /// in a window that is less wide the list lies below the graph
@@ -269,9 +276,9 @@ impl Panel {
     /// a small round picture for the gutter
     pub fn thumb(&mut self, url: String, w: u32, h: u32, pixels: &[u8]) {
         // as large as it is ever shown on a screen with twice the pixels
-        let side = 80u32;
+        let side = 120u32;
         let f = (side as f32 / w.min(h).max(1) as f32).min(1.0);
-        let (nw, nh) = (((w as f32 * f) as u32).max(1), ((h as f32 * f) as u32).max(1));
+        let (nw, nh) = (((w as f32 * f) as u32).clamp(1, 8 * side), ((h as f32 * f) as u32).clamp(1, 8 * side));
         let small = image::RgbaImage::from_raw(w, h, pixels.to_vec()).map(|i| image::imageops::thumbnail(&i, nw, nh).into_raw());
         if let Some(p) = small {
             self.ui.thumbs.insert(url, self.glyphs.thumbs.len() as u16);
@@ -331,6 +338,10 @@ impl Panel {
     pub fn hit(&self, x: f64, y: f64) -> Option<&Hit> {
         let (x, y) = (x as f32 / self.s, y as f32 / self.s);
         self.hits.iter().rev().find(|h| h.has(x, y))
+    }
+    /// what is open over the list
+    pub fn menu_hits(&self) -> &[Hit] {
+        &self.hits[self.over.min(self.hits.len())..]
     }
     /// is this place on something that is open over the list?
     pub fn in_menu(&self, x: f32, y: f32) -> bool {
@@ -592,7 +603,11 @@ impl Panel {
                 let [x, y, w, h] = if let Act::Delete(_) = h.act { [h.at[0] + h.at[2] / 2.0 - 11.0, h.at[1] + h.at[3] / 2.0 - 13.0, 22.0, 26.0] } else { h.at };
                 let r = if matches!(self.ui.ring, Some(Act::Icon(..) | Act::Play(_))) { h / 2.0 } else { 3.0 };
                 let mut pen = Pen::new(&mut self.glyphs);
-                pen.rim([x - 1.0, y - 1.0, w + 2.0, h + 2.0], [r + 1.0; 4], 2.0, BLACK);
+                if h > 2.0 * r + 0.5 { pen.rim([x - 1.0, y - 1.0, w + 2.0, h + 2.0], [r + 1.0; 4], 2.0, BLACK) } else {
+                    // around a sign: black, and white outside
+                    pen.ring(x + r, y + r, r + 1.0, 1.0, WHITE);
+                    pen.ring(x + r, y + r, r, 1.0, BLACK);
+                }
                 pen.draw(s, &mut out);
             }
             // the lower line of the chosen one, on whole pixels
@@ -800,9 +815,10 @@ impl Panel {
         let anchor = match &self.ui.menu {
             Some(Menu::Style(id, c)) => doc.find(id).and_then(|i| {
                 let act = Act::Icon(id.clone(), *c);
-                self.hits.iter().find(|h| h.act == act).map(|h| [h.at[0] + 14.5, h.at[1] + 14.5]).or_else(|| self.row_at(doc, i).map(|r| [18.5, r[0] + 29.0]))
+                let _ = i;
+                self.hits.iter().find(|h| h.act == act).map(|h| [h.at[0] + 14.5, h.at[1] + 14.5])
             }),
-            Some(Menu::Modes(id)) => doc.find(id).and_then(|i| self.row_at(doc, i)).map(|r| [18.5, r[0] + 59.5]),
+            Some(Menu::Modes(id)) => self.hits.iter().find(|h| h.act == Act::Play(id.clone())).map(|h| [h.at[0] + 14.5, h.at[1] + 14.5]),
             Some(Menu::Numbers(id, which)) => self.hits.iter().find(|h| h.act == Act::Numbers(id.clone(), *which)).map(|h| [h.at[0] + if *which < 2 { 8.0 } else { h.at[2] - 10.0 }, h.at[1] + h.at[3]]),
             Some(Menu::Fitting(id, which)) => {
                 let act = if *which == 3 { Act::Icon(id.clone(), crate::below::FITTED) } else { Act::Fitting(id.clone(), *which) };
@@ -811,12 +827,32 @@ impl Panel {
             Some(Menu::Plus) => self.hits.iter().find(|h| h.act == Act::Plus).map(|h| [h.at[0], h.at[1]]),
             _ => Some([0.0, 0.0]),
         };
+        // a sign that is moved out of sight takes its menu with it
+        if anchor.is_none() && matches!(self.ui.menu, Some(Menu::Style(..) | Menu::Modes(_))) {
+            (self.ui.menu, self.ui.stop) = (None, None);
+        }
         self.over = self.hits.len();
         let mut pen = Pen::new(&mut self.glyphs);
         if let (Some(menu), Some(at)) = (self.ui.menu.clone(), anchor) {
             match menu {
                 Menu::Fitting(id, which) => crate::below::fitting(&mut pen, &self.ui, g, doc, &id, which, [at[0], at[1], room[0], room[1]], window),
                 menu => crate::menus::menu(&mut pen, &mut self.ui, g, doc, menu, at, window),
+            }
+            // what the keys work
+            if let Some(h) = self.ui.stop.as_ref().filter(|s| s.1).and_then(|s| pen.hits.iter().find(|h| h.name == s.0 || &*s.0 == FIRST && h.act != Act::Nothing)).cloned() {
+                let ([x, y, w, h], act) = (h.at, h.act);
+                let path = match &act { Act::Put(_, p, _) => *p, _ => "" };
+                let last = path.rsplit('/').next().unwrap_or("");
+                match last {
+                    "pointOutline" | "suppressTextOutline" | "foreground" | "draggable" => pen.rim([x - 4.0, y - 4.0, 25.6, 25.6], [7.0; 4], 2.0, BLUE),
+                    "lines" | "points" | "fill" | "showLabel" | "enabled" => pen.rim([x - 5.0, y - 5.0, w + 10.0, h + 10.0], [0.0; 4], 2.0, BLUE),
+                    "dragMode" if w == 40.0 => pen.rim([x - 5.0, y - 5.0, w + 10.0, h + 10.0], [0.0; 4], 2.0, BLUE),
+                    "labelOrientation" => pen.ring(x + 13.0, y + 13.0, 14.0, 1.0, BLACK),
+                    "opacity" | "dragMode" => pen.ring(x + 14.5, y + 14.5, 15.5, 1.0, BLACK),
+                    "colorLatex" => pen.rim([x - 2.0, y - 2.0, w + 4.0, h + 4.0], [0.0; 4], 2.0, faint(BLUE, 0.5)),
+                    _ if matches!(act, Act::PutAll(..)) => pen.rim([x - 2.0, y - 2.0, w + 4.0, h + 4.0], [0.0; 4], 2.0, faint(BLUE, 0.5)),
+                    _ => pen.rim([x - 1.0, y - 1.0, w + 2.0, h + 2.0], [4.0; 4], 2.0, BLACK),
+                }
             }
         }
         if let Some((text, at, below)) = self.ui.tip.clone() {

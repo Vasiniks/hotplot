@@ -57,7 +57,7 @@ export async function steps(d, script, out) {
   const p = d.page, m = p.mouse, answers = [];
   const place = async t => { if (Array.isArray(t)) return t; const at = await p.evaluate(n => named(n), t); if (!at) throw new Error(`nothing is called ${t}`); return at; };
   for (const s of script) {
-    if (s.press !== undefined) { const [x, y] = await place(s.press); await m.move(x, y); await m.click(x, y, { clickCount: s.times || 1, button: s.button || 'left' }); }
+    if (s.press !== undefined) { const [x, y] = await place(s.press); await m.move(x, y); if (s.shift) await p.keyboard.down('Shift'); await m.click(x, y, { clickCount: s.times || 1, button: s.button || 'left' }); if (s.shift) await p.keyboard.up('Shift'); }
     else if (s.hold !== undefined) { const [x, y] = await place(s.hold); await m.move(x, y); await m.down(); await p.waitForTimeout(s.for || 1000); await m.up(); }
     else if (s.move !== undefined) { const [x, y] = await place(s.move); await m.move(x, y); }
     else if (s.mouse) { const from = await place(s.mouse[0]); await m.move(...from); await m.down(); for (const q of s.mouse.slice(1)) { await m.move(...await place(q), { steps: s.steps || 4 }); if (s.slow) await p.waitForTimeout(s.slow); } if (!s.held) await m.up(); }

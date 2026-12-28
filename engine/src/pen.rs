@@ -47,7 +47,7 @@ impl Place {
     }
     /// text as it is, not a formula
     pub fn plain(&self) -> bool {
-        matches!(&*self.path, "text" | "title" | "name" | "label" | "clickableInfo/description" | "graph/xAxisLabel" | "graph/yAxisLabel" | "randomSeed")
+        matches!(&*self.path, "text" | "title" | "name" | "label" | "description" | "clickableInfo/description" | "graph/xAxisLabel" | "graph/yAxisLabel" | "randomSeed")
     }
 }
 
@@ -112,6 +112,8 @@ pub enum Act {
     PutAll(Id, Vec<(&'static str, Json)>),
     ZoomFit(Id),
     Regression(Id),
+    /// a picture that can be moved, or no longer
+    Draggable(Id),
     PlotResiduals(Id),
     /// the paper shows what is left over
     FitResiduals(Id),
@@ -147,6 +149,10 @@ pub enum Act {
     Found(Id),
     CloseSearch,
     Keys,
+    /// the word "index" goes into what a click does
+    Index(Id),
+    /// another picture for a state of this one: "hoveredImage"
+    State(Id, &'static str),
 }
 
 impl Act {
@@ -155,7 +161,7 @@ impl Act {
         use Act::*;
         match self {
             Warning(i) | Wrong(i, _) | Diagram(i) | Row(i) | Grip(i) | Icon(i, _) | Caret(i) | Delete(i) | Duplicate(i) | MakeTable(i) | Picture(i) | Track(i, ..) | Knob(i, ..) | Play(i) | Modes(i) | Faster(i, _) | Limits(i) | AddSlider(i, _) | Run(i) | Put(i, ..)
-            | PutAll(i, _) | ZoomFit(i) | Regression(i) | PlotResiduals(i) | FitResiduals(i) | Export(i, _) | Numbers(i, _) | Edit(i) | Fitting(i, _) | Fitted(i, _) | Column(i, _) | MoreValues(i) | Found(i) => Some(i),
+            | PutAll(i, _) | ZoomFit(i) | Regression(i) | Draggable(i) | PlotResiduals(i) | FitResiduals(i) | Export(i, _) | Numbers(i, _) | Edit(i) | Fitting(i, _) | Fitted(i, _) | Column(i, _) | MoreValues(i) | Found(i) | Index(i) | State(i, _) => Some(i),
             _ => None,
         }
     }
@@ -186,6 +192,8 @@ pub struct Hit {
     pub cursor: Cursor,
     /// shown when the mouse rests here
     pub tip: &'static str,
+    /// of buttons of which one is chosen: how many they are, how many stand in a line, and whether it is this one
+    pub one: Option<(usize, usize, bool)>,
 }
 impl Hit {
     pub fn has(&self, x: f32, y: f32) -> bool {
@@ -365,7 +373,10 @@ impl<'a> Pen<'a> {
             Act::Matrix(..) => Cursor::Move,
             _ => Cursor::Hand,
         };
-        self.hits.push(Hit { at, act, name: name.into(), cursor, tip: "" });
+        self.hits.push(Hit { at, act, name: name.into(), cursor, tip: "", one: None });
+    }
+    pub fn one_of(&mut self, all: usize, line: usize, chosen: bool) {
+        if let Some(h) = self.hits.last_mut() { h.one = Some((all, line, chosen)) }
     }
     pub fn tip(&mut self, tip: &'static str) {
         if let Some(h) = self.hits.last_mut() {
@@ -387,12 +398,12 @@ impl<'a> Pen<'a> {
         self.round(at, 3.0, if hover { rgb(36, 90, 176) } else { BLUE });
     }
     /// the switch at the right of a menu's title: 40 x 24
-    pub fn switch(&mut self, x: f32, y: f32, on: bool) {
+    pub fn switch(&mut self, x: f32, y: f32, on: bool, over: bool) {
         self.round([x + 5.0, y + 7.0, 30.0, 10.0], 5.0, grey(221));
         let knob = x + if on { 17.0 } else { 5.0 };
         self.shadow([knob, y + 5.0, 18.0, 18.0], 9.0, 2.0, ink(0.2));
         self.shadow([knob, y + 3.0, 18.0, 18.0], 9.0, 3.0, ink(0.2));
-        self.disc(knob + 9.0, y + 12.0, 9.0, grey(if on { 102 } else { 245 }));
+        self.disc(knob + 9.0, y + 12.0, 9.0, grey(match (on, over) { (true, false) => 102, (true, true) => 85, (false, false) => 245, _ => 238 }));
     }
     /// a box to tick, so wide
     pub fn check(&mut self, x: f32, y: f32, w: f32, on: bool) {
@@ -417,11 +428,11 @@ impl<'a> Pen<'a> {
                 }
             }
             Some((false, t)) => {
-                for k in 0..12 {
+                for k in 0..8 {
                     let k = k as f32;
-                    self.rect([x + t - 12.0 + k, y - k, 24.0 - 2.0 * k, 1.0], WHITE);
-                    self.rect([x + t - 12.0 + k, y - k - 1.0, 1.0, 1.0], grey(187));
-                    self.rect([x + t + 11.0 - k, y - k - 1.0, 1.0, 1.0], grey(187));
+                    self.rect([x + t - 8.0 + k, y - k, 16.0 - 2.0 * k, 1.0], WHITE);
+                    self.rect([x + t - 8.0 + k, y - k - 1.0, 1.0, 1.0], grey(187));
+                    self.rect([x + t + 7.0 - k, y - k - 1.0, 1.0, 1.0], grey(187));
                 }
             }
             None => {}

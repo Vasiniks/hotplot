@@ -49,6 +49,8 @@ pub enum Ink {
     Shadow { w: f32, h: f32, r: f32, blur: f32 },
     /// a small picture in a circle, by its number in `thumbs`; its middle is the place
     Thumb { which: u16, size: f32 },
+    /// the same in a square with round corners, by its upper left one
+    Tile { which: u16, size: f32 },
     /// drawn as wide and high as asked for; its upper left corner is the place (that of an integral: its foot)
     Stretched { shape: Shape, w: f32, h: f32 },
     /// What comes after it is cut to this width from the place on, and fades out over so much at its sides.
@@ -365,7 +367,7 @@ impl Glyphs {
         } else if key.font == SHADOWS {
             boxes::shadow(size, key.tall as f32 / 4.0)
         } else if key.font == THUMBS {
-            self.thumbs.get(key.glyph as usize).and_then(|(w, h, p)| boxes::thumb(*w, *h, p, size))
+            self.thumbs.get(key.glyph as usize).and_then(|(w, h, p)| boxes::thumb(*w, *h, p, size, part * 4.0))
         } else {
             let f = font(key.font)?;
             let s = size / f.units_per_em().unwrap_or(1000.0);
@@ -436,6 +438,10 @@ impl Glyphs {
                 Ink::Thumb { which, size } => {
                     let size = (size * s).round();
                     (Key { font: THUMBS, glyph: which, size: (size * 4.0) as u16, part: 0, tall: 64 }, (mx - size / 2.0).round(), (my - size / 2.0).round())
+                }
+                Ink::Tile { which, size } => {
+                    let side = (size * s).round();
+                    (Key { font: THUMBS, glyph: which, size: (side * 4.0) as u16, part: (10.0 * s) as u8, tall: 64 }, mx.round(), my.round())
                 }
                 Ink::Letter { face, c, size, tall } => {
                     let (font, glyph, _) = find(face, c);

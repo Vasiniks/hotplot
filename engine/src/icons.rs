@@ -53,6 +53,7 @@ icons! {
     CurveDotted ("parametric-dotted") "f O2 65 5.6 O12.7 53 5.6 O19.7 38 5.6 O30.3 26.3 5.6 O41 38 5.6 O48 53 5.6 O58.7 65 5.6 O69.3 53 5.6 O76.3 38 5.6 O87 26 5.6"
     CurveFilled ("parametric-filled") "f M5.5 62 L8 60 C17 45 21 26 30 26 C40 26 48 65 59 65 C68 65 72 46 78 34 C80 31 84 31 84 35 C84.5 75 74 88.5 46 88.5 C20 88.5 7 78 5.5 62 Z"
     LinesSolid ("lines-solid") "s7.3 M21 71 L29 30 L54 57 L70 19"
+    LinesPoints ("lines-points") "s7.3 M20.7 71 L29.5 32 L55 56 L69 20|f O28.5 32 9.5 O69 20 9.5 O55 56 9.5 O20.7 71 9.5"
     LineSolid ("line-solid") "s10.6 M13.3 77 L76.7 13.7"
     LineDashed ("line-dashed") "s10.6 M13.3 77 L22.5 67.5 M40 51.5 L52 39.5 M66.5 24 L76.7 13.7"
     LineDotted ("line-dotted") "f O13.3 77 5.6 O26 64.5 5.6 O38.6 51.8 5.6 O51.2 39.2 5.6 O64 26.5 5.6 O76.6 14 5.6"

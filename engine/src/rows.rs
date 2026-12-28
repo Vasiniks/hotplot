@@ -153,7 +153,8 @@ impl Row<'_, '_> {
                     if let Some(&which) = self.ui.thumbs.get(self.json()["image_url"].as_str().unwrap_or("")) {
                         self.pen.mark(x, y, Ink::Thumb { which, size: 29.0 }, WHITE);
                     }
-                    self.pen.ring(x, y, 14.5, 1.0, ink(0.2));
+                    self.pen.ring(x, y, 14.5, 1.0, ink(0.15));
+                    self.pen.ring(x, y, 13.5, 1.0, ink(0.06));
                 }
                 self.pen.hit(hot, Act::Icon(id.clone(), 0), show);
             }
@@ -254,8 +255,8 @@ impl Row<'_, '_> {
                 Icon::Histogram => first(self, Icon::HistogramFilled, c),
                 Icon::Bell if self.json()["cdf"]["show"] == true || self.json()["fill"] == true => first(self, Icon::BellFilled, c),
                 Icon::Polygon | Icon::PolygonDashed | Icon::PolygonDotted if self.json()["fill"] != false => first(self, Icon::PolygonFilled, c),
-                Icon::PolygonFilled => return first(self, icon, c),
-                Icon::Points if self.json()["lines"] == true => self.pen.icon(Icon::LinesSolid, 23.8, x, y, c),
+                Icon::PolygonFilled | Icon::CurveFilled => return first(self, icon, c),
+                Icon::Curve | Icon::CurveDashed | Icon::CurveDotted if self.json()["fill"] == true => first(self, Icon::CurveFilled, c),
                 _ => {}
             }
             if size == 35.0 { self.pen.mark(x, y, Ink::InCircle { icon }, c) } else { self.pen.icon(icon, size, x, y, c) }
@@ -466,6 +467,9 @@ impl Row<'_, '_> {
             if icon > 0.0 {
                 let col = col.unwrap();
                 let color = col["color"].as_str().and_then(color_of).unwrap_or(BLACK);
+                if let Some(sign) = match col["dragMode"].as_str() { Some("X") => Some(Icon::MoveAcross), Some("Y") => Some(Icon::MoveUpDown), Some("XY") => Some(Icon::Move), _ => None } {
+                    self.pen.icon(sign, 13.0, x0 + mw + 13.0, top + 20.0, faint(color, 0.5));
+                }
                 let (cx, cy) = (at + 20.5, top + 20.5);
                 let wrong = says.get(c).and_then(|s| s.error.clone());
                 if let Some(t) = wrong {
@@ -473,7 +477,7 @@ impl Row<'_, '_> {
                     self.pen.hit([cx - 14.5, cy - 14.5, 29.0, 29.0], Act::Wrong(self.id.clone(), t.into()), "Error");
                 } else if col["hidden"] == true { self.hidden(cx, cy) } else {
                     let lines = col["lines"] == true;
-                    self.colored(cx, cy, color, Some(if lines && col["points"] == false { (Icon::LinesSolid, 35.0) } else { (Icon::Points, 23.8) }), false);
+                    self.colored(cx, cy, color, Some((if !lines { Icon::Points } else if col["points"] == false { Icon::LinesSolid } else { Icon::LinesPoints }, 23.8)), false);
                 }
                 if says.get(c).is_none_or(|s| s.error.is_none()) {
                     self.pen.hit([cx - 14.5, cy - 14.5, 29.0, 29.0], Act::Icon(self.id.clone(), c), if col["hidden"] == true { "Show Column" } else { "Hide Column" });
@@ -692,6 +696,10 @@ impl Row<'_, '_> {
             // a condition fills
             let area = c.parts.iter().any(|p| p.1 != crate::parse::Cmp::Eq) || c.polar_area;
             if hidden { return Mark::Hidden }
+            let path = c.shape == crate::curves::Shape::Path;
+            if !area && e["lines"] == false {
+                return if path && e["fill"] == true { Mark::Color(color, Icon::CurveFilled, 35.0) } else { Mark::Hidden };
+            }
             return if area { Mark::Color(color, Icon::ShadeLine, 35.0) } else { Mark::Color(color, style(Icon::Curve, Icon::CurveDashed, Icon::CurveDotted), 35.0) };
         }
         let ty = self.ty();
@@ -706,8 +714,10 @@ impl Row<'_, '_> {
                     Some("TRIANGLE") => Icon::PointTriangle, Some("DIAMOND") => Icon::PointDiamond, Some("STAR") => Icon::PointStar, _ => Icon::Point,
                 }, 26.25),
             },
+            Some(Ty::Points) if e["lines"] != true && e["points"] == false => Mark::Hidden,
+            Some(Ty::Polygon | Ty::Polygons | Ty::Segment | Ty::Segments) if e["lines"] == false && e["fill"] == false => Mark::Hidden,
             Some(Ty::Points) if e["lines"] == true && e["points"] == false => Mark::Color(color, Icon::LinesSolid, 23.8),
-            Some(Ty::Points) => Mark::Color(color, Icon::Points, 23.8),
+            Some(Ty::Points) => Mark::Color(color, if e["lines"] == true { Icon::LinesPoints } else { Icon::Points }, 23.8),
             Some(Ty::Polygon | Ty::Polygons | Ty::Segment | Ty::Segments) if e["lines"] == false => Mark::Color(color, Icon::PolygonFilled, 35.0),
             Some(Ty::Polygon | Ty::Polygons | Ty::Segment | Ty::Segments) => Mark::Color(color, style(Icon::Polygon, Icon::PolygonDashed, Icon::PolygonDotted), 35.0),
             Some(Ty::Action) => Mark::Action,
@@ -1060,13 +1070,19 @@ pub fn plain(pen: &mut Pen, ui: &mut Ui, _doc: &Doc, place: Place, text: &str, o
     let mut focus = ui.focus.take();
     let on = ui.blink;
     let note = &*place.path == "text";
+    // lines in a box, moved so that the cursor is seen
+    let boxed = &*place.path == "description";
     let mut shown = Line::new(text);
     let here = focus.as_mut().filter(|f| f.place == place);
     let focused = here.is_some();
-    let mut scroll = 0.0;
+    let (mut scroll, mut down) = (0.0, 0.0);
     let line = match here {
         Some(Focus { edit: Edit::Plain(l), scroll: s, .. }) => {
-            if !note {
+            if boxed {
+                let (_, c, _) = l.lay(pen.g, size, high, room);
+                *s = s.min(c[1]).max(c[1] - high).max(0.0);
+                down = *s;
+            } else if !note {
                 l.lay(pen.g, size, high, 1e6);
                 let at = pen.g.width(Face::Plain, &l.text[..l.at], size);
                 *s = s.min(at).max(at + 2.0 - room).max(0.0);
@@ -1076,14 +1092,17 @@ pub fn plain(pen: &mut Pen, ui: &mut Ui, _doc: &Doc, place: Place, text: &str, o
         }
         _ => &mut shown,
     };
-    let (lines, cursor, chosen) = line.lay(pen.g, size, high, if note { room } else { 1e6 });
+    let (lines, cursor, chosen) = line.lay(pen.g, size, high, if note || boxed { room } else { 1e6 });
+    let y = y - down;
     let text = line.text.clone();
     ui.focus = focus;
     pen.hit(hit, Act::Field(place, [x - scroll, y], size), name);
     if text.is_empty() {
         pen.line(or, size, grey(117), x, y, high);
     }
-    if !note {
+    if boxed {
+        pen.frame(Some([x - 1.0, y + down - 4.0, room + 2.0, 2.0 * high + 6.0]));
+    } else if !note {
         pen.frame(Some([x - 1.0, y - 4.0, room + 1.0, high + 8.0]));
     }
     for c in chosen {
@@ -1288,6 +1307,10 @@ pub fn trouble(g: &mut Graph, i: usize, used: &mut Vec<(u32, bool)>) -> Option<T
             return None;
         }
         let says = g.says(i);
+        // (1<2: Desmos has nothing to say about it)
+        if what == "a curve or an area" && says.error.is_none() && g.items[i].json["latex"].as_str().is_some_and(|l| !l.contains(['x', 'y']) && !l.contains("theta") && !l.contains("r=")) {
+            return None;
+        }
         return Some(match says.error {
             Some(text) => Trouble { text, names: says.offers },
             None => Trouble { text: format!("The engine doesn't draw this yet ({what})."), names: vec![] },

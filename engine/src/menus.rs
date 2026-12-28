@@ -118,7 +118,7 @@ pub fn search(pen: &mut Pen, ui: &mut Ui, text: &str, y: f32, w: f32) {
 pub fn menu(pen: &mut Pen, ui: &mut Ui, g: &mut Graph, doc: &Doc, which: Menu, at: [f32; 2], window: [f32; 2]) {
     match which {
         Menu::Plus => plus(pen, ui, doc, at),
-        Menu::Modes(id) => modes(pen, ui, doc, id, at),
+        Menu::Modes(id) => modes(pen, ui, doc, id, at, window),
         Menu::Fitting(..) => {}
         Menu::Numbers(id, which) => if let Some(i) = doc.find(&id) { crate::below::numbers(pen, ui, g, &id, i, which, at, window) },
         Menu::Settings => settings(pen, ui, g, doc, window),
@@ -126,16 +126,33 @@ pub fn menu(pen: &mut Pen, ui: &mut Ui, g: &mut Graph, doc: &Doc, which: Menu, a
         Menu::Ask => ask(pen, ui, window),
         Menu::Style(id, column) => {
             // written once to learn how high it is, then where it fits
-            let marks = pen.marks.len();
-            let hits = pen.hits.len();
-            let frames = pen.frames.len();
-            let (w, h) = style(pen, ui, g, doc, &id, column, at[0] + 21.5, 0.0);
+            let (marks, hits, frames) = (pen.marks.len(), pen.hits.len(), pen.frames.len());
+            let (w, all) = style(pen, ui, g, doc, &id, column, 0.0, 0.0);
             pen.marks.truncate(marks);
             pen.hits.truncate(hits);
             pen.frames.truncate(frames);
-            let y = (at[1] - 19.5).min(window[1] - h - 5.0).max(5.0);
-            pen.popover([at[0] + 21.5, y, w, h], Some((true, (at[1] - y).clamp(14.0, h - 14.0))));
-            style(pen, ui, g, doc, &id, column, at[0] + 21.5, y);
+            // no higher than the window; the rest is moved into sight
+            let h = all.min((window[1] - 55.0).max(60.0));
+            // beside the sign, or below that of a column
+            let table = doc.find(&id).is_some_and(|i| doc.kind(i) == "table");
+            let (x, y) = if table { (at[0] - 19.0, (at[1] + 21.5).min(window[1] - h - 4.0)) } else { (at[0] + 21.5, if all > h { 4.0 } else { (at[1] - 19.0).min(window[1] - h - 49.0) }) };
+            let (x, y) = (x.min(window[0] - w - 4.0).max(4.0), y.max(4.0));
+            pen.popover([x, y, w, h], Some(if table { (false, at[0] - x) } else { (true, at[1] - y) }).filter(|a| a.1 > 0.0 && a.1 < if table { w } else { h + 8.0 }));
+            ui.menu_room = (all - h).max(0.0);
+            ui.menu_off = ui.menu_off.clamp(0.0, ui.menu_room);
+            let (hits, frames) = (pen.hits.len(), pen.frames.len());
+            let seen = [x + 1.0, y + 1.0, w - 2.0, h - 2.0];
+            if ui.menu_room > 0.0 { pen.frame(Some(seen)) }
+            style(pen, ui, g, doc, &id, column, x, y - ui.menu_off);
+            if ui.menu_room > 0.0 {
+                let both = |r: Rect| { let (a, b) = (r[0].max(seen[0]), r[1].max(seen[1])); [a, b, ((r[0] + r[2]).min(seen[0] + seen[2]) - a).max(0.0), ((r[1] + r[3]).min(seen[1] + seen[3]) - b).max(0.0)] };
+                for f in &mut pen.frames[frames..] { f.1 = Some(f.1.map_or(seen, both)) }
+                pen.frame(None);
+                for h in &mut pen.hits[hits..] { h.at = both(h.at) }
+                // how far it was moved
+                let long = (h - 4.0) * h / all;
+                pen.round([x + w - 9.0, y + 2.0 + (h - 4.0 - long) * ui.menu_off / ui.menu_room, 6.0, long], 3.0, ink(0.3));
+            }
         }
     }
 }
@@ -168,7 +185,7 @@ fn plus(pen: &mut Pen, ui: &Ui, doc: &Doc, at: [f32; 2]) {
 
 /// buttons side by side of which one is chosen
 #[allow(clippy::too_many_arguments)]
-fn segments(pen: &mut Pen, ui: &Ui, x: f32, y: f32, w: f32, h: f32, all: &[(Icon, f32, &str, Act, bool)]) {
+fn segments(pen: &mut Pen, ui: &Ui, x: f32, y: f32, w: f32, h: f32, dark: Color, all: &[(Icon, f32, &str, Act, bool)]) {
     let last = all.len() - 1;
     let round = |k: usize| { let (a, b) = (if k == 0 { 3.0 } else { 0.0 }, if k == last { 3.0 } else { 0.0 }); [a, b, b, a] };
     for (k, (icon, size, name, act, on)) in all.iter().enumerate() {
@@ -179,8 +196,9 @@ fn segments(pen: &mut Pen, ui: &Ui, x: f32, y: f32, w: f32, h: f32, all: &[(Icon
             pen.corners(at, round(k), ink(0.05));
         }
         pen.rim(at, round(k), 1.0, grey(187));
-        pen.icon(*icon, *size, at[0] + w / 2.0, y + h / 2.0, if *on { BLUE } else { grey(148) });
+        pen.icon(*icon, *size, at[0] + w / 2.0, y + h / 2.0, if *on { BLUE } else { dark });
         pen.hit(at, act.clone(), *name);
+        pen.one_of(all.len(), all.len(), *on);
     }
     if let Some(k) = all.iter().position(|a| a.4) {
         pen.rim([x + (w - 1.0) * k as f32, y, w, h], round(k), 1.0, BLUE);
@@ -204,6 +222,7 @@ fn words(pen: &mut Pen, ui: &Ui, x: f32, y: f32, h: f32, size: f32, all: &[(&str
         pen.rim(r, round(k), 1.0, grey(187));
         pen.middle(word, size, if *on { BLUE } else { ink(0.85) }, r);
         pen.hit(r, act.clone(), *name);
+        pen.one_of(all.len(), all.len(), *on);
         at += w - 1.0;
     }
     if let Some((r, c)) = chosen {
@@ -212,15 +231,16 @@ fn words(pen: &mut Pen, ui: &Ui, x: f32, y: f32, h: f32, size: f32, all: &[(&str
     at
 }
 
-fn modes(pen: &mut Pen, ui: &Ui, doc: &Doc, id: Id, at: [f32; 2]) {
+fn modes(pen: &mut Pen, ui: &Ui, doc: &Doc, id: Id, at: [f32; 2], window: [f32; 2]) {
     let Some(i) = doc.find(&id) else { return };
     let s = &doc.list[i]["slider"];
-    let (x, y) = (at[0] + 24.5, at[1] - 19.5);
-    pen.popover([x, y, 143.0, 134.0], Some((true, 19.5)));
+    let h = 134.0;
+    let (x, y) = (at[0] + 24.5, (at[1] - 19.0).min(window[1] - h - 49.0).max(4.0));
+    pen.popover([x, y, 143.0, h], Some((true, at[1] - y)));
     pen.line("Animation Mode", 16.0, grey(102), x + 13.0, y + 13.0, 18.0);
     let mode = s["loopMode"].as_str().unwrap_or("");
     let one = |icon: Icon, name: &'static str, m: &str| (icon, 16.0, name, Act::Put(id.clone(), "slider/loopMode", if m.is_empty() { Json::Null } else { json!(m) }), mode == m);
-    segments(pen, ui, x + 13.0, y + 36.0, 30.0, 26.0, &[one(Icon::LoopBothWays, "Loop forwards and backwards", ""), one(Icon::LoopOneWay, "Repeat in one direction", "LOOP_FORWARD"),
+    segments(pen, ui, x + 13.0, y + 36.0, 30.0, 26.0, ink(0.85), &[one(Icon::LoopBothWays, "Loop forwards and backwards", ""), one(Icon::LoopOneWay, "Repeat in one direction", "LOOP_FORWARD"),
         one(Icon::PlayOnce, "Play once", "PLAY_ONCE"), one(Icon::PlayOn, "Play indefinitely", "PLAY_INDEFINITELY")]);
     pen.line("Speed", 16.0, grey(102), x + 13.0, y + 72.0, 18.0);
     for (dx, faster, name) in [(13.0, false, "Animate Slower"), (84.0, true, "Animate Faster")] {
@@ -253,6 +273,24 @@ enum Draws {
     Picture,
     Column,
     Folder,
+    /// a line that can be filled: (t, t^2)
+    Path,
+    /// a distribution with its curve, one with dots
+    Bell,
+    Chances,
+    /// a histogram or box plot: only colours
+    Bars,
+    Dots,
+}
+/// the words of a plot's or distribution's name
+pub fn plot_name(g: &Graph, i: usize) -> Option<String> {
+    let item = &g.items[i];
+    let d = item.def.filter(|&d| g.defs[d as usize].params.is_none())?;
+    match g.defs[d as usize].ast.as_deref() {
+        Some(crate::parse::Ast::Extra(f, _)) => Some(crate::extra::ALL[*f as usize].name.to_string()),
+        Some(crate::parse::Ast::Foreign(n, _)) if item.kind == crate::graph::Kind::Plot => Some(n.clone()),
+        _ => None,
+    }
 }
 fn draws(g: &mut Graph, doc: &Doc, i: usize) -> Option<Draws> {
     match doc.kind(i) {
@@ -263,7 +301,14 @@ fn draws(g: &mut Graph, doc: &Doc, i: usize) -> Option<Draws> {
         _ => return None,
     }
     if let Some(c) = &g.items[i].curve {
-        return Some(if c.parts.iter().any(|p| p.1 != Cmp::Eq) || c.polar_area { Draws::Area } else { Draws::Line });
+        return Some(if c.parts.iter().any(|p| p.1 != Cmp::Eq) || c.polar_area { Draws::Area } else if c.shape == crate::curves::Shape::Path { Draws::Path } else { Draws::Line });
+    }
+    match plot_name(g, i).as_deref() {
+        Some("histogram" | "boxplot") => return Some(Draws::Bars),
+        Some("dotplot") => return Some(Draws::Dots),
+        Some("binomialdist" | "poissondist" | "geodist" | "discretedist") => return Some(Draws::Chances),
+        Some(n) if n.ends_with("dist") => return Some(Draws::Bell),
+        _ => {}
     }
     let d = g.items[i].def?;
     g.ready(d);
@@ -280,8 +325,10 @@ pub fn parts(g: &mut Graph, doc: &Doc, i: usize) -> &'static [(&'static str, boo
         Some(Draws::Line) => &[("lines", true)],
         // the area is always there
         Some(Draws::Area) => &[("lines", true), ("", true)],
+        Some(Draws::Path) => &[("lines", true), ("fill", false)],
         Some(Draws::Shape) => &[("lines", true), ("fill", true)],
-        Some(Draws::Point) => &[("points", true)],
+        Some(Draws::Bell) => &[("lines", true)],
+        Some(Draws::Point | Draws::Dots) => &[("points", true)],
         Some(Draws::Points | Draws::Column) => &[("points", true), ("lines", false)],
         _ => &[("", true)],
     }
@@ -308,6 +355,8 @@ struct Sheet<'a, 'p, 'g> {
     x: f32,
     y: f32,
     w: f32,
+    /// the colours stand already
+    colored: bool,
 }
 /// paths that are the same in every menu live as long as the program does
 fn path(base: &str, key: &str) -> &'static str {
@@ -332,13 +381,23 @@ impl Sheet<'_, '_, '_> {
     }
     /// a heading with a switch; on: what a press puts
     fn title(&mut self, text: &str, on: Option<(bool, Act, &str)>) {
-        self.pen.line(text, 16.0, BLACK, self.x + 11.0, self.y + 10.0, 18.0);
+        self.heading(text, BLACK, on);
+    }
+    fn heading(&mut self, text: &str, color: Color, on: Option<(bool, Act, &str)>) {
+        self.pen.line(text, 16.0, color, self.x + 11.0, self.y + 9.0, 18.0);
         if let Some((on, act, name)) = on {
             let (x, y) = (self.x + self.w - 46.0, self.y + 6.0);
-            self.pen.switch(x, y, on);
+            self.pen.switch(x, y, on, self.ui.hover.as_ref() == Some(&act));
             self.pen.hit([x, y, 40.0, 24.0], act, name);
         }
         self.y += 28.0;
+    }
+    /// the colours stand below the first part that is shown; where nothing is there are none
+    fn after(&mut self, shown: bool, e: &Json, own: &[(String, Vec<Color>)]) {
+        if shown && !std::mem::replace(&mut self.colored, true) {
+            self.part();
+            self.colors(e, own);
+        }
     }
     fn put(&self, key: &str, v: Json) -> Act {
         Act::Put(self.id.clone(), path(self.base, key), v)
@@ -356,21 +415,25 @@ impl Sheet<'_, '_, '_> {
         }
         let on = self.ui.focused(&place.id, &place.path);
         field(self.pen, self.ui, place, &latex, 14.44, BLACK, x + 0.5, y + 9.8, 41.0, [x, y + 6.0, 42.0, 24.0], name);
-        self.pen.rect(if on { [x, y + 28.6, 42.0, 2.0] } else { [x, y + 29.6, 42.0, 1.0] }, if on { BLUE } else { ink(0.2) });
+        self.pen.rect(if on { [x, y + 27.6, 42.0, 2.0] } else { [x, y + 28.6, 42.0, 1.0] }, if on { BLUE } else { ink(0.2) });
         self.y += 31.6;
     }
-    fn lines(&mut self, e: &Json) {
+    /// (`styles`: whether it can be dashed: the edge of an area can't)
+    fn lines(&mut self, e: &Json, styles: bool) {
         let top = self.y;
         self.value(e, Icon::Opacity, "lineOpacity", "1", "Line Opacity");
         self.value(e, Icon::LineThickness, "lineWidth", "2.5", "Line Width");
         self.y += 3.0;
+        if !styles {
+            return self.y += 10.0;
+        }
         let now = e["lineStyle"].as_str().unwrap_or("SOLID");
         let one = |icon: Icon, name: &'static str, v: &str| (icon, 24.0, name, self.put("lineStyle", json!(v)), now == v);
         let all = [one(Icon::LineSolid, "Solid", "SOLID"), one(Icon::LineDashed, "Dashed", "DASHED"), one(Icon::LineDotted, "Dotted", "DOTTED")];
-        segments(self.pen, self.ui, self.x + self.w - 107.0, top + 8.0, 33.0, 30.0, &all);
+        segments(self.pen, self.ui, self.x + self.w - 108.0, top + 8.0, 33.0, 30.0, grey(148), &all);
         self.y += 10.0;
     }
-    fn colors(&mut self, e: &Json, own: &[(String, Color)]) {
+    fn colors(&mut self, e: &Json, own: &[(String, Vec<Color>)]) {
         let now = e["color"].as_str().unwrap_or("");
         let named = e["colorLatex"].as_str().unwrap_or("");
         let (x, y) = (self.x + 11.0, self.y + 10.0);
@@ -378,18 +441,26 @@ impl Sheet<'_, '_, '_> {
             let at = [x + 34.0 * k as f32, y, 30.0, 30.0];
             self.pen.round(at, 3.0, crate::scene::color_of(c).unwrap());
             if now == *c && named.is_empty() {
-                self.pen.icon(Icon::Check, 16.0, at[0] + 15.0, at[1] + 15.0, WHITE);
+                self.pen.icon(Icon::Check, 17.0, at[0] + 15.0, at[1] + 15.0, WHITE);
             }
             let act = Act::PutAll(self.id.clone(), vec![(path(self.base, "color"), json!(c)), (path(self.base, "colorLatex"), Json::Null)]);
             self.pen.hit(at, act, *name);
+            self.pen.one_of(PALETTE.len() + own.len(), PALETTE.len(), now == *c && named.is_empty());
         }
         for (k, (name, c)) in own.iter().enumerate() {
             let at = [x + 34.0 * (k % 6) as f32, y + 34.0 * (1 + k / 6) as f32, 30.0, 30.0];
-            self.pen.round(at, 3.0, *c);
+            // a list of colours side by side
+            let last = c.len() - 1;
+            let part = 30.0 / c.len() as f32;
+            for (n, c) in c.iter().enumerate() {
+                let (a, b) = (if n == 0 { 3.0 } else { 0.0 }, if n == last { 3.0 } else { 0.0 });
+                self.pen.corners([at[0] + part * n as f32, at[1], part, 30.0], [a, b, b, a], *c);
+            }
             if named == name {
-                self.pen.icon(Icon::Check, 16.0, at[0] + 15.0, at[1] + 15.0, WHITE);
+                self.pen.icon(Icon::Check, 17.0, at[0] + 15.0, at[1] + 15.0, WHITE);
             }
             self.pen.hit(at, self.put("colorLatex", json!(name)), name.as_str());
+            self.pen.one_of(PALETTE.len() + own.len(), PALETTE.len(), named == name);
         }
         self.y += 50.0 + 34.0 * own.len().div_ceil(6) as f32;
     }
@@ -410,31 +481,96 @@ fn style(pen: &mut Pen, ui: &mut Ui, g: &mut Graph, doc: &Doc, id: &Id, column: 
     let whole = (*doc.list[i]).clone();
     let e = if kind == Draws::Column { whole["columns"][column].clone() } else { whole.clone() };
     let own = own_colors(g);
-    let w = if kind == Draws::Picture { 187.0 } else { 222.0 };
+    // (a picture is dragged by the point its middle is called after)
+    let middle = (kind == Draws::Picture).then(|| middle_of(g, i)).flatten();
+    let drags = whole["draggable"] == true && middle.is_some();
+    let w = if kind != Draws::Picture { 222.0 } else if whole["clickableInfo"]["enabled"] == true || drags { 197.0 } else { 187.0 };
     let toggle = |key: &'static str, on: bool| Act::Put(id.clone(), path(&base, key), json!(!on));
-    let mut s = Sheet { pen, ui, id: id.clone(), base: &base, x, y: y + 1.0, w };
+    let mut s = Sheet { pen, ui, id: id.clone(), base: &base, x, y: y + 1.0, w, colored: false };
     let hidden = e["hidden"] == true;
-    let clickable = |s: &mut Sheet| {
-        let on = whole["clickableInfo"]["enabled"] == true;
+    // a click on one of many can ask which one it was
+    let many = match kind {
+        Draws::Points => true,
+        Draws::Shape => g.items[i].def.is_some_and(|d| matches!(g.defs[d as usize].ty, Ty::Polygons | Ty::Segments)),
+        Draws::Picture => g.items[i].parts.iter().any(|p| matches!(g.defs[p.1 as usize].ty, Ty::Nums | Ty::Points)),
+        _ => g.items[i].curve.as_ref().is_some_and(|c| c.parts.iter().any(|p| matches!(g.defs[p.0 as usize].ty, Ty::Nums | Ty::Points))),
+    };
+    let clicks = whole["clickableInfo"]["enabled"] == true;
+    let clickable = |s: &mut Sheet, g: &mut Graph| {
         s.part();
-        s.title("Clickable", Some((on, Act::Put(id.clone(), "clickableInfo/enabled", if on { Json::Null } else { json!(true) }), "make clickable")));
-        if on {
+        let title = if kind == Draws::Picture { grey(102) } else { BLACK };
+        s.heading("Clickable", title, Some((clicks, Act::Put(id.clone(), "clickableInfo/enabled", if clicks { Json::Null } else { json!(true) }), "make clickable")));
+        if clicks {
             let latex = whole["clickableInfo"]["latex"].as_str().unwrap_or("").to_string();
             let place = Place::new(id, "clickableInfo/latex");
-            s.pen.line("On click:", 14.4, grey(102), s.x + 11.0, s.y + 7.0, 16.0);
-            let (fx, y) = (s.x + 74.0, s.y + 2.0);
-            let room = s.w - 86.0;
+            s.pen.line("On click:", 14.4, grey(102), s.x + 11.0, s.y + 8.26, 16.0);
+            let (fx, y) = (s.x + 67.22, s.y + 8.0);
+            let room = s.w - 79.22;
             let on = s.ui.focused(id, "clickableInfo/latex");
-            field(s.pen, s.ui, place, &latex, SMALL, BLACK, fx + 2.0, y + 5.0, room - 4.0, [fx, y, room, 26.0], "On Click");
-            s.pen.rect(if on { [fx, y + 24.0, room, 2.0] } else { [fx, y + 25.0, room, 1.0] }, if on { BLUE } else { ink(0.2) });
-            s.y += 36.0;
-        } else {
-            s.y += 10.0;
+            field(s.pen, s.ui, place, &latex, 13.68, BLACK, fx + 2.0, y + 1.0, room - 4.0, [fx, y - 2.0, room, 24.0], "On Click");
+            let wrong = g.items[i].parts.iter().find(|p| p.0 == "click").copied().is_some_and(|p| { g.ready(p.1); g.defs[p.1 as usize].error.is_some() });
+            s.pen.rect(if on || wrong { [fx, y + 19.69, room, 2.0] } else { [fx, y + 20.69, room, 1.0] }, if on { BLUE } else if wrong { rgb(225, 88, 85) } else { ink(0.2) });
+            s.y += 30.69;
+            if many {
+                let top = s.y + 5.6;
+                let to = s.pen.line("Use ", 14.4, grey(80), s.x + 11.0, top, 17.0);
+                let at = [to, top + 0.4, 40.98, 17.0];
+                let act = Act::Index(id.clone());
+                let over = s.ui.hover.as_ref() == Some(&act);
+                s.pen.round(at, 4.0, if over { grey(238) } else { WHITE });
+                s.pen.rim(at, [4.0; 4], 1.0, grey(212));
+                s.pen.middle("index", 12.96, grey(69), at);
+                s.pen.hit(at, act, "index");
+                s.pen.line(" to reference the", 14.4, grey(80), to + 40.98, top, 17.0);
+                s.pen.line("clicked index in the list.", 14.4, grey(80), s.x + 11.0, top + 17.28, 17.0);
+                s.y += 39.56;
+            }
+            if kind == Draws::Picture {
+                // other pictures while the mouse is on it, and while it is pressed
+                let y = s.y + 27.0;
+                for (k, (word, key)) in [("Hovered", "hoveredImage"), ("Depressed", "depressedImage")].into_iter().enumerate() {
+                    let x = s.x + 16.0 + 75.0 * k as f32;
+                    let own = whole["clickableInfo"][key].as_str();
+                    let at = [x, y, 60.0, 60.0];
+                    s.pen.round(at, 10.0, WHITE);
+                    if let Some(&which) = s.ui.thumbs.get(own.or(e["image_url"].as_str()).unwrap_or("")) {
+                        s.pen.mark(x, y, crate::glyphs::Ink::Tile { which, size: 60.0 }, [1.0, 1.0, 1.0, if own.is_some() || k == 1 { 1.0 } else { 0.5 }]);
+                    }
+                    s.pen.rim(at, [10.0; 4], 1.0, ink(0.2));
+                    let act = Act::State(id.clone(), key);
+                    s.pen.hit(at, act, if own.is_some() { format!("Change {word} Image") } else { format!("Add {word} Image") });
+                    if own.is_some() {
+                        let (cx, cy) = (x + 59.5, y + 2.5);
+                        let act = Act::Put(id.clone(), if k == 0 { "clickableInfo/hoveredImage" } else { "clickableInfo/depressedImage" }, Json::Null);
+                        s.pen.disc(cx, cy, 12.5, faint(grey(102), if s.ui.hover.as_ref() == Some(&act) { 1.0 } else { 0.6 }));
+                        s.pen.icon(Icon::Clear, 14.0, cx, cy, WHITE);
+                        s.pen.hit([cx - 12.5, cy - 12.5, 25.0, 25.0], act, format!("Remove {word} Image"));
+                    }
+                    s.pen.middle(word, 14.4, grey(102), [x - 5.0, y + 63.0, 75.0, 16.0]);
+                }
+                s.y += 107.0;
+            }
         }
+        s.y += 10.0;
+    };
+    // what a reader of the screen says, for things that can be used
+    let described = |s: &mut Sheet| {
+        s.part();
+        let at = [s.x + 11.0, s.y + 10.0, s.w - 22.0, 43.19];
+        let on = s.ui.focused(id, "description");
+        let text = whole["description"].as_str().unwrap_or("").to_string();
+        s.pen.rim(at, [3.0; 4], if on { 2.0 } else { 1.0 }, if on { BLUE } else { grey(187) });
+        plain(s.pen, s.ui, doc, Place::new(id, "description"), &text, "Add screen reader label", 14.4, 16.0, at[0] + 8.0, at[1] + 7.0, at[2] - 16.0, at, "Add screen reader label");
+        // the corner a browser has there
+        for k in [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0] {
+            s.pen.rect([at[0] + at[2] - 11.0 + k, at[1] + at[3] - 5.0 - k, 1.0, 1.0], grey(120));
+            if k < 3.0 { s.pen.rect([at[0] + at[2] - 7.0 + k, at[1] + at[3] - 5.0 - k, 1.0, 1.0], grey(120)) }
+        }
+        s.y += 63.19;
     };
     match kind {
         Draws::Picture => {
-            s.title("Opacity", None);
+            s.heading("Opacity", grey(102), None);
             let now = e["opacity"].as_str().and_then(|o| o.parse::<f64>().ok()).unwrap_or(1.0);
             for (k, o) in [0.2, 0.4, 0.6, 0.8, 1.0].into_iter().enumerate() {
                 let (cx, cy) = (s.x + 25.5 + 34.0 * k as f32, s.y + 19.5);
@@ -442,7 +578,8 @@ fn style(pen: &mut Pen, ui: &mut Ui, g: &mut Graph, doc: &Doc, id: &Id, column: 
                 if let Some(&which) = s.ui.thumbs.get(e["image_url"].as_str().unwrap_or("")) {
                     s.pen.mark(cx, cy, crate::glyphs::Ink::Thumb { which, size: 29.0 }, [1.0, 1.0, 1.0, o as f32]);
                 }
-                s.pen.ring(cx, cy, 14.5, 1.0, ink(0.2));
+                s.pen.ring(cx, cy, 14.5, 1.0, ink(0.15));
+                s.pen.ring(cx, cy, 13.5, 1.0, ink(0.06));
                 if (now - o).abs() < 0.01 {
                     s.pen.icon(Icon::Check, 17.5, cx, cy, WHITE);
                 }
@@ -454,37 +591,54 @@ fn style(pen: &mut Pen, ui: &mut Ui, g: &mut Graph, doc: &Doc, id: &Id, column: 
             let front = e["foreground"] == true;
             s.tick("Place behind graphs", !front, Act::Put(id.clone(), "foreground", if front { Json::Null } else { json!(true) }));
             s.y += 5.0;
-            let drags = e["draggable"] == true;
-            s.tick("Draggable", drags, Act::Put(id.clone(), "draggable", if drags { Json::Null } else { json!(true) }));
+            if g.items[i].parts.iter().find(|p| p.0 == "center").is_none_or(|p| g.defs[p.1 as usize].ty == Ty::Point) {
+                s.tick("Draggable", drags, Act::Draggable(id.clone()));
+            } else {
+                s.y -= 5.0;
+            }
             s.y += 10.0;
-            clickable(&mut s);
+            clickable(&mut s, g);
+            if clicks || drags { described(&mut s) }
         }
-        Draws::Line | Draws::Area | Draws::Shape => {
+        Draws::Bars => s.colors(&e, &own),
+        Draws::Chances => {
+            s.colors(&e, &own);
+            distribution(&mut s, &e, "PMF");
+            clickable(&mut s, g);
+            if clicks { described(&mut s) }
+        }
+        Draws::Line | Draws::Area | Draws::Shape | Draws::Path | Draws::Bell => {
             let lines = !hidden && e["lines"] != false;
             let act = toggle("lines", lines);
             s.title("Lines", Some((lines, act, "Lines visible")));
-            if lines { s.lines(&e) } else { s.y += 10.0 }
-            s.part();
-            s.colors(&e, &own);
-            if kind != Draws::Line {
+            if lines { s.lines(&e, kind != Draws::Area) } else { s.y += 10.0 }
+            s.after(lines, &e, &own);
+            if matches!(kind, Draws::Area | Draws::Shape | Draws::Path) {
                 s.part();
-                let fill = !hidden && e["fill"] != false;
-                s.title("Fill", (kind == Draws::Shape).then(|| (fill, toggle("fill", fill), "Fill visible")));
+                let fill = !hidden && if kind == Draws::Path { e["fill"] == true } else { e["fill"] != false };
+                s.title("Fill", (kind != Draws::Area).then(|| (fill, toggle("fill", fill), "Fill visible")));
                 if fill {
                     s.value(&e, Icon::Opacity, "fillOpacity", "0.4", "Fill Opacity");
                 }
                 s.y += 10.0;
+                s.after(fill, &e, &own);
             }
-            clickable(&mut s);
+            if kind == Draws::Bell { distribution(&mut s, &e, "PDF") }
+            clickable(&mut s, g);
+            if clicks { described(&mut s) }
         }
-        Draws::Point | Draws::Points | Draws::Column => {
-            let points = !hidden && e["points"] != false;
+        Draws::Point | Draws::Points | Draws::Column | Draws::Dots => {
+            // (one point is there or hidden; a hidden column says what it would show)
+            let points = match kind { Draws::Point => !hidden, Draws::Column => e["points"] != false, _ => !hidden && e["points"] != false };
             let act = toggle("points", points);
             s.title("Points", Some((points, act, "Points visible")));
             if points {
                 let top = s.y;
                 s.value(&e, Icon::Opacity, "pointOpacity", "1", "Point Opacity");
-                s.value(&e, Icon::LineThickness, "pointSize", "8", "Point Size");
+                // (points of a table that can be dragged have one size)
+                if kind != Draws::Column || !matches!(e["dragMode"].as_str(), Some("X" | "Y" | "XY")) {
+                    s.value(&e, Icon::LineThickness, "pointSize", "8", "Point Size");
+                }
                 let now = point_style(&e);
                 let all = [("Point", "POINT", Icon::Point), ("Open", "OPEN", Icon::PointOpen), ("Cross", "CROSS", Icon::PointCross), ("Square", "SQUARE", Icon::PointSquare), ("Plus", "PLUS", Icon::PointPlus),
                     ("Triangle", "TRIANGLE", Icon::PointTriangle), ("Diamond", "DIAMOND", Icon::PointDiamond), ("Star", "STAR", Icon::PointStar)];
@@ -500,6 +654,7 @@ fn style(pen: &mut Pen, ui: &mut Ui, g: &mut Graph, doc: &Doc, id: &Id, column: 
                     s.pen.rim(at, r, 1.0, grey(187));
                     s.pen.icon(icon, 24.0, at[0] + 14.0, at[1] + 14.0, if on { BLUE } else { grey(148) });
                     s.pen.hit(at, s.put("pointStyle", json!(v)), name);
+                    s.pen.one_of(8, 4, on);
                 }
                 if let Some((at, r)) = chosen {
                     s.pen.rim(at, r, 1.0, BLUE);
@@ -509,13 +664,17 @@ fn style(pen: &mut Pen, ui: &mut Ui, g: &mut Graph, doc: &Doc, id: &Id, column: 
                 s.tick("Point outline", rim, toggle("pointOutline", rim));
             }
             s.y += 10.0;
-            s.part();
-            s.colors(&e, &own);
-            s.part();
+            s.after(points, &e, &own);
+            if kind == Draws::Dots {
+                return (w, s.y + 1.0 - y);
+            }
             if kind != Draws::Column {
+                s.part();
                 let label = e["showLabel"] == true;
                 s.title("Label", Some((label, toggle("showLabel", label), "Label visible")));
                 if label {
+                    // without its point it has its own
+                    if !points { s.value(&e, Icon::Opacity, "pointOpacity", "1", "Label Opacity") }
                     let top = s.y;
                     s.pen.middle("A", 16.0, grey(148), [s.x + 11.0, top + 12.0, 16.0, 16.0]);
                     s.value(&e, Icon::Dot, "labelSize", "1", "Label Size");
@@ -533,13 +692,15 @@ fn style(pen: &mut Pen, ui: &mut Ui, g: &mut Graph, doc: &Doc, id: &Id, column: 
                     let (sin, cos) = (turn as f32).sin_cos();
                     let by = -(turn.to_degrees() as f32).round();
                     let (cx, cy) = (s.x + 172.0, top + 42.0);
-                    let now = e["labelOrientation"].as_str().unwrap_or("default");
+                    let (cy, now) = if points { (cy, e["labelOrientation"].as_str().unwrap_or("default")) } else { (cy - 31.6, e["labelOrientation"].as_str().filter(|o| *o != "default").unwrap_or("center")) };
                     let around = [("Default", "default", 0.0, 0.0), ("Above", "above", 0.0, -26.0), ("Above Right", "above_right", 26.0, -26.0), ("Right", "right", 26.0, 0.0), ("Below Right", "below_right", 26.0, 26.0),
                         ("Below", "below", 0.0, 26.0), ("Below Left", "below_left", -26.0, 26.0), ("Left", "left", -26.0, 0.0), ("Above Left", "above_left", -26.0, -26.0)];
                     for (name, v, dx, dy) in around {
                         let (px, py) = (cx + dx * cos + dy * sin, cy - dx * sin + dy * cos);
                         let act = s.put("labelOrientation", if v == "default" { Json::Null } else { json!(v) });
-                        if v == "default" {
+                        if v == "default" && now == "center" {
+                            s.pen.disc(px, py, 5.0, BLUE);
+                        } else if v == "default" {
                             s.pen.turned(Icon::Needle, 29.0, px, py, by, grey(221));
                             s.pen.disc(px, py, 5.0, WHITE);
                             s.pen.ring(px, py, 5.0, 1.0, grey(187));
@@ -549,17 +710,27 @@ fn style(pen: &mut Pen, ui: &mut Ui, g: &mut Graph, doc: &Doc, id: &Id, column: 
                         }
                         s.pen.hit([px - 13.0, py - 13.0, 26.0, 26.0], act, name);
                     }
-                    s.y = top + 77.0;
+                    s.y = top + if points { 77.0 } else { 66.4 };
                     let rim = e["suppressTextOutline"] != true;
                     s.tick("Text outline", rim, Act::Put(id.clone(), path(&base, "suppressTextOutline"), if rim { json!(true) } else { Json::Null }));
                 }
                 s.y += 10.0;
+                s.after(label, &e, &own);
+            }
+            let mut moved = false;
+            if matches!(kind, Draws::Column | Draws::Points) {
                 s.part();
+                let lines = (!hidden || kind == Draws::Column) && e["lines"] == true;
+                s.title("Lines", Some((lines, toggle("lines", lines), "Lines visible")));
+                if lines { s.lines(&e, true) } else { s.y += 10.0 }
+                s.after(lines, &e, &own);
             }
             if kind != Draws::Points {
+                s.part();
                 let mode = e["dragMode"].as_str().unwrap_or("AUTO");
                 let moves = if kind == Draws::Point { g.moves(i) } else { [matches!(mode, "X" | "XY"), matches!(mode, "Y" | "XY")] };
                 let on = moves != [false; 2];
+                moved = on;
                 s.title("Drag", Some((on, s.put("dragMode", json!(if on { "NONE" } else { "XY" })), "Drag Enabled")));
                 if on {
                     for (k, (name, v, icon, m)) in [("X", "X", Icon::MoveAcross, [true, false]), ("Y", "Y", Icon::MoveUpDown, [false, true]), ("X and Y", "XY", Icon::Move, [true, true])].into_iter().enumerate() {
@@ -572,22 +743,45 @@ fn style(pen: &mut Pen, ui: &mut Ui, g: &mut Graph, doc: &Doc, id: &Id, column: 
                 }
                 s.y += 10.0;
             }
-            if kind != Draws::Point {
-                if kind == Draws::Column { s.part() } else { s.part() }
-                let lines = !hidden && e["lines"] == true;
-                s.title("Lines", Some((lines, toggle("lines", lines), "Lines visible")));
-                if lines { s.lines(&e) } else { s.y += 10.0 }
-            }
             if kind != Draws::Column {
-                clickable(&mut s);
+                // (what is dragged can't be clicked)
+                if !moved { clickable(&mut s, g) }
+                if clicks || moved { described(&mut s) }
+            } else if whole["regression"].is_null() {
+                s.part();
+                let at = [s.x + 11.0, s.y + 10.0, s.w - 22.0, 29.19];
+                let act = Act::Regression(id.clone());
+                let over = s.ui.hover.as_ref() == Some(&act);
+                s.pen.button(at, over);
+                s.pen.middle("Add Regression", 14.4, BLACK, at);
+                s.pen.hit(at, act, "Add Regression");
+                s.y += 49.19;
             }
         }
         Draws::Folder => {}
     }
     (w, s.y + 1.0 - y)
 }
+/// the name a picture's middle consists of, if it is a point of the graph
+pub fn middle_of(g: &Graph, i: usize) -> Option<crate::parse::Name> {
+    let d = g.items[i].parts.iter().find(|p| p.0 == "center")?.1;
+    match g.defs[d as usize].ast.as_deref() {
+        Some(crate::parse::Ast::Name(n)) if g.defs[*n as usize].ty == Ty::Point => Some(*n),
+        _ => None,
+    }
+}
+/// what a distribution shows: how likely each value is, or all up to it
+fn distribution(s: &mut Sheet, e: &Json, name: &str) {
+    s.part();
+    s.pen.line("Plot type:", 14.4, grey(51), s.x + 11.0, s.y + 15.0, 16.0);
+    let summed = e["plotType"] == "cdf";
+    let (own, all) = (s.put("plotType", Json::Null), s.put("plotType", json!("cdf")));
+    let to = words(s.pen, s.ui, s.x + 85.7, s.y + 10.0, 26.0, 14.4, &[(name, name, own, !summed), ("CDF", "CDF", all, summed)]);
+    s.pen.icon(Icon::Question, 14.4, to + 17.0, s.y + 23.0, grey(148));
+    s.y += 46.0;
+}
 /// names of the graph that are a colour
-fn own_colors(g: &mut Graph) -> Vec<(String, Color)> {
+fn own_colors(g: &mut Graph) -> Vec<(String, Vec<Color>)> {
     let mut all = vec![];
     for i in 0..g.items.len() {
         let Some(d) = g.items[i].def else { continue };
@@ -597,8 +791,9 @@ fn own_colors(g: &mut Graph) -> Vec<(String, Color)> {
             continue;
         }
         g.fresh(d);
-        if let Some(c) = crate::rows::colors(&g.defs[k].val).first() {
-            all.push((g.names.list[k].clone(), *c));
+        let c = crate::rows::colors(&g.defs[k].val);
+        if !c.is_empty() {
+            all.push((g.names.list[k].clone(), c));
         }
         if all.len() >= 24 {
             break;
@@ -729,8 +924,9 @@ fn settings(pen: &mut Pen, ui: &mut Ui, g: &Graph, doc: &Doc, window: [f32; 2]) 
     pen.rect([x, y, 270.0, 1.0], LINE);
     pen.line("Complex Mode", 16.0, BLACK, x, y + 11.0, 18.0);
     let on = paper["complex"] == true;
-    pen.switch(x + 235.0, y + 7.0, on);
-    pen.hit([x + 235.0, y + 7.0, 40.0, 24.0], Act::Put(me.clone(), "graph/complex", if on { Json::Null } else { json!(true) }), "Complex Mode");
+    let flipped = Act::Put(me.clone(), "graph/complex", if on { Json::Null } else { json!(true) });
+    pen.switch(x + 235.0, y + 7.0, on, ui.hover.as_ref() == Some(&flipped));
+    pen.hit([x + 235.0, y + 7.0, 40.0, 24.0], flipped, "Complex Mode");
     pen.rect([x, y + 39.0, 270.0, 1.0], LINE);
     let degrees = paper["degreeMode"] == true;
     pair(pen, ui, y + 50.0, [("Radians", 16.0, Act::Put(me.clone(), "graph/degreeMode", Json::Null), !degrees, "Radians"), ("Degrees", 16.0, Act::Put(me.clone(), "graph/degreeMode", json!(true)), degrees, "Degrees")]);

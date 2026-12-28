@@ -61,17 +61,19 @@ pub fn shadow(r: f32, blur: f32) -> Option<Drawn> {
     Some(([0.0; 2], [side as u32; 2], done.iter().flat_map(|v| [v.round() as u8; 4]).collect()))
 }
 
-/// a picture in a circle so many pixels wide, scaled until it covers it
-pub fn thumb(w: u32, h: u32, pixels: &[u8], s: f32) -> Option<Drawn> {
+/// a picture in a circle so many pixels wide, drawn as wide as high; or in a square with corners so round, which it covers from its upper left corner on
+pub fn thumb(w: u32, h: u32, pixels: &[u8], s: f32, round: f32) -> Option<Drawn> {
     let side = s.ceil() as u32;
     let from = tiny_skia::PixmapRef::from_bytes(pixels, w, h)?;
-    let k = s / w.min(h) as f32;
     let mut map = Pixmap::new(side, side)?;
+    let k = s / w.min(h) as f32;
+    let (kx, ky) = if round > 0.0 { (k, k) } else { (s / w as f32, s / h as f32) };
     let paint = Paint {
-        shader: tiny_skia::Pattern::new(from, tiny_skia::SpreadMode::Pad, FilterQuality::Bilinear, 1.0, Transform::from_scale(k, k).post_translate((s - w as f32 * k) / 2.0, (s - h as f32 * k) / 2.0)),
+        shader: tiny_skia::Pattern::new(from, tiny_skia::SpreadMode::Pad, FilterQuality::Bilinear, 1.0, Transform::from_scale(kx, ky)),
         anti_alias: true, ..Default::default()
     };
-    map.fill_path(&PathBuilder::from_circle(s / 2.0, s / 2.0, s / 2.0)?, &paint, FillRule::Winding, Transform::identity(), None);
+    let shape = if round > 0.0 { let mut b = PathBuilder::new(); crate::icons::rounded(&mut b, 0.0, 0.0, s, s, round); b.finish()? } else { PathBuilder::from_circle(s / 2.0, s / 2.0, s / 2.0)? };
+    map.fill_path(&shape, &paint, FillRule::Winding, Transform::identity(), None);
     Some(([0.0; 2], [side, side], map.take()))
 }
 
