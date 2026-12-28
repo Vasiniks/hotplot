@@ -372,7 +372,7 @@ SHOW = {
     "with": lambda x: show(x[1], 1) + r"\operatorname{with}" + ",".join(n + "=" + show(v, 2) for n, v in x[2]),
 }
 
-DEFINE = re.compile(r"(?:\\ |\s)*(NAME)(?:\\left\(((?:NAME,?)*)\\right\))?=(?!=)(.*)$".replace("NAME", rf"[{LETTER}](?:_\{{[A-Za-z0-9]+\}})?"), re.S)
+DEFINE = re.compile(r"(?:\\ |\s)*(NAME)(?:\\left\((NAME(?:,NAME)*)\\right\))?=(?!=)(.*)$".replace("NAME", rf"[{LETTER}](?:_\{{[A-Za-z0-9]+\}})?"), re.S)
 
 
 def split_define(latex):

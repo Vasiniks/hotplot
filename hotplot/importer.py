@@ -21,7 +21,7 @@ from .graphs import FORMULAS, INSIDE, PICTURE, Kinds, functions, labels, load, s
 from .check import endless, late, rings, sets_of
 from .groups import arrange, dot, inner
 from .names import desmos, guess, guess_local
-from .short import expand_all, shorten_all
+from .short import expand_all, sayable, shorten_all
 from .project import EMPTY, Project
 from .tree import bound_in, children, is_action, is_constant, names_in, rename
 
@@ -198,9 +198,9 @@ class Taker:
             self.memory["locals"][key] = {v: k for k, v in mine.items()}
         return lambda n: mine.get(n) or self.new.get(n) or n
 
-    def told(self, key, tree, params=(), old=None):
+    def told(self, key, tree, params=(), old=None, drawn=False):
         """a formula with the names of the source"""
-        f = self.names_of(key, tree, params, old) if self.known_words(tree) else None
+        f = self.names_of(key, tree, params, old) if self.known_words(tree) and sayable(tree, drawn) else None
         if f is None:                                         # as it stands, then
             text = show(tree)
             tree = raw(text)
@@ -303,7 +303,7 @@ class Taker:
                 d = {"kind": "action", "name": title or f"nameless {i}", "nameless": True, "fields": {}} if act else \
                     {"kind": "draw", "name": title or None, "fields": {}}
                 key = f"id {i}"                               # until its formula is told: it may be known by that
-                d["body"] = (self.doing if act else self.told)(key, tree)
+                d["body"] = self.doing(key, tree) if act else self.told(key, tree, drawn=True)
                 key = self.key_for(d["kind"], d["name"] or "#" + hashlib.sha1(repr(d["body"]).encode()).hexdigest()[:12])
                 if f"id {i}" in self.memory["locals"]:
                     self.memory["locals"][key] = self.memory["locals"].pop(f"id {i}")
@@ -435,7 +435,7 @@ class Taker:
         if self.table:
             files = self.files_by_table(real)
         else:
-            files, name = {}, "01-start.plot"
+            files, name, here, into = {}, "01-start.plot", None, []
             for e in real:
                 d = self.decls[e["id"]]
                 if e["type"] == "folder":
@@ -444,7 +444,7 @@ class Taker:
                     files[name] = [d]
                 elif not e.get("folderId"):
                     files.setdefault(name, []).append(d)
-                elif e["folderId"] in self.decls and e["folderId"] != here:
+                elif e["folderId"] != here:
                     raise SystemExit(f"item {e['id']} stands apart from its folder: Desmos never writes that")
                 else:
                     into.append(d)

@@ -88,7 +88,7 @@ def lost(decls):
 def rings_of(defs):
     """[functions that call themselves, or each other]"""
     fns = {n for n, d in defs.items() if d.get("params") is not None}
-    return rings({n: {m for m in names_in(defs[n]["body"]) if m in fns and m not in defs[n]["params"]} for n in fns})
+    return rings({n: {m for m in names_in(defs[n]["body"]) if m in fns and m not in defs[n]["params"]} for n in defs if n in fns})
 
 
 class Refused(SystemExit):
@@ -130,7 +130,7 @@ def hidden_used(decls):
 
 def written_in(x):
     """the names a tree writes with ->  (held.price is heldPrice)"""
-    out = {joined(*x[1].split(".")) if "." in x[1] else x[1]} if x[0] == "set" else set()
+    out = {joined(*x[1].split(".")) if x[1].count(".") == 1 else x[1]} if x[0] == "set" else set()
     return out.union(*map(written_in, children(x)))
 
 
@@ -321,7 +321,10 @@ class Builder:
             if "click" not in fields and "inert" not in fields:
                 e["disableGraphInteractions"] = True
             if "inert" in fields:
-                v = fields.pop("inert")[1]
+                v = fields.pop("inert")
+                if isinstance(v, str) or v[0] != "json" or v[1] not in (True, False, None):
+                    raise Refused(f"{at}: inert is yes or no")
+                v = v[1]
                 if v is not None:
                     e["disableGraphInteractions"] = v
         else:
@@ -348,7 +351,10 @@ class Builder:
             e["clickableInfo"] = {"enabled": True, "latex": show(rename_tree(fields.pop("click"), f))}
         for x, into in (("clickOptions", "clickableInfo"), ("sliderOptions", "slider")):
             if x in fields:
-                v = self.inside({into: fields.pop(x)[1]}, f)[into]
+                v = fields.pop(x)
+                if isinstance(v, str) or v[0] != "json" or not isinstance(v[1], dict):
+                    raise Refused(f"{at}: {x} needs what Desmos has there, like `{x}: json \"{{...}}\"`")
+                v = self.inside({into: v[1]}, f)[into]
                 e[into] = {a: b for a, b in {**e.get(into, {}), **v}.items() if b is not None}
         for x, v in fields.items():
             x = x if isinstance(v, str) else FIELD_OF.get(x, x)

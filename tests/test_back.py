@@ -153,11 +153,51 @@ class Back(unittest.TestCase):
     def test_graphs_with_mistakes(self):
         """what is half typed in Desmos is kept as it is"""
         for formulas in (["a=3", "b=4y=a"], ["s_{peed}=4.9y=s_{peed}"], ["a=a+1"], ["a=b", "b=a"], ["b=a>3", "a=2"], ["f(x)=x=2"], ["f\\left(x\\right)=f\\left(x\\right)"], ["a="], ["a=\\frac{1}{"],
-                         ["y=", "x+"], ["a==2"], ["a=2+"], ["(1,"], ["=3"], ["a\\to"], ["\\sum_{n=1}^{ }n"]):
+                         ["y=", "x+"], ["O\\left(\\right)=1"], ["f\\left(a,\\right)=1"], ["n_{2}=1", "f\\left(n_{2}x\\right)=1"], ["b=1", "a_{bc}=\\left[1,x\\le b\\right]"],
+                         ["b=1", "\\left[k\\operatorname{for}k=\\left[1,2<b\\right]\\right]"], ["y=\\left[1,2<q_{zz}\\right]"], ["a==2"], ["a=2+"], ["(1,"], ["=3"], ["a\\to"], ["\\sum_{n=1}^{ }n"]):
             graph = {"version": 11, "graph": {}, "expressions": {"list": [{"type": "expression", "id": str(i), "latex": x} for i, x in enumerate(formulas, 1)]}}
             with self.subTest(formulas):
                 files = call({"do": "import", "graph": graph})["files"]
                 self.assertEqual([e.get("latex") for e in call({"do": "compile", "files": files})["graph"]["expressions"]["list"]], formulas)
+
+    def changed(self, text, latex):
+        """the program after its last item got another formula in Desmos, and what couldn't be written"""
+        graph = call({"do": "compile", "files": {"main.plot": text}})["graph"]
+        now = copy.deepcopy(graph)
+        now["expressions"]["list"][-1]["latex"] = latex
+        r = call({"do": "back", "files": {"main.plot": text}, "before": graph, "after": now})
+        return r["files"]["main.plot"], [x["why"] for x in r["left"]]
+
+    def test_a_shape_gets_a_name(self):
+        self.assertEqual(self.changed("# a point\n(1, 1)   # here\n    color: red\n", "P=\\left(2,1\\right)"),
+                         ("# a point\npoint P = (2, 1)   # here\n    color: red\n    show: yes\n", []))
+        self.assertEqual(self.changed("(1, 1)\n", "a=2"), ("number a = 2\n", []))
+        self.assertEqual(self.changed("y = x\n", "f\\left(x\\right)=x^{2}"), ("fcn f(x) = x^2\n    show: yes\n", []))
+        self.assertEqual(self.changed("histogram([1, 2])\n", "a\\to2")[1], [])
+
+    def test_formulas_without_words(self):
+        self.assertEqual(self.changed("var a = [1, 2]\n", "a=\\left[1,2\\le3\\right]"), ('var a = latex "\\\\left[1,2\\\\le 3\\\\right]"\n', []))
+        steps = "var a = 1\nvar b = 1\naction go\n    b -> 2\n    a -> 3\n"
+        self.assertEqual(self.changed(steps, "g_{o}=\\left(b\\to2,a\\to3\\right).x"), (steps, ["the code can't say this"]))
+
+    def test_mistakes_have_a_message(self):
+        """none of these may end in a crash of the compiler"""
+        picture = 'image "p"\n    picture: "https://a.b/c.png"\n    center: (0, 0)\n    width: 1\n    height: 1\n    inert: "null"\n'
+        for text, message in (("(1, 1)\n    show: \"\"\n", "show is yes, no or a condition"), ("(1, 1)\n    show: \"text\"\n", "show is yes, no or a condition"),
+                              ("var a = 1\naction go\n    a.b.c -> 1\n", "a has no b.c: it is not a record"), ("var a = 1\naction go\n    a.b -> 1\n", "a has no b: it is not a record"),
+                              ("(1, 1)\n    clickOptions: 3\n", "clickOptions needs"), (picture, "inert is yes or no")):
+            with self.subTest(text):
+                self.assertIn(message, call({"do": "compile", "files": {"main.plot": text}})["mistakes"][0]["text"])
+        for text in ('a = 1\n    color: ""\n', '(1, 1)\n    label: ""\n'):
+            self.assertIn("graph", call({"do": "compile", "files": {"main.plot": text}}))
+        deep = 20000
+        self.assertIn("too many brackets", call({"do": "tidy", "text": "a = " + "(" * deep + "1" + ")" * deep})["error"])
+        self.assertIn("too many brackets", call({"do": "from_desmos", "text": "a=" + "\\left(" * deep + "1" + "\\right)" * deep})["error"])
+
+    def test_items_apart_from_their_folder(self):
+        item, folder = {"type": "expression", "id": "1", "latex": "a=1", "folderId": "9"}, {"type": "folder", "id": "9", "title": "f"}
+        for items in ([item], [item, folder]):
+            self.assertIn("stands apart from its folder", call({"do": "import", "graph": {"version": 11, "graph": {}, "expressions": {"list": items}}})["error"])
 
 
 if __name__ == "__main__":

@@ -74,6 +74,7 @@ def resolve(decls):
     for d in decls:
         if d["kind"] == "define" or d["kind"] == "action" and not d.get("nameless"):
             names.setdefault(d["name"], d)
+    g.names = names
     for n, d in g.at.items():
         if n in names:
             bad.append((d, f"the {g.kinds[n]} {n} has the name of a definition ({names[n]['file']}:{names[n]['line']})"))
@@ -113,9 +114,9 @@ class Resolve:
                 return rows[x[2]]
             return ZERO
         if k == "set" and "." in x[1]:
-            group, part = x[1].split(".")
+            group, part = x[1].split(".", 1)
             if group not in g.parts or group in own:
-                self.say(f"nothing is called {group}")
+                self.say(f"{group} has no {part}: it is not a record" if group in g.names else f"nothing is called {group}")
                 return ("group", [])
             return (k, self.name(group, part), f(x[2]))
         if k in ("add", "keep"):

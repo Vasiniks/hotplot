@@ -1469,7 +1469,7 @@ def settle(d, fail):
         if d["kind"] in ("action", "every"):
             fail("something that happens can't be shown: give what is seen `click: name -> value` instead")
         if show not in (("json", True), ("json", False)):     # show: money > 3   only then, as in a `when` (groups.py)
-            if show[0] in ("json", "text", "num", "list", "group"):
+            if isinstance(show, str) or show[0] in ("json", "text", "num", "list", "group"):
                 fail("show is yes, no or a condition, like `show: money > 3`")
             if d["kind"] == "draw" and d["body"][0] == "compare":
                 fail("a curve is shown by yes or no; to show it only sometimes write `y = if money > 3 then ...`")

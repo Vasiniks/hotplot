@@ -20,7 +20,7 @@ from pathlib import Path
 
 from . import syntax
 from .back import write_back
-from .build import compile_project, explain
+from .build import compile_project, explain, roomy
 from .check import OPTIONS
 from .fragile import FRAGILE
 from .functions import about
@@ -108,9 +108,9 @@ def call(q):
         if do == "import":
             return taken_over(q["graph"])
         if do == "tidy":
-            return {"text": tidy(q["text"]) if q.get("types") is None else tell_types(q["text"], bool(q["types"]))}
+            return {"text": roomy(tidy, q["text"]) if q.get("types") is None else roomy(tell_types, q["text"], bool(q["types"]))}
         if do == "from_desmos":
-            return from_desmos(q["text"])
+            return roomy(from_desmos, q["text"])
         if do == "explain":
             with folder_of(q["files"], main) as folder:
                 return {"text": explain(Project(folder), q["name"])}

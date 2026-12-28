@@ -244,7 +244,7 @@ def check(decls, builder=None, new_names=True):
         own = d.get("params") or []
         each_formula(d, lambda x: loops_apart(x, defs, d, mine))
         for x, v in d.get("fields", {}).items():
-            setting = v[0] == "json" and not isinstance(v[1], bool)       # json "{...}", as Desmos has it
+            setting = not isinstance(v, str) and v[0] == "json" and not isinstance(v[1], bool)       # json "{...}", as Desmos has it
             old = builder and x in builder.was.get(key, {}).get("order", "").split(",")      # the imported graph had it
             if option(x, d["kind"]) and not setting and not old:
                 say(d, option(x, d["kind"]), x)

@@ -436,6 +436,13 @@ def expand_all(decls):
     return bad + uneven(decls, records, lambda x: sets_of(x, actions)[1])
 
 
+def sayable(x, drawn):
+    """does a formula of Desmos mean the same in Hotplot? Not [1, 2 < 3], where Desmos sees a mistake and Hotplot a yes/no value"""
+    none = Flags({})
+    back = Expand(none)
+    return back.whole(x, {}, drawn) == x or back.whole(Shorten(none).whole(x, {}, drawn), {}, drawn) == x
+
+
 def shorten_all(decls, ticker, blocks=()):
     """for an import: the short forms, wherever they give exactly the same formula back; returns how many formulas have none"""
     everything = decls + ([ticker] if ticker else [])

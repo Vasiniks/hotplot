@@ -145,7 +145,7 @@ class Back:
             step = taker.told("ticker", read(ticker.get("minStepLatex", "0"), taker.fns))
             run = {"kind": "every", "fields": {} if step == ("num", "0") else {"minStep": step}, "body": taker.doing("ticker", read(ticker["handlerLatex"], taker.fns))}
             out["ticker"] = run
-        shorten_all([d for d in out.values() if d is not run], run, [])
+        shorten_all([d for d in out.values() if d is not run], run)
         return out
 
     def work(self):
@@ -187,6 +187,8 @@ class Back:
             why = str(e.args[0]) if e.args and isinstance(e.args[0], str) else why
         except SourceError as e:
             why = e.message
+        except ValueError:                                    # no words for it (syntax.show)
+            pass
         self.left.append({"id": i, "why": why})
 
     def wrong(self, i, new, at):
@@ -235,8 +237,11 @@ class Back:
         file, line = self.place(i)
         if i not in self.told[0] or i not in self.told[1]:
             raise LookupError("the code can't say this")
-        title = {"name": self.source.titles[i]} if i in self.source.titles else {}
-        yield from self.patched(file, line, *({**t[i], **title} for t in self.told))
+        def titled(d):
+            """with its title, which the graph doesn't know; what has got a name of its own needs none"""
+            title = self.source.titles.get(i, d["name"])
+            return {**d, "name": title} if d["kind"] == "draw" or d.get("nameless") and title else d
+        yield from self.patched(file, line, *(titled(t[i]) for t in self.told))
 
     def ticker(self, _):
         old, new = (t.get("ticker") for t in self.told)
@@ -275,14 +280,19 @@ class Back:
         block.body = b.body
         above = block.head
         first = lambda word: with_note(above, [pad + word + plain, *b.head[1:]])  # noqa: E731
-        yield self.put(file, block, first(said), new)
-        if said:                                              # a number has become a list: another word in front
+        named = old["kind"] == "draw" and new["kind"] == "define"       # it has got a name: a type in front, too
+        if not named:
+            yield self.put(file, block, first(said), new)
+        if said or named:                                     # a number has become a list: another word in front
             _, bare, _ = attempt = self.put(file, block, first(""), new)
             try:
                 word = Source({**self.source.files, file: bare}, self.source.main).word((file, line))
             except SystemExit:
                 word = None
-            yield self.put(file, block, first(word + " "), new) if word else attempt
+            if word:
+                yield self.put(file, block, first(word + " "), new)
+            if named or not word:
+                yield attempt
 
     def put(self, file, block, head, d):
         block.head = head
