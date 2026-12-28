@@ -957,7 +957,9 @@ impl Engine {
     /// a formula worked out with the values of now, as JSON: {"type": 1, "value": 5}, `type` as in print.rs
     pub fn value(&self, latex: &str) -> Result<String, JsValue> {
         self.page(|p| {
-            let (v, ty) = p.g.eval(latex)?;
+            // of the graph, not of a film that is being made
+            let g = match &mut p.film { Some((f, _)) => &mut f.g, None => &mut p.g };
+            let (v, ty) = g.eval(latex)?;
             Ok(json!({ "type": crate::print::code_of(ty), "value": crate::print::to_json(&v) }).to_string())
         })
     }

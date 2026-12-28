@@ -20,6 +20,7 @@ target/release/hotplot-engine frame graph.json                  # what is on the
 target/release/hotplot-engine play graph.json script.json       # ticks and clicks without a window
 target/release/hotplot-engine bench graph.json script.json      # the same five times, with the times by scene
 target/release/hotplot-engine time graph.json                   # how long loading and working out everything takes
+target/release/hotplot-engine film graph.json out.mp4 --ticks 300   # a film, one step for each picture
 target/release/hotplot-engine draws graph.json                  # definitions that draw random numbers (tools/record.mjs asks for these)
 ```
 
@@ -43,6 +44,20 @@ target/release/hotplot-engine draws graph.json                  # definitions th
 | `--mouse '[["move",400,250],["down"]]'` | `shot`: do this with the mouse first ([paper.md](engine/paper.md)) |
 | `--partly` | run although the graph uses something the engine doesn't have |
 
+### Films
+
+`film graph.json out.mp4` with one of these; the first picture is the graph as it was saved:
+
+| Option | |
+|---|---|
+| `--ticks 300` | so many pictures of the running graph, each 1/fps seconds after the one before |
+| `--slider a 0 10 0.1` | one for each value: from, to, step |
+| `--action go 20` | so many pictures, the action done once before each but the first |
+| `--fps 30`, `--size 1920x1080` | 30 without it; the size of the film, even numbers for a video |
+| `--range -10 10 -5 5` | left, right, bottom, top, otherwise as saved |
+
+`.gif` and `.png` (`out-0001.png`, ...) it writes itself. For `.mp4`, `.mov`, `.mkv` and `.webm` it hands the pictures to the `ffmpeg` on the PATH; if there is none, it says so. `--scale` and `--pictures` are the ones above.
+
 ### In a web page
 
 `node engine/web/build.mjs` makes `engine/web/dist/` (WebAssembly; draws with WebGPU, or WebGL2 where that is missing). It wants the target `wasm32-unknown-unknown` and `wasm-bindgen-cli` in the version of `Cargo.lock`.
@@ -54,6 +69,17 @@ await init();
 const engine = await start(canvas, stateJson, '{"list": true}');   // or "list": false: only the paper with its buttons; "buttons": false: only the paper
 engine.state()               // the graph as it is now, for Calc.setState
 engine.load(json); engine.update(items); engine.on_change(f); engine.on_error(f); engine.show_list(on); engine.value(latex); engine.stats(); engine.stop();
+```
+
+For films and numbers (the arguments are JSON; `film.rs` and `numbers.rs` say what is in them):
+
+```js
+engine.film_things()         // what a film can be made of: { ticker, plays, own, sliders, actions, range, size, most, waits }
+engine.film_begin('{"width": 1920, "height": 1080, "scale": 2, "range": null}');     // the canvas has this size now, and a copy of the graph
+engine.film_step('{}'); engine.film_step('{"tick": 16.7}'); engine.film_step('{"set": {"a": "1.5"}}'); engine.film_step('{"act": "4"}');
+                             // one step, one picture: read it from the canvas at once, before the page gives way to the browser. Gives back what is wrong with an action
+engine.film_end();           // the graph as it was
+engine.measure(true); engine.numbers(); engine.measure(false);     // what the last five seconds cost
 ```
 
 `node engine/web/test.mjs` compares it with the desktop program and tries the mouse, touch, typing and the clipboard in a Chromium.
@@ -146,6 +172,7 @@ doesn't list (`hotplot`'s hidden functions), statistics and chances (`quantile`,
 | `curves.rs` | lines and areas given by formulas |
 | `scene.rs`, `words.rs` | from there to triangles: graph paper, shapes, labels |
 | `gpu.rs`, `shader.wgsl`, `window.rs`, `pictures.rs` | the graphics card (wgpu), the window (winit), downloads |
+| `film.rs`, `reel.rs`, `numbers.rs` | one step for one picture, on a copy of the graph; the files of the command `film`; what the running graph costs |
 | `desk.rs` | what the mouse and the keys do in the window; knows nothing of winit, so the tests can use it |
 | `mouse.rs`, `interest.rs`, `labels.rs` | the mouse on the graph; points of interest; labels and boxes with coordinates |
 | `panel.rs` | the list: which rows are seen, the bar above them, what a click meets |
