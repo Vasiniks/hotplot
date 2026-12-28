@@ -45,7 +45,7 @@ def main(argv=None):
                 if "--types" not in flags:
                     raise SystemExit("a whole project: only with --types; else name the files")
                 for name, many in types_into(f):
-                    print(f"{name}: {many} types")
+                    print(f"{name}: {many} lines")
                 continue
             with open(f, encoding="utf-8") as file:
                 text = file.read()
@@ -82,7 +82,7 @@ def main(argv=None):
             return None
         b = compile_project(project)[3]
         if "--strict" in flags and (missing := b.missing_types()):
-            raise SystemExit("\n".join(missing) + f"\n{len(missing)} types missing (python -m hotplot tidy --types FILE writes them)")
+            raise SystemExit("\n".join(missing) + f"\n{len(missing)} mistakes (python -m hotplot tidy --types FILE or FOLDER puts these right)")
         for m in b.slow:
             print(m)
         return print(f"{len(b.names)} names, {len(b.decls)} items: no mistakes")

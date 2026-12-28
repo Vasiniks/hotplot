@@ -10,13 +10,23 @@
 //!
 //! Desmos's `with` and `for` replace a name also inside the definitions the formula reads (b=a+1; `b with a=10` is 11). So a definition that
 //! hangs on a replaced name is compiled again in place (`global`).
-use crate::graph::{Graph, Role};
+use crate::complain::complain;
+use crate::graph::{Graph, Role, NOT_YET, PER_ELEMENT};
 use crate::num::{self, Num};
-use crate::parse::{unknown, wrong, Ast, Big, Cmp, Error, Fun, Name, Op};
-use crate::value::{Ty, Val};
+use crate::parse::{wrong, Ast, Big, Cmp, Error, Fun, Name, Op};
+use crate::value::{Thing, Ty, Val};
 use std::rc::Rc;
 
 pub type Id = u32;
+
+/// what a mistake says until the whole of it is known, which finds the words
+const MISFIT: &str = "misfit";
+fn misfit<T>() -> R<T> {
+    wrong(MISFIT)
+}
+fn named<T>(y: R<T>, text: impl FnOnce() -> String) -> R<T> {
+    y.map_err(|e| if e.text == MISFIT { Error { text: text(), unknown: false } } else { e })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Un {
@@ -79,6 +89,7 @@ pub enum Node {
     Bin(Bin, Id, Id),
     Compare(Cmp, Id, Id),
     And(Id, Id),
+    Or(Id, Id),
     If(Id, Id, Id),
     MakePoint(Id, Id),
     X(Id),
@@ -96,6 +107,12 @@ pub enum Node {
     Rgb(Box<[Id; 3]>),
     Hsv(Box<[Id; 3]>),
     MakeList(Box<[Id]>),
+    /// row by row; how wide
+    MakeMatrix(u32, Box<[Id]>),
+    /// rows of numbers and matrices
+    Blocks(Box<[Box<[Id]>]>),
+    /// a matrix of one element as a number; what to say of larger ones
+    Only(Id, Rc<str>),
     /// from, second, to
     Range(Id, Option<Id>, Id),
     Map(Box<Map>),
@@ -120,6 +137,10 @@ pub enum Node {
     Call(u32, Box<[Id]>),
     /// value, least, most, step
     Slider(Box<[Option<Id>; 4]>),
+    /// a regression, one number or the rest of it, and what is known of one of its parameters
+    Fit(Box<crate::fit::FitCode>),
+    Fitted(u32, usize, Name),
+    Inferred(u32, usize),
     Set(u32, Id),
     Do(Box<[Id]>),
     Nothing,
@@ -129,17 +150,18 @@ impl Node {
     /// every node this one is made of
     pub fn parts(&self, f: &mut impl FnMut(Id)) {
         match self {
-            Node::Num(_) | Node::Val(_) | Node::Undefined | Node::Slot(_) | Node::Global(_) | Node::Element(_) | Node::Nothing => {}
+            Node::Num(_) | Node::Val(_) | Node::Undefined | Node::Slot(_) | Node::Global(_) | Node::Element(_) | Node::Fit(_) | Node::Fitted(..) | Node::Inferred(..) | Node::Nothing => {}
             Node::Lazy(_, a) | Node::Un(_, a) | Node::X(a) | Node::Y(a) | Node::Norm(a) | Node::PolygonOf(a) | Node::Sort(a) | Node::Unique(a) | Node::Fold(_, a)
-            | Node::Length(a) | Node::Set(_, a) => f(*a),
-            Node::Bin(_, a, b) | Node::Compare(_, a, b) | Node::And(a, b) | Node::MakePoint(a, b) | Node::PointAdd(a, b) | Node::PointSub(a, b) | Node::PointMul(a, b)
+            | Node::Length(a) | Node::Set(_, a) | Node::Only(a, _) => f(*a),
+            Node::Bin(_, a, b) | Node::Compare(_, a, b) | Node::And(a, b) | Node::Or(a, b) | Node::MakePoint(a, b) | Node::PointAdd(a, b) | Node::PointSub(a, b) | Node::PointMul(a, b)
             | Node::PointDiv(a, b) | Node::Dot(a, b) | Node::PolygonMove(a, b) | Node::PolygonScale(a, b) | Node::Fill(a, b) | Node::SortBy(a, b) | Node::Repeat(a, b)
             | Node::At(a, b) => {
                 f(*a);
                 f(*b);
             }
             Node::If(a, b, c) => [a, b, c].into_iter().for_each(|x| f(*x)),
-            Node::MakePolygon(xs) | Node::MakeList(xs) | Node::Join(xs) | Node::Call(_, xs) | Node::Extra(_, xs) | Node::Do(xs) => xs.iter().for_each(|x| f(*x)),
+            Node::Blocks(rows) => rows.iter().flat_map(|r| r.iter()).for_each(|x| f(*x)),
+            Node::MakePolygon(xs) | Node::MakeMatrix(_, xs) | Node::MakeList(xs) | Node::Join(xs) | Node::Call(_, xs) | Node::Extra(_, xs) | Node::Do(xs) => xs.iter().for_each(|x| f(*x)),
             Node::Rgb(xs) | Node::Hsv(xs) => xs.iter().for_each(|x| f(*x)),
             Node::Range(a, b, c) => [Some(*a), *b, Some(*c)].into_iter().flatten().for_each(f),
             Node::Slice(a, b, c) => [Some(*a), Some(*b), *c].into_iter().flatten().for_each(f),
@@ -166,6 +188,10 @@ pub struct Code {
     pub slots: u32,
     /// for an action: the names it writes in any case
     pub certain: Vec<Name>,
+    /// a function that calls itself (perhaps through others)
+    pub again: bool,
+    /// ... in more than one place, so that remembering what it gave pays
+    pub remember: bool,
 }
 
 /// a compiled piece: its node, kind, the loops it hangs on (one bit each), and roughly how much work it is
@@ -177,6 +203,7 @@ struct C {
     cost: u32,
 }
 
+#[derive(Clone, Copy)]
 struct Binding {
     name: Name,
     c: C,
@@ -201,26 +228,58 @@ pub struct Compiler<'a> {
     bodies: u32,
     /// definitions already compiled in place: (definition, number of the innermost binding it hangs on) -> piece
     in_place: Vec<(Name, usize, C)>,
+    /// the next function was called behind a dot; by this other name
+    dot: bool,
+    alias: Option<&'static str>,
+    /// variables of a `for` whose lists are being read
+    defining: Vec<Name>,
 }
 
 type R<T> = Result<T, Error>;
 const CHEAP: u32 = 3;
 const OVERFLOW: u128 = 1 << 127;
 
-pub fn compile_function(g: &mut Graph, ast: &Ast, params: &[(Name, Ty)]) -> R<(Rc<Code>, Ty)> {
+/// `replaced`: so many of the last parameters are names of the graph, replaced for everything the function reads
+pub fn compile_function(g: &mut Graph, ast: &Ast, params: &[(Name, Ty)], replaced: usize) -> R<(Rc<Code>, Ty)> {
+    match compile_all(g, ast, params, replaced) {
+        // perhaps the name it misses stands where nothing is read
+        Err(e) if e.text.starts_with("Too many variables. Try defining") => match g.folded(ast) {
+            Some(a) => compile_all(g, &a, params, replaced),
+            None => Err(e),
+        },
+        done => done,
+    }
+}
+fn compile_all(g: &mut Graph, ast: &Ast, params: &[(Name, Ty)], replaced: usize) -> R<(Rc<Code>, Ty)> {
     let mut c = Compiler { g, nodes: vec![], tys: vec![], slots: params.len() as u32, loops: vec![], loop_count: 0, bindings: vec![], body: 0, bodies: 0,
-        in_place: vec![] };
+        in_place: vec![], dot: false, alias: None, defining: vec![] };
     for (i, &(name, ty)) in params.iter().enumerate() {
         let p = c.node(Node::Slot(i as u32), ty, 0, 0);
-        c.bindings.push(Binding { name, c: p, body: Some(0) });
+        c.bindings.push(Binding { name, c: p, body: if i < params.len() - replaced { Some(0) } else { None } });
     }
     let root = c.expr(ast)?;
     if matches!(root.ty, Ty::Cond | Ty::Conds) {
         return wrong("Cannot use an inequality here.");
     }
     let certain = if root.ty == Ty::Action { c.certain(root.id) } else { vec![] };
-    Ok((Rc::new(Code { certain, nodes: c.nodes, tys: c.tys, root: root.id, slots: c.slots }), root.ty))
+    let calls = c.nodes.iter().filter(|n| matches!(n, Node::Call(..))).count();
+    let loops = c.nodes.iter().any(|n| matches!(n, Node::Map(_) | Node::For(_) | Node::Filter(..) | Node::Big(_)));
+    let remember = calls > 1 || calls == 1 && loops;
+    Ok((Rc::new(Code { certain, nodes: c.nodes, tys: c.tys, root: root.id, slots: c.slots, again: false, remember }), root.ty))
 }
+
+/// a regression as a definition
+pub fn of_fit(f: crate::fit::FitCode) -> (Rc<Code>, Ty) {
+    let ty = Ty::Thing(Thing::Fitted);
+    (Rc::new(Code { nodes: vec![Node::Fit(f.into())], tys: vec![ty], ..Code::default() }), ty)
+}
+
+/// what a list can hold
+fn storable(ty: Ty) -> bool {
+    !(ty.is_list() || matches!(ty, Ty::Empty | Ty::Action | Ty::Cond))
+}
+
+const COMPLEX: Ty = Ty::Thing(Thing::Complex);
 
 impl Compiler<'_> {
     fn node(&mut self, n: Node, ty: Ty, free: u128, cost: u32) -> C {
@@ -346,69 +405,209 @@ impl Compiler<'_> {
         self.over(Node::Un(op, a.id), Ty::Num, &[a], if (op as u8) < Un::Sqrt as u8 { 1 } else { 5 })
     }
 
+    /// a function of extra.rs that can't be typed
+    fn hidden(&mut self, name: &str, ty: Ty, p: &[C]) -> C {
+        let k = crate::extra::find(name).unwrap();
+        self.over(Node::Extra(k, p.iter().map(|q| q.id).collect()), ty, p, 20)
+    }
+    /// A number where one is needed: an angle counts in radians, a matrix of one element as that. `text`: what to say of a larger matrix.
+    fn number(&mut self, c: C, text: &str) -> Option<C> {
+        match c.ty {
+            Ty::Num => Some(c),
+            Ty::Thing(Thing::Angle) => Some(self.hidden(if self.g.degrees { " degrees" } else { " radians" }, Ty::Num, &[c])),
+            COMPLEX => Some(self.hidden(" number", Ty::Num, &[c])),
+            Ty::Thing(Thing::Matrix) => Some(self.over(Node::Only(c.id, text.into()), Ty::Num, &[c], 5)),
+            _ => None,
+        }
+    }
+    /// an angle as a number of degrees, in any mode
+    fn in_degrees(&mut self, c: C) -> R<C> {
+        self.each(&[c], |s, p| Ok(if p[0].ty == Ty::Num { p[0] } else { s.hidden(" degrees", Ty::Num, p) }))
+    }
+    /// complex.rs's function of that name; numbers count as complex ones
+    fn complex(&mut self, name: &str, p: &[C]) -> C {
+        self.hidden(&format!(" z{name}"), COMPLEX, p)
+    }
+    /// a number as a complex one, also in a list
+    fn widened(&mut self, c: C) -> R<C> {
+        if c.ty.element() != Ty::Num { Ok(c) } else { self.each(&[c], |s, p| Ok(s.complex("", p))) }
+    }
+    /// numbers beside complex ones become complex too
+    fn alike(&mut self, p: Vec<C>) -> R<Vec<C>> {
+        if !p.iter().any(|q| q.ty.element() == COMPLEX) {
+            return Ok(p);
+        }
+        p.into_iter().map(|q| self.widened(q)).collect()
+    }
+    /// radians as an angle
+    fn turned(&mut self, c: C) -> R<C> {
+        self.each(&[c], |s, p| Ok(s.hidden(" turned", Ty::Thing(Thing::Angle), p)))
+    }
+    /// the same for a list, element by element
+    fn numbers(&mut self, c: C) -> C {
+        if matches!(c.ty.element(), Ty::Thing(Thing::Angle | Thing::Matrix | Thing::Complex)) {
+            return self.each(&[c], |s, p| Ok(s.number(p[0], "").unwrap())).unwrap_or(c);
+        }
+        c
+    }
+
     fn op(&mut self, op: Op, a: C, b: C) -> R<C> {
-        self.each(&[a, b], |s, p| {
-            let (a, b) = (p[0], p[1]);
-            use Ty::*;
-            Ok(match (op, a.ty, b.ty) {
-                (_, Num, Num) => s.bin(match op { Op::Add => Bin::Add, Op::Sub => Bin::Sub, Op::Mul | Op::Beside => Bin::Mul, Op::Div => Bin::Div, Op::Pow => Bin::Pow }, a, b),
-                (Op::Add, Point, Point) => s.over(Node::PointAdd(a.id, b.id), Point, p, 2),
-                (Op::Sub, Point, Point) => s.over(Node::PointSub(a.id, b.id), Point, p, 2),
-                (Op::Mul | Op::Beside, Point, Num) => s.over(Node::PointMul(a.id, b.id), Point, p, 2),
-                (Op::Mul | Op::Beside, Num, Point) => s.over(Node::PointMul(b.id, a.id), Point, p, 2),
-                (Op::Div, Point, Num) => s.over(Node::PointDiv(a.id, b.id), Point, p, 2),
-                (Op::Mul, Point, Point) => s.over(Node::Dot(a.id, b.id), Num, p, 2),
-                (Op::Add, Polygon, Point) => s.over(Node::PolygonMove(a.id, b.id), Polygon, p, 20),
-                (Op::Add, Point, Polygon) => s.over(Node::PolygonMove(b.id, a.id), Polygon, p, 20),
-                (Op::Sub, Polygon, Point) => {
-                    let b = s.negative(b)?;
-                    s.over(Node::PolygonMove(a.id, b.id), Polygon, p, 20)
-                }
-                (Op::Sub, Point, Polygon) => {
-                    let b = s.negative(b)?;
-                    s.over(Node::PolygonMove(b.id, a.id), Polygon, p, 20)
-                }
-                (Op::Mul | Op::Beside, Polygon, Num) => s.over(Node::PolygonScale(a.id, b.id), Polygon, p, 20),
-                (Op::Mul | Op::Beside, Num, Polygon) => s.over(Node::PolygonScale(b.id, a.id), Polygon, p, 20),
-                (Op::Div, Polygon, Num) => {
-                    let one = s.num(num::ONE);
-                    let b = s.bin(Bin::Div, one, b);
-                    s.over(Node::PolygonScale(a.id, b.id), Polygon, p, 20)
-                }
-                _ => {
-                    let (x, y) = (a.ty.text(), b.ty.text());
-                    return wrong(match op {
-                        Op::Add => format!("Cannot add {x} and {y}."),
-                        Op::Sub => format!("Cannot subtract {y} from {x}."),
-                        Op::Mul | Op::Beside => format!("Cannot multiply {x} by {y}."),
-                        Op::Div => format!("Cannot divide {x} by {y}."),
-                        Op::Pow => format!("Cannot raise {x} to {y}."),
-                    });
-                }
-            })
+        let text = || {
+            let (x, y) = (a.ty.text(), b.ty.text());
+            match op {
+                Op::Add => format!("Cannot add {x} and {y}."),
+                Op::Sub => format!("Cannot subtract {y} from {x}."),
+                Op::Mul | Op::Beside => format!("Cannot multiply {x} by {y}."),
+                Op::Div => format!("Cannot divide {x} by {y}."),
+                Op::Pow => format!("Cannot raise {x} to {y}."),
+                Op::Of => format!("Cannot take a percentage with {x} and {y}."),
+            }
+        };
+        if a.ty == Ty::Empty || b.ty == Ty::Empty {
+            let (x, y) = (a.ty.element(), b.ty.element());
+            let moves = |t: Ty| matches!(t, Ty::Empty | Ty::Num | Ty::Point | Ty::Polygon | Ty::Thing(Thing::Matrix | Thing::Angle | Thing::Complex));
+            let counts = |t: Ty| matches!(t, Ty::Empty | Ty::Num | Ty::Thing(Thing::Angle | Thing::Complex));
+            let fits = match op {
+                Op::Add | Op::Sub => moves(x) && moves(y),
+                Op::Mul | Op::Beside | Op::Of => ![x, y].iter().any(|t| matches!(t, Ty::Action | Ty::Thing(Thing::Spread))),
+                Op::Div => moves(x) && counts(y),
+                Op::Pow => (counts(x) || x == Ty::Thing(Thing::Matrix)) && counts(y),
+            };
+            return if fits { Ok(self.empty()) } else { wrong(text()) };
+        }
+        let y = self.each(&[a, b], |s, p| s.one_op(op, p[0], p[1], &text));
+        named(y, text)
+    }
+    fn one_op(&mut self, op: Op, a: C, b: C, text: &dyn Fn() -> String) -> R<C> {
+        use Ty::*;
+        const MATRIX: Ty = Thing(self::Thing::Matrix);
+        const ANGLE: Ty = Thing(self::Thing::Angle);
+        let p = &[a, b];
+        let s = self;
+        Ok(match (op, a.ty, b.ty) {
+            (Op::Of, Num, _) => {
+                let part = s.num(num::int(100));
+                let part = s.bin(Bin::Div, a, part);
+                return s.one_op(Op::Beside, part, b, text);
+            }
+            (Op::Of, Point, Num) => {
+                let part = s.num(num::int(100));
+                let part = s.bin(Bin::Div, b, part);
+                return s.one_op(Op::Beside, a, part, text);
+            }
+            (_, Num, Num) => s.bin(match op { Op::Add => Bin::Add, Op::Sub => Bin::Sub, Op::Mul | Op::Beside | Op::Of => Bin::Mul, Op::Div => Bin::Div, Op::Pow => Bin::Pow }, a, b),
+            (Op::Add, Point, Point) => s.over(Node::PointAdd(a.id, b.id), Point, p, 2),
+            (Op::Sub, Point, Point) => s.over(Node::PointSub(a.id, b.id), Point, p, 2),
+            (Op::Mul | Op::Beside, Point, Num) => s.over(Node::PointMul(a.id, b.id), Point, p, 2),
+            (Op::Mul | Op::Beside, Num, Point) => s.over(Node::PointMul(b.id, a.id), Point, p, 2),
+            (Op::Div, Point, Num) => s.over(Node::PointDiv(a.id, b.id), Point, p, 2),
+            (Op::Mul, Point, Point) => s.over(Node::Dot(a.id, b.id), Num, p, 2),
+            (Op::Add, Polygon, Point) => s.over(Node::PolygonMove(a.id, b.id), Polygon, p, 20),
+            (Op::Add, Point, Polygon) => s.over(Node::PolygonMove(b.id, a.id), Polygon, p, 20),
+            (Op::Sub, Polygon, Point) => {
+                let b = s.negative(b)?;
+                s.over(Node::PolygonMove(a.id, b.id), Polygon, p, 20)
+            }
+            (Op::Sub, Point, Polygon) => {
+                let b = s.negative(b)?;
+                s.over(Node::PolygonMove(b.id, a.id), Polygon, p, 20)
+            }
+            (Op::Mul | Op::Beside, Polygon, Num) => s.over(Node::PolygonScale(a.id, b.id), Polygon, p, 20),
+            (Op::Mul | Op::Beside, Num, Polygon) => s.over(Node::PolygonScale(b.id, a.id), Polygon, p, 20),
+            (Op::Div, Polygon, Num) => {
+                let one = s.num(num::ONE);
+                let b = s.bin(Bin::Div, one, b);
+                s.over(Node::PolygonScale(a.id, b.id), Polygon, p, 20)
+            }
+            (Op::Add, MATRIX, MATRIX) => s.hidden(" m+m", MATRIX, p),
+            (Op::Sub, MATRIX, MATRIX) => s.hidden(" m-m", MATRIX, p),
+            (Op::Mul | Op::Beside, MATRIX, MATRIX) => s.hidden(" m*m", MATRIX, p),
+            (Op::Mul | Op::Beside, MATRIX, Num) => s.hidden(" m*n", MATRIX, p),
+            (Op::Mul | Op::Beside, Num, MATRIX) => s.hidden(" m*n", MATRIX, &[b, a]),
+            (Op::Div, MATRIX, Num) => s.hidden(" m/n", MATRIX, p),
+            (Op::Pow, MATRIX, Num) => s.hidden(" m^n", MATRIX, p),
+            (Op::Mul | Op::Beside, MATRIX, Point) => s.hidden(" m*p", Point, p),
+            (Op::Mul | Op::Beside, MATRIX, Polygon) => s.hidden(" m*g", Polygon, p),
+            (Op::Add | Op::Sub, ANGLE, ANGLE) | (Op::Mul | Op::Beside, ANGLE, Num) | (Op::Mul | Op::Beside, Num, ANGLE) | (Op::Div, ANGLE, Num) => {
+                let sides = p.map(|q| if q.ty == ANGLE { s.hidden(" degrees", Num, &[q]) } else { q });
+                let y = s.one_op(op, sides[0], sides[1], text)?;
+                s.hidden(" angle", ANGLE, &[y])
+            }
+            (_, COMPLEX, Num | COMPLEX | ANGLE) | (_, Num | ANGLE, COMPLEX) => {
+                let p = p.map(|q| if q.ty == ANGLE { s.number(q, "").unwrap() } else { q });
+                s.complex(match op { Op::Add => "+", Op::Sub => "-", Op::Mul | Op::Beside | Op::Of => "*", Op::Div => "/", Op::Pow => "^" }, &p)
+            }
+            (Op::Pow, MATRIX, COMPLEX) => return wrong("A matrix can only be raised to integer powers."),
+            (Op::Mul | Op::Beside | Op::Div, COMPLEX, Point | Polygon | MATRIX) | (Op::Mul | Op::Beside | Op::Div, Point | Polygon | MATRIX, COMPLEX) => {
+                let p = p.map(|q| if q.ty == COMPLEX { s.number(q, "").unwrap() } else { q });
+                return s.one_op(op, p[0], p[1], text);
+            }
+            _ if [a.ty, b.ty].contains(&COMPLEX) => return misfit(),
+            _ if [a.ty, b.ty].iter().any(|t| matches!(*t, MATRIX | ANGLE)) => {
+                let (Some(x), Some(y)) = (if matches!(a.ty, MATRIX | ANGLE) { s.number(a, &text()) } else { Some(a) }, if matches!(b.ty, MATRIX | ANGLE) { s.number(b, &text()) } else { Some(b) }) else { return misfit() };
+                return s.one_op(op, x, y, text);
+            }
+            _ => return misfit(),
         })
     }
     fn negative(&mut self, a: C) -> R<C> {
-        self.each(&[a], |s, p| match p[0].ty {
+        let y = self.each(&[a], |s, p| match p[0].ty {
             Ty::Num => Ok(s.un(Un::Neg, p[0])),
             Ty::Point | Ty::Polygon => {
                 let m = s.num(num::ONE.neg());
                 let n = if p[0].ty == Ty::Point { Node::PointMul(p[0].id, m.id) } else { Node::PolygonScale(p[0].id, m.id) };
                 Ok(s.over(n, p[0].ty, p, 2))
             }
-            t => wrong(format!("Cannot negate {}.", t.text())),
-        })
+            COMPLEX => Ok(s.complex("neg", p)),
+            Ty::Thing(Thing::Matrix | Thing::Angle) => {
+                let m = s.num(num::ONE.neg());
+                s.one_op(Op::Beside, m, p[0], &String::new)
+            }
+            _ => misfit(),
+        });
+        named(y, || format!("Cannot negate {}.", a.ty.text()))
     }
 
     // ---------------------------------------------------------------- conditions
 
     fn condition(&mut self, a: &Ast) -> R<C> {
+        if let Ast::Logic(and, a, b) = a {
+            let sides = [self.condition(a)?, self.condition(b)?];
+            return self.each(&sides, |s, p| Ok(s.over(if *and { Node::And(p[0].id, p[1].id) } else { Node::Or(p[0].id, p[1].id) }, Ty::Cond, p, 0)));
+        }
+        if let Ast::Dot(a) = a {
+            return self.condition(a);
+        }
+        if let Ast::Foreign(_, args) = a {
+            // contains(shape, point) or contains(shape, x, y)
+            let mut parts = args.iter().map(|v| self.expr(v)).collect::<R<Vec<C>>>()?;
+            let kinds: Vec<Ty> = parts.iter().map(|p| p.ty.element()).collect();
+            if kinds == [Ty::Polygon, Ty::Num, Ty::Num] {
+                let p = self.each(&parts[1..], |s, p| Ok(s.over(Node::MakePoint(p[0].id, p[1].id), Ty::Point, p, 1)))?;
+                parts.splice(1.., [p]);
+            } else if kinds.len() == 3 {
+                return wrong("Function 'contains' cannot be applied to these arguments.");
+            } else if kinds != [Ty::Polygon, Ty::Point] {
+                return wrong("Function 'contains' requires a polygon, then a point or 2 numbers.");
+            }
+            let k = crate::extra::find(" contains").unwrap();
+            return self.each(&parts, |s, p| Ok(s.over(Node::Extra(k, p.iter().map(|q| q.id).collect()), Ty::Cond, p, 40)));
+        }
         let Ast::Compare(values, signs) = a else { return wrong("A piecewise expression must have at least one condition.") };
         let parts = values.iter().map(|v| self.expr(v)).collect::<R<Vec<C>>>()?;
-        self.each(&parts, |s, p| {
-            if let Some(q) = p.iter().find(|q| q.ty != Ty::Num) {
-                return wrong(format!("Cannot compare a number to {}.", q.ty.text()));
+        for two in parts.windows(2) {
+            let counts = |c: &C| matches!(c.ty.element(), Ty::Num | Ty::Empty | Ty::Thing(Thing::Angle | Thing::Complex));
+            if !counts(&two[0]) || !counts(&two[1]) {
+                return wrong(format!("Cannot compare {} to {}.", two[0].ty.text(), two[1].ty.text()));
             }
+        }
+        // 1+i=1+i is true, but a list with complex numbers has none that are equal to anything
+        if parts.len() == 2 && signs[..] == [Cmp::Eq] && parts.iter().any(|p| p.ty == COMPLEX) && parts.iter().all(|p| matches!(p.ty, Ty::Num | COMPLEX)) {
+            let k = crate::extra::find(" z=").unwrap();
+            return Ok(self.over(Node::Extra(k, parts.iter().map(|q| q.id).collect()), Ty::Cond, &parts, 5));
+        }
+        self.each(&parts, |s, p| {
+            let p = &p.iter().map(|&q| s.number(q, "").unwrap()).collect::<Vec<C>>()[..];
             let mut all: Option<C> = None;
             for (i, &sign) in signs.iter().enumerate() {
                 let one = s.over(Node::Compare(sign, p[i].id, p[i + 1].id), Ty::Cond, &p[i..i + 2], 1);
@@ -424,27 +623,62 @@ impl Compiler<'_> {
     fn when(&mut self, cases: &[(Ast, Option<Ast>)], other: Option<&Ast>) -> R<C> {
         let conditions = cases.iter().map(|c| self.condition(&c.0)).collect::<R<Vec<C>>>()?;
         let mut values = vec![];
-        for c in cases {
-            values.push(match &c.1 { Some(v) => self.expr(v)?, None => self.num(num::ONE) });
+        let mut not_yet = None;
+        for v in cases.iter().map(|c| c.1.as_ref()).chain(other.map(Some)) {
+            let Some(v) = v else {
+                values.push(self.num(num::ONE));
+                continue;
+            };
+            let (loops, bindings, body) = (self.loops.len(), self.bindings.len(), self.body);
+            match self.expr(v) {
+                Ok(c) => values.push(c),
+                // a call of the function that is being compiled, and nothing says yet what kind it gives (Graph::instance)
+                Err(e) if e.text == NOT_YET => {
+                    self.loops.truncate(loops);
+                    self.bindings.truncate(bindings);
+                    self.in_place.retain(|k| k.1 < bindings);
+                    self.body = body;
+                    not_yet = Some(e);
+                }
+                Err(e) => return Err(e),
+            }
         }
-        if let Some(o) = other {
-            values.push(self.expr(o)?);
+        if let Some(e) = not_yet {
+            // only the kind matters in this round
+            if conditions.iter().any(|c| c.ty.is_list()) {
+                return wrong(PER_ELEMENT);
+            }
+            if values.is_empty() && other.is_none() {
+                return Ok(self.undefined(Ty::Num));
+            }
+            let Some(first) = values.iter().find(|v| v.ty.element() != Ty::Empty).or(values.first()) else { return Err(e) };
+            let list = values.iter().any(|v| v.ty.is_list());
+            let ty = if list { first.ty.list() } else { first.ty };
+            return Ok(self.undefined(ty));
         }
         if values.iter().any(|v| matches!(v.ty, Ty::Cond | Ty::Conds)) {
             return wrong("Cannot use an inequality here.");
         }
+        values = self.alike(values)?;
+        // angles stay angles only among themselves
+        if values.iter().any(|v| v.ty.element() == Ty::Thing(Thing::Angle)) && values.iter().any(|v| v.ty.element() == Ty::Num) {
+            values = values.into_iter().map(|v| self.numbers(v)).collect();
+        }
+        if let (Some(k), true) = (values.iter().find(|v| v.ty == Ty::Action), values.iter().any(|v| v.ty == Ty::Empty)) {
+            return wrong(format!("Cannot use {} and {} as the branches in a piecewise. Every branch must have the same type.", k.ty.text(), Ty::Empty.text()));
+        }
         let mut kind: Option<Ty> = None;
         for v in &values {
-            let e = v.ty.element();
-            if e == Ty::Empty {
+            if v.ty.element() == Ty::Empty {
                 continue;
             }
             match kind {
-                Some(k) if k != e => return wrong(format!("Cannot use {} and {} as the branches in a piecewise. Every branch must have the same type.", k.text(), e.text())),
-                _ => kind = Some(e),
+                Some(k) if k.element() != v.ty.element() => return wrong(format!("Cannot use {} and {} as the branches in a piecewise. Every branch must have the same type.", k.text(), v.ty.text())),
+                Some(_) => {}
+                None => kind = Some(v.ty),
             }
         }
-        let Some(kind) = kind else { return Ok(self.empty()) };
+        let Some(kind) = kind.map(Ty::element) else { return Ok(self.empty()) };
         if conditions.iter().any(|c| c.ty == Ty::Empty) {
             return Ok(self.empty());
         }
@@ -498,7 +732,7 @@ impl Compiler<'_> {
 
     fn name(&mut self, n: Name) -> R<C> {
         if n == self.g.index && self.g.role != Role::Click || n == self.g.dt && self.g.role != Role::Tick {
-            return wrong(format!("You can't use '{}' in this context.", &self.g.names.list[n as usize][1..]));
+            return wrong(format!("You can't use '{}' in this context.", self.g.shown_name(n)));
         }
         for b in self.bindings.iter().rev() {
             if b.name == n && (b.body.is_none() || b.body == Some(self.body)) {
@@ -525,7 +759,7 @@ impl Compiler<'_> {
             }
             let (ast, params) = self.g.formula(n)?;
             if params.is_some() {
-                return wrong(format!("'{}' is a function. Try using parentheses.", self.g.names.list[n as usize]));
+                return wrong(format!("'{}' is a function. Try using parentheses.", self.g.shown_name(n)));
             }
             let c = self.inside(|s| s.expr(&ast))?;
             let c = self.lazy(c);
@@ -547,19 +781,25 @@ impl Compiler<'_> {
     fn call(&mut self, f: Name, args: &[Ast]) -> R<C> {
         let (ast, params) = self.g.formula(f)?;
         let params = params.unwrap_or_default();
-        let name = self.g.names.list[f as usize].clone();
+        let name = self.g.shown_name(f);
         let mut values = args.iter().map(|a| self.expr(a)).collect::<R<Vec<C>>>()?;
-        if values.len() == 1 && params.len() == 2 && values[0].ty == Ty::Point {
-            let p = self.lazy(values[0]);
-            values = vec![self.over(Node::X(p.id), Ty::Num, &[p], 1), self.over(Node::Y(p.id), Ty::Num, &[p], 1)];
-        }
         if values.len() != params.len() {
-            return wrong(format!("Function '{name}' requires {} arguments.", params.len()));
+            return wrong(crate::complain::own_function(&name, params.len(), values.len()));
         }
         if values.iter().any(|v| matches!(v.ty, Ty::Cond | Ty::Conds)) {
             return wrong("Cannot use an inequality here.");
         }
-        if self.replaced(f).is_some() {
+        let mut names = vec![];
+        if self.replaced(f).is_some() && self.g.calls_itself(f) {
+            // it can't be written out here: what is replaced goes along as further values
+            for i in (0..self.bindings.len()).rev() {
+                let Binding { name, c, body } = self.bindings[i];
+                if body.is_none() && !names.contains(&name) && self.g.hangs_on(f, name) {
+                    names.push(name);
+                    values.push(c);
+                }
+            }
+        } else if self.replaced(f).is_some() {
             for v in &mut values {
                 *v = self.lazy(*v);
             }
@@ -574,7 +814,30 @@ impl Compiler<'_> {
             });
         }
         let kinds: Vec<Ty> = values.iter().map(|v| v.ty).collect();
-        let (code, ty) = self.g.instance(f, &params, &kinds)?;
+        let (code, ty) = match self.g.instance(f, &params, &kinds, &names) {
+            Err(e) if e.text == PER_ELEMENT => {
+                for i in (0..kinds.len()).filter(|&i| kinds[i].is_list()) {
+                    let mut one = kinds.clone();
+                    one[i] = one[i].element();
+                    let Ok((code, ty)) = self.g.instance(f, &params, &one, &names) else { continue };
+                    if ty.is_list() || ty == Ty::Empty {
+                        continue;
+                    }
+                    for (k, v) in values.iter_mut().enumerate() {
+                        if k != i {
+                            *v = self.lazy(*v);
+                        }
+                    }
+                    return self.each(&values[i..i + 1], |s, p| {
+                        let mut all = values.clone();
+                        all[i] = p[0];
+                        Ok(s.over(Node::Call(code, all.iter().map(|v| v.id).collect()), ty, &all, 30))
+                    });
+                }
+                return Err(e);
+            }
+            done => done?,
+        };
         Ok(self.over(Node::Call(code, values.iter().map(|v| v.id).collect()), ty, &values, 30))
     }
 
@@ -584,12 +847,9 @@ impl Compiler<'_> {
         let mut found = vec![];
         for (i, (n, v)) in binds.iter().enumerate() {
             if binds[..i].iter().any(|b| b.0 == *n) {
-                return wrong("You can't define a name more than once on the right-hand side of 'with'.");
+                return wrong(format!("A 'with' expression cannot make multiple substitutions for '{}'.", self.g.shown_name(*n)));
             }
             let c = self.expr(v)?;
-            if matches!(c.ty, Ty::Action | Ty::Cond | Ty::Conds) {
-                return wrong("A value is needed on the right-hand side of 'with'.");
-            }
             found.push((*n, self.lazy(c)));
         }
         let from = self.bindings.len();
@@ -603,12 +863,17 @@ impl Compiler<'_> {
     fn for_loop(&mut self, body: &Ast, binds: &[(Name, Ast)]) -> R<C> {
         let mut lists = vec![];
         for (i, (n, v)) in binds.iter().enumerate() {
-            if self.bindings.iter().any(|b| b.name == *n && b.body.is_none()) || binds[..i].iter().any(|b| b.0 == *n) {
-                return wrong(format!("You can't define '{}' more than once on the right-hand side of 'for'.", self.g.names.list[*n as usize]));
+            if self.bindings.iter().any(|b| b.name == *n && b.body.is_none()) || self.defining.contains(n) || binds[..i].iter().any(|b| b.0 == *n) {
+                return wrong(format!("You can't define '{}' more than once on the right-hand side of 'for'.", self.g.shown_name(*n)));
             }
-            let c = self.expr(v)?;
+            let before = self.defining.len();
+            self.defining.extend(binds.iter().map(|b| b.0));
+            let c = self.expr(v);
+            self.defining.truncate(before);
+            let c = c?;
             if !c.ty.is_list() && c.ty != Ty::Empty || c.ty == Ty::Conds {
-                return wrong(format!("A definition on the right-hand side of 'for' must be a list, but {} is {}.", self.g.names.list[*n as usize], c.ty.text()));
+                let name = self.g.shown_name(*n);
+                return wrong(format!("A definition on the right-hand side of 'for' must be a list, but {name} is {}. Try {name}=[{}].", c.ty.text(), crate::print::plain(v, &self.g.names)));
             }
             lists.push((*n, c));
         }
@@ -629,7 +894,7 @@ impl Compiler<'_> {
         self.in_place.retain(|k| k.1 < from);
         let l = self.loops.pop().unwrap();
         let y = y?;
-        if !matches!(y.ty, Ty::Num | Ty::Point | Ty::Polygon | Ty::Color) {
+        if y.ty == Ty::Empty || y.ty.is_list() || matches!(y.ty, Ty::Action | Ty::Cond) {
             return wrong(format!("Cannot store {} in a list.", y.ty.text()));
         }
         let free = lists.iter().fold(y.free & !(bit & !OVERFLOW), |f, c| f | c.1.free);
@@ -640,13 +905,19 @@ impl Compiler<'_> {
     fn big(&mut self, kind: Big, body: &Ast, v: &(Name, Ast, Ast)) -> R<C> {
         let what = match kind { Big::Sum => "sum", Big::Product => "product", Big::Integral => "integral" };
         if self.bindings.iter().any(|b| b.name == v.0 && b.body.is_none_or(|b| b == self.body)) {
-            return wrong(format!("You can't use '{}' as an index because it's already defined.", self.g.names.list[v.0 as usize]));
+            return wrong(format!("You can't use '{}' as an {} because it's already defined.", self.g.shown_name(v.0), if kind == Big::Integral { "integration variable" } else { "index" }));
         }
         let ends = [self.expr(&v.1)?, self.expr(&v.2)?];
-        self.each(&ends, |s, ends| {
-            if let Some(e) = ends.iter().find(|e| e.ty != Ty::Num) {
-                return wrong(format!("Cannot use {} as a bound of {} {what}.", e.ty.text(), if kind == Big::Integral { "an" } else { "a" }));
+        for (e, side) in ends.iter().zip(["Lower", "Upper"]) {
+            if !matches!(e.ty.element(), Ty::Num | Ty::Empty | Ty::Thing(Thing::Angle | Thing::Matrix | Thing::Complex)) {
+                return wrong(format!("{side} bound of {} {what} cannot be {}.", if kind == Big::Integral { "an" } else { "a" }, e.ty.element().text()));
             }
+        }
+        let ends = ends.map(|e| self.numbers(e));
+        if ends.iter().any(|e| e.ty == Ty::Empty) {
+            return Ok(self.node(Node::Val(Val::Nums(Rc::new(vec![]))), Ty::Nums, 0, 0));
+        }
+        self.each(&ends, |s, ends| {
             s.loop_count += 1;
             let bit = if s.loop_count < 127 { 1u128 << s.loop_count } else { OVERFLOW };
             s.loops.push(Loop { bit, lazy: vec![] });
@@ -658,51 +929,156 @@ impl Compiler<'_> {
             s.bindings.drain(from..);
             s.in_place.retain(|k| k.1 < from);
             let l = s.loops.pop().unwrap();
-            let y = y?;
-            if y.ty == Ty::Empty {
+            let mut y = y?;
+            if y.ty == Ty::Empty && kind == Big::Integral {
                 return Ok(s.empty());
             }
-            if !(matches!(y.ty, Ty::Num | Ty::Nums) || kind != Big::Product && matches!(y.ty, Ty::Point | Ty::Points)) {
-                return wrong(format!("Cannot take the {what} of {}.", y.ty.text()));
+            if y.ty == Ty::Empty {
+                return Ok(s.node(Node::Val(Val::Nums(Rc::new(vec![]))), Ty::Nums, 0, 0));
+            }
+            let angle = y.ty.element() == Ty::Thing(Thing::Angle);
+            if angle && kind != Big::Sum {
+                y = s.numbers(y);
+            }
+            let fits = match y.ty.element() {
+                Ty::Num | Ty::Thing(Thing::Matrix) => true,
+                Ty::Point => kind != Big::Product,
+                Ty::Thing(Thing::Angle | Thing::Complex) => true,
+                _ => false,
+            };
+            if !fits {
+                return wrong(format!("Cannot take the {what} of {}.", if kind == Big::Integral { y.ty } else { y.ty.element() }.text()));
             }
             let free = ends[0].free | ends[1].free | y.free & !(bit & !OVERFLOW);
-            Ok(s.node(Node::Big(Run { kind, slot, from: ends[0].id, to: ends[1].id, lazy: l.lazy, body: y.id }.into()), y.ty, free, y.cost.saturating_mul(8).saturating_add(20)))
+            let y = s.node(Node::Big(Run { kind, slot, from: ends[0].id, to: ends[1].id, lazy: l.lazy, body: y.id }.into()), y.ty, free, y.cost.saturating_mul(8).saturating_add(20));
+            if angle && kind == Big::Integral && s.g.degrees {
+                return s.each(&[y], |s, p| Ok(s.hidden(" angle", Ty::Thing(Thing::Angle), p)));
+            }
+            Ok(y)
         })
     }
 
     /// a function of extra.rs: single values element by element, some lists as a whole
     fn extra(&mut self, k: usize, args: &[Ast]) -> R<C> {
-        let e = &crate::extra::ALL[k];
+        let (dot, alias) = (std::mem::take(&mut self.dot), self.alias.take());
         let mut p = args.iter().map(|a| self.expr(a)).collect::<R<Vec<C>>>()?;
-        if p.iter().any(|q| matches!(q.ty, Ty::Cond | Ty::Conds)) {
-            return wrong("Cannot use an inequality here.");
+        let mut kinds: Vec<Ty> = p.iter().map(|q| q.ty).collect();
+        let mut name = crate::extra::ALL[k].name;
+        if name == "ttest" && (kinds == [Ty::Num] || kinds == [Ty::Num, Ty::Num]) {
+            if let Some(c) = self.inferred(args) {
+                if p.len() == 1 {
+                    return Ok(c);
+                }
+                (p[0], kinds[0], name) = (c, c.ty, "null");
+            }
         }
-        let kinds = p.iter().map(|q| q.ty.text()).collect::<Vec<_>>().join(" and ");
-        let cannot = || wrong(format!("Function '{}' cannot be applied to {kinds}.", e.name));
+        if name == " grid" && p[0].ty != Ty::Nums {
+            return wrong(if p[0].ty == Ty::Empty { "Empty matrices are not allowed.".to_string() } else { format!("Cannot use {} as an element of a matrix.", p[0].ty.element().text()) });
+        }
+        if dot && matches!(name, "conj" | "arg") {
+            return wrong(format!("Function '{name}' cannot be called with dot notation."));
+        }
+        if dot && (!crate::complain::goes_with_a_dot(name) || crate::complain::cannot_have_dots(kinds[0]) || name == "mad" && matches!(kinds[0], Ty::Nums | Ty::Empty)) && !matches!(name, "p" | "pointDot" | "pointDet" | "pointPerp" | "real" | "imag") {
+            return wrong(complain(alias.unwrap_or(name), &kinds, dot));
+        }
+        if name == "discretedist" && kinds.contains(&Ty::Empty) || matches!(name, "rows" | "columns") && kinds == [Ty::Empty] {
+            return wrong(complain(alias.unwrap_or(name), &kinds, dot));
+        }
+        if matches!(name, "real" | "imag" | "conj" | "arg") && !self.g.names.complex {
+            return wrong(complain(alias.unwrap_or(name), &kinds, dot));
+        }
+        if self.g.names.complex {
+            const WIDE: [&str; 7] = ["arccosh", "arctanh", "arcsec", "arccsc", "arcsech", "arccoth", "logbase"];
+            let any = kinds.iter().any(|k| k.element() == COMPLEX);
+            let known = if name == "logbase" { "log2" } else { name };
+            if p.len() == 1 && (any || WIDE.contains(&name) && kinds[0].element() == Ty::Num) && crate::extra::find(&format!(" z{known}")).is_some() {
+                return self.each(&p, |s, p| Ok(s.complex(known, p)));
+            }
+            if name == "nthroot" && p.len() == 2 && kinds.iter().all(|k| matches!(k.element(), Ty::Num | COMPLEX)) {
+                return self.each(&p, |s, p| {
+                    let one = s.num(num::ONE);
+                    let part = s.complex("/", &[one, p[1]]);
+                    Ok(s.complex("^", &[p[0], part]))
+                });
+            }
+            if any && matches!(name, "cov" | "covp" | "corr") {
+                p = self.alike(p)?;
+            }
+        }
+        match self.overload(name, &p)? {
+            Some(y) if self.g.degrees && matches!(name, "arcsec" | "arccsc" | "arccot") => self.turned(y),
+            Some(y) => Ok(y),
+            // nothing given is no mistake
+            None if !dot && kinds == [Ty::Empty] && matches!(name, "okhsv" | "oklab" | "oklch") => Ok(self.empty()),
+            None => wrong(complain(alias.unwrap_or(name), &kinds, dot)),
+        }
+    }
+    /// the first function of this name in extra.rs that takes these; None if there is none
+    fn overload(&mut self, name: &str, given: &[C]) -> R<Option<C>> {
+        if given.iter().any(|q| q.ty == COMPLEX.list()) {
+            if let Some(k) = crate::extra::ALL.iter().position(|e| e.name == name && e.takes.starts_with('Z')) {
+                return self.fitted(k, given.to_vec(), name);
+            }
+        }
+        for k in 0..crate::extra::ALL.len() {
+            if crate::extra::ALL[k].name == name {
+                if let Some(y) = self.fitted(k, given.to_vec(), name)? {
+                    return Ok(Some(y));
+                }
+            }
+        }
+        Ok(None)
+    }
+    fn fitted(&mut self, k: usize, mut p: Vec<C>, name: &str) -> R<Option<C>> {
+        let e = &crate::extra::ALL[k];
         let takes = e.takes.trim_end_matches('*').as_bytes();
-        if e.takes.ends_with('*') && !p.is_empty() && p.iter().all(|q| q.ty == Ty::Num) {
-            p = vec![self.over(Node::MakeList(p.iter().map(|q| q.id).collect()), Ty::Nums, &p, 8)];
+        let counts = |t: Ty| matches!(t, Ty::Num | Ty::Thing(Thing::Angle | Thing::Complex));
+        if e.takes.ends_with('*') && !p.is_empty() && (p.len() > 1 || !p[0].ty.is_list()) && p.iter().all(|q| counts(q.ty.element())) {
+            // several numbers; a list among them: once for each of its elements
+            let all: Vec<C> = p.iter().map(|&q| self.numbers(q)).collect();
+            let gives = e.gives.unwrap_or(Ty::Num);
+            return self.each(&all, |s, p| {
+                let l = s.over(Node::MakeList(p.iter().map(|q| q.id).collect()), Ty::Nums, p, 8);
+                Ok(s.over(Node::Extra(k, Box::new([l.id])), gives, &[l], 40))
+            }).map(Some);
         }
         if p.len() < e.least || p.len() > takes.len() {
-            return wrong(format!("Function '{}' requires {}{} arguments.", e.name, e.least, if takes.len() > e.least { " or more" } else { "" }));
+            return Ok(None);
+        }
+        for (q, t) in p.iter_mut().zip(takes) {
+            if crate::extra::fits(*t, name, q.ty) {
+                continue;
+            }
+            if matches!(name, "okhsv" | "oklch") && q.ty.element() == Ty::Thing(Thing::Angle) {
+                *q = self.in_degrees(*q)?;
+                continue;
+            }
+            // an angle or a matrix of one element where a number is wanted
+            if *t == b'n' && matches!(q.ty.element(), Ty::Thing(Thing::Angle | Thing::Complex)) || *t == b'L' && matches!(q.ty, Ty::Things(Thing::Angle | Thing::Complex)) {
+                *q = self.numbers(*q);
+                continue;
+            }
+            return Ok(None);
         }
         let mut kept = 0;
         for (q, t) in p.iter_mut().zip(takes) {
-            let fits = match t {
-                b'L' => matches!(q.ty, Ty::Nums | Ty::Empty),
-                b'A' => q.ty.is_list() || q.ty == Ty::Empty,
-                _ => q.ty == Ty::Empty || q.ty.element() == match t { b'n' => Ty::Num, b'p' => Ty::Point, b'g' => Ty::Polygon, _ => Ty::Turn },
-            };
-            if !fits {
-                return cannot();
-            }
             if t.is_ascii_uppercase() {
                 *q = self.lazy(*q);
                 kept |= q.free;
             }
         }
-        let gives = e.gives.unwrap_or(p[0].ty);
-        let singles: Vec<usize> = (0..p.len()).filter(|&i| takes[i].is_ascii_lowercase()).collect();
+        let gives = match e.gives {
+            Some(ty) => ty,
+            None if name == "null" => {
+                let t = matches!(p[0].ty.element(), Ty::Thing(Thing::MeanT | Thing::MeansT | Thing::SlopeT));
+                Ty::Thing(if t { Thing::TTest } else { Thing::ZTest })
+            }
+            None => p[0].ty,
+        };
+        let singles: Vec<usize> = (0..p.len()).filter(|&i| !takes[i].is_ascii_uppercase()).collect();
+        if gives.is_list() && singles.iter().any(|&i| p[i].ty.is_list()) {
+            return Ok(None);
+        }
         let elements: Vec<C> = singles.iter().map(|&i| p[i]).collect();
         let mut y = self.each(&elements, |s, elements| {
             let mut all = p.clone();
@@ -712,12 +1088,13 @@ impl Compiler<'_> {
             Ok(s.over(Node::Extra(k, all.iter().map(|q| q.id).collect()), gives, &all, 40))
         })?;
         y.free |= kept;
-        Ok(y)
+        Ok(Some(y))
     }
 
     // ---------------------------------------------------------------- lists
 
     fn list(&mut self, items: &[Ast]) -> R<C> {
+        // [... for 0<a<1] is one curve
         if items.is_empty() {
             return Ok(self.empty());
         }
@@ -726,18 +1103,36 @@ impl Compiler<'_> {
             for x in first {
                 parts.push(self.expr(x)?);
             }
-            let Some(a) = a else { return wrong("Ranges must be arithmetic sequences.") };
+            let Some(a) = a else { return wrong(if first.is_empty() { "Range must have an upper and lower bound." } else { "Ranges must be arithmetic sequences." }) };
             parts.push(self.expr(a)?);
             let to = self.expr(b)?;
-            if let Some(p) = parts.iter().chain([&to]).find(|p| p.ty != Ty::Num) {
+            if let Some(p) = parts.iter().chain([&to]).find(|p| !storable(p.ty)) {
                 return wrong(format!("Cannot store {} in a list.", p.ty.text()));
+            }
+            // what a matrix does here is found out when it is worked out
+            if let Some(&m) = parts.iter().chain([&to]).find(|p| p.ty == Ty::Thing(Thing::Matrix)) {
+                if parts.iter().chain([&to]).any(|p| !matches!(p.ty, Ty::Num | Ty::Thing(Thing::Angle | Thing::Matrix))) {
+                    let m = self.number(m, "").unwrap();
+                    return Ok(self.over(Node::Range(m.id, None, m.id), Ty::Nums, &[m], 20));
+                }
+            }
+            let mut to = to;
+            for p in parts.iter_mut().chain([&mut to]) {
+                match self.number(*p, "") {
+                    Some(n) => *p = n,
+                    None => return wrong("Ranges must be arithmetic sequences."),
+                }
             }
             if parts.len() > 2 {
                 let k: Option<Vec<Num>> = parts.iter().map(|&p| self.constant(p)).collect();
                 match k {
                     Some(k) if k.windows(3).all(|w| w[1].sub(w[0]) == w[2].sub(w[1])) => {}
                     Some(_) => return wrong("Ranges must be arithmetic sequences."),
-                    None => return unknown("a range with three or more first values that aren't plain numbers"),
+                    None => {
+                        let first = self.over(Node::MakeList(parts.iter().map(|p| p.id).collect()), Ty::Nums, &parts, 8);
+                        let k = crate::extra::find(" steps").unwrap();
+                        return Ok(self.over(Node::Extra(k, Box::new([first.id, to.id])), Ty::Nums, &[first, to], 40));
+                    }
                 }
             }
             let second = if parts.len() > 1 { Some(parts[1].id) } else { None };
@@ -745,21 +1140,34 @@ impl Compiler<'_> {
             parts.push(to);
             return Ok(self.over(Node::Range(from, second, to.id), Ty::Nums, &parts, 20));
         }
+        if items.iter().filter(|x| matches!(x, Ast::Range(..))).count() > 1 {
+            return wrong("Sorry, I don't understand the way that '...' is used here.");
+        }
+        if let [.., Ast::Range(..)] = items {
+            return wrong("Range must have an upper and lower bound.");
+        }
         if items.iter().any(|x| matches!(x, Ast::Range(..))) {
             return wrong("Ranges must be arithmetic sequences.");
         }
         if let [Ast::For(body, binds)] = items {
             return self.for_loop(body, binds);
         }
-        let parts = items.iter().map(|x| self.expr(x)).collect::<R<Vec<C>>>()?;
-        let ty = parts[0].ty;
-        for p in &parts {
-            if !matches!(p.ty, Ty::Num | Ty::Point | Ty::Polygon | Ty::Color) {
-                return wrong(format!("Cannot store {} in a list.", p.ty.text()));
-            }
-            if p.ty != ty {
+        let mut parts = items.iter().map(|x| self.expr(x)).collect::<R<Vec<C>>>()?;
+        if parts.iter().all(|p| matches!(p.ty, Ty::Num | COMPLEX)) {
+            parts = self.alike(parts)?;
+        }
+        if let Some(p) = parts.iter().find(|p| !storable(p.ty)) {
+            if matches!(parts[0].ty, Ty::Num | Ty::Point | Ty::Thing(Thing::Matrix)) && matches!(p.ty, Ty::Nums | Ty::Points) {
                 return wrong("All elements of a list must have the same type.");
             }
+            return wrong(format!("Cannot store {} in a list.", p.ty.text()));
+        }
+        if parts.iter().any(|p| p.ty != parts[0].ty) && parts.iter().all(|p| matches!(p.ty, Ty::Num | Ty::Thing(Thing::Angle))) {
+            parts = parts.into_iter().map(|p| self.numbers(p)).collect();
+        }
+        let ty = parts[0].ty;
+        if parts.iter().any(|p| p.ty != ty) {
+            return wrong("All elements of a list must have the same type.");
         }
         if ty == Ty::Num {
             let k: Option<Vec<Num>> = parts.iter().map(|&p| self.constant(p)).collect();
@@ -772,10 +1180,19 @@ impl Compiler<'_> {
 
     fn index(&mut self, list: &Ast, index: &[Ast]) -> R<C> {
         let l = self.expr(list)?;
+        let test = |a: &Ast| matches!(a, Ast::Compare(..) | Ast::Logic(..) | Ast::Foreign(..)) || matches!(a, Ast::Dot(a) if matches!(**a, Ast::Foreign(..)));
         if !l.ty.is_list() && l.ty != Ty::Empty || l.ty == Ty::Conds {
-            return wrong(format!("Cannot index {} with a number.", l.ty.text()));
+            let by = match index {
+                [Ast::Compare(..) | Ast::Logic(..)] => "a true/false value",
+                [Ast::Range(Some(_), Some(_))] => "a list of numbers",
+                [Ast::Range(..)] => "a number",
+                [one] => self.expr(one)?.ty.text(),
+                _ => "a list of numbers",
+            };
+            return wrong(format!("Cannot index {} with {by}.", l.ty.text()));
         }
         match index {
+            [Ast::Range(None, None)] => return Ok(l),
             [Ast::Range(None, Some(to))] => {
                 let one = self.num(num::ONE);
                 let to = self.expr(to)?;
@@ -794,14 +1211,20 @@ impl Compiler<'_> {
                 let length = self.over(Node::Length(l.id), Ty::Num, &[l], 1);
                 let mut parts = first.iter().map(|x| self.expr(x)).collect::<R<Vec<C>>>()?;
                 parts.push(self.expr(a)?);
-                if parts.len() != 2 || parts.iter().any(|p| p.ty != Ty::Num) {
-                    return unknown("an open range with more than two first values");
+                if parts.iter().any(|p| p.ty != Ty::Num) {
+                    return wrong("Ranges must be arithmetic sequences.");
+                }
+                if parts.len() > 2 {
+                    let first = self.over(Node::MakeList(parts.iter().map(|p| p.id).collect()), Ty::Nums, &parts, 8);
+                    let k = crate::extra::find(" steps").unwrap();
+                    let range = self.over(Node::Extra(k, Box::new([first.id, length.id])), Ty::Nums, &[first, length], 40);
+                    return self.pick(l, range);
                 }
                 let range = self.over(Node::Range(parts[0].id, Some(parts[1].id), length.id), Ty::Nums, &[parts[0], parts[1], length], 20);
                 return self.pick(l, range);
             }
-            [Ast::Compare(..)] => {
-                let c = self.condition(&index[0])?;
+            [c] if test(c) => {
+                let c = self.condition(c)?;
                 if l.ty == Ty::Empty || c.ty == Ty::Empty {
                     return Ok(self.empty());
                 }
@@ -820,15 +1243,17 @@ impl Compiler<'_> {
                 };
                 return Ok(self.node(Node::Filter(Map { sources, body: cond }.into(), slot), l.ty, free, l.cost + cost + 20));
             }
-            [] => return wrong("You need something in the brackets."),
+            [] => return wrong("Square brackets cannot be empty."),
+            [_, _, ..] if index.iter().any(|x| matches!(x, Ast::List(_))) => return wrong("All elements of a list must have the same type."),
             _ => {}
         }
         let i = if index.len() == 1 && !matches!(index[0], Ast::Range(..)) { self.expr(&index[0])? } else { self.list(index)? };
         self.pick(l, i)
     }
     fn pick(&mut self, l: C, i: C) -> R<C> {
+        let i = if matches!(i.ty.element(), Ty::Thing(Thing::Angle | Thing::Complex)) { self.numbers(i) } else { i };
         if !matches!(i.ty, Ty::Num | Ty::Nums | Ty::Empty) {
-            return wrong(format!("Cannot index a list with {}.", i.ty.text()));
+            return wrong(format!("Cannot index {} with {}.", l.ty.text(), i.ty.text()));
         }
         if i.ty != Ty::Num && l.ty == Ty::Empty || i.ty == Ty::Empty {
             return Ok(self.empty());
@@ -843,11 +1268,61 @@ impl Compiler<'_> {
         y.free |= l.free;
         Ok(y)
     }
+    /// M[rows;columns]
+    fn cell(&mut self, m: &Ast, rows: &[Ast], columns: &[Ast]) -> R<C> {
+        let m = self.expr(m)?;
+        if m.ty == Ty::Empty {
+            return Ok(m);
+        }
+        if m.ty.element() != Ty::Thing(Thing::Matrix) {
+            return wrong(format!("Cannot index {} with ';'.", m.ty.text()));
+        }
+        let mut side = |at: &[Ast]| -> R<C> {
+            Ok(match at {
+                [] => self.node(Node::Val(Val::Nums(Rc::new(vec![num::float(f64::INFINITY)]))), Ty::Nums, 0, 0),
+                [one] if !matches!(one, Ast::Range(..)) => self.expr(one)?,
+                _ => self.list(at)?,
+            })
+        };
+        let (r, c) = (side(rows)?, side(columns)?);
+        let plain = |t: Ty| matches!(t, Ty::Num | Ty::Nums | Ty::Empty);
+        if !plain(r.ty) || !plain(c.ty) {
+            return wrong(format!("Cannot index {} with {} and {}.", m.ty.text(), r.ty.text(), c.ty.text()));
+        }
+        if r.ty == Ty::Num && c.ty == Ty::Num {
+            return self.each(&[m, r, c], |s, p| Ok(s.hidden(" cell", Ty::Num, p)));
+        }
+        let mut wide = |q: C| if q.ty == Ty::Num { self.over(Node::MakeList(Box::new([q.id])), Ty::Nums, &[q], 8) } else { q };
+        let (r, c) = (wide(r), wide(c));
+        let (r, c) = (self.lazy(r), self.lazy(c));
+        let mut y = self.each(&[m], |s, p| Ok(s.hidden(" part", Ty::Thing(Thing::Matrix), &[p[0], r, c])))?;
+        y.free |= r.free | c.free;
+        Ok(y)
+    }
+    fn matrix(&mut self, rows: &[Vec<Ast>]) -> R<C> {
+        let wide = rows[0].len();
+        let mut parts = vec![];
+        for a in rows.iter().flatten() {
+            let c = self.expr(a)?;
+            let c = if matches!(c.ty.element(), Ty::Thing(Thing::Angle | Thing::Complex)) { self.numbers(c) } else { c };
+            if !matches!(c.ty.element(), Ty::Num | Ty::Empty | Ty::Thing(Thing::Matrix)) {
+                return wrong(format!("Cannot use {} as an element of a matrix.", c.ty.text()));
+            }
+            parts.push(c);
+        }
+        self.each(&parts, |s, p| {
+            let ty = Ty::Thing(Thing::Matrix);
+            if p.iter().all(|q| q.ty == Ty::Num) {
+                return Ok(s.over(Node::MakeMatrix(wide as u32, p.iter().map(|q| q.id).collect()), ty, p, 20));
+            }
+            Ok(s.over(Node::Blocks(p.chunks(wide).map(|r| r.iter().map(|q| q.id).collect()).collect()), ty, p, 40))
+        })
+    }
     fn slice(&mut self, l: C, from: C, to: Option<C>) -> R<C> {
         let mut parts = vec![l, from];
         parts.extend(to);
-        if parts[1..].iter().any(|p| p.ty != Ty::Num) {
-            return wrong("Cannot index a list with this range.");
+        if let Some(p) = parts[1..].iter().find(|p| p.ty != Ty::Num) {
+            return wrong(if storable(p.ty) { "Ranges must be arithmetic sequences.".to_string() } else { format!("Cannot store {} in a list.", p.ty.text()) });
         }
         if l.ty == Ty::Empty {
             return Ok(self.empty());
@@ -858,19 +1333,129 @@ impl Compiler<'_> {
     // ---------------------------------------------------------------- functions
 
     fn function(&mut self, f: Fun, args: &[Ast], place: u32) -> R<C> {
+        let (dot, alias) = (std::mem::take(&mut self.dot), self.alias.take());
         let args = match args {
             [Ast::Group(three)] if three.len() == 3 && matches!(f, Fun::Rgb | Fun::Hsv) => three, // rgb of a point in space
             _ => args,
         };
         let p = args.iter().map(|a| self.expr(a)).collect::<R<Vec<C>>>()?;
-        if p.iter().any(|q| matches!(q.ty, Ty::Cond | Ty::Conds)) {
-            return wrong("Cannot use an inequality here.");
+        let kinds: Vec<Ty> = p.iter().map(|q| q.ty).collect();
+        let name = alias.unwrap_or(f.text());
+        if dot && (!crate::complain::goes_with_a_dot(name) && (name != "polygon" || kinds.len() > 1 || kinds[0].element() == Ty::Point) || (name != "midpoint" || kinds.len() == 1) && crate::complain::cannot_have_dots(kinds[0])) {
+            return wrong(complain(name, &kinds, dot));
         }
-        let name = f.text();
-        let count = |from: usize, to: usize| -> R<()> {
-            if p.len() < from || p.len() > to { wrong(format!("Function '{name}' requires {from}{} arguments.", if to > from { " or more" } else { "" })) } else { Ok(()) }
-        };
-        let cannot = |t: Ty| wrong(format!("Function '{name}' cannot be applied to {}.", t.text()));
+        if alias == Some("abs") && kinds[..].iter().any(|k| k.element() == Ty::Point) {
+            return wrong(complain(name, &kinds, dot));
+        }
+        let y = if kinds.iter().any(|k| matches!(k.element(), Ty::Thing(_))) { self.function_of_things(f, p, place, name) } else { self.applied(f, p, place) };
+        named(y, || complain(name, &kinds, dot))
+    }
+    /// ... where a distribution, a matrix or an angle is among the values
+    fn function_of_things(&mut self, f: Fun, p: Vec<C>, place: u32, name: &str) -> R<C> {
+        if let Some(y) = self.overload(f.text(), &p)? {
+            return Ok(y);
+        }
+        let any = |t: Thing| p.iter().any(|q| q.ty.element() == Ty::Thing(t));
+        if any(Thing::Complex) {
+            return self.function_of_complex(f, p, place);
+        }
+        if any(Thing::Angle) && !matches!(f, Fun::Length | Fun::Count | Fun::Join | Fun::Unique | Fun::Repeat | Fun::Random | Fun::Shuffle) {
+            let stays = matches!(f, Fun::Abs | Fun::Round | Fun::Floor | Fun::Ceil | Fun::Total | Fun::Mean | Fun::Median | Fun::Min | Fun::Max | Fun::Mod | Fun::Sort)
+                && p.iter().take(if f == Fun::Round { 1 } else { 9 }).all(|q| q.ty.element() == Ty::Thing(Thing::Angle));
+            if stays {
+                let mut in_degrees = vec![];
+                for q in &p {
+                    in_degrees.push(if q.ty.element() == Ty::Num { *q } else { self.each(&[*q], |s, p| Ok(s.hidden(" degrees", Ty::Num, p)))? });
+                }
+                let y = self.applied(f, in_degrees, place)?;
+                return self.each(&[y], |s, p| Ok(s.hidden(" angle", Ty::Thing(Thing::Angle), p)));
+            }
+            let p = p.iter().map(|&q| if q.ty.element() != Ty::Thing(Thing::Angle) { Ok(q) } else if f == Fun::Hsv { self.in_degrees(q) } else { Ok(self.numbers(q)) }).collect::<R<_>>()?;
+            return self.applied(f, p, place);
+        }
+        let single = matches!(f, Fun::Floor | Fun::Ceil | Fun::Round | Fun::Sign | Fun::Sqrt | Fun::Exp | Fun::Ln | Fun::Log | Fun::Sin | Fun::Cos | Fun::Tan | Fun::Arcsin | Fun::Arccos | Fun::Arctan
+            | Fun::Sinh | Fun::Cosh | Fun::Tanh | Fun::Csc | Fun::Sec | Fun::Cot | Fun::Mod | Fun::Abs | Fun::Rgb | Fun::Hsv);
+        if any(Thing::Matrix) && single {
+            // a matrix of one element counts as that
+            let text = complain(name, &p.iter().map(|q| q.ty).collect::<Vec<_>>(), false);
+            let mut plain = vec![];
+            for q in &p {
+                plain.push(if q.ty.element() == Ty::Thing(Thing::Matrix) { self.each(&[*q], |s, p| Ok(s.number(p[0], &text).unwrap()))? } else { *q });
+            }
+            return self.applied(f, plain, place);
+        }
+        self.applied(f, p, place)
+    }
+    fn function_of_complex(&mut self, f: Fun, p: Vec<C>, place: u32) -> R<C> {
+        match f {
+            Fun::Length | Fun::Count | Fun::Unique | Fun::Shuffle => return self.applied(f, p, place),
+            Fun::Repeat | Fun::Random => {
+                let mut p = p;
+                for q in p.iter_mut().skip(1) {
+                    *q = self.numbers(*q);
+                }
+                if f == Fun::Random && !p[0].ty.is_list() {
+                    p[0] = self.numbers(p[0]);
+                }
+                return self.applied(f, p, place);
+            }
+            Fun::Join => {
+                let p = self.alike(p)?;
+                return self.applied(f, p, place);
+            }
+            Fun::Sort if p.len() == 1 && p[0].ty.is_list() => return Ok(self.hidden(" zsort", COMPLEX.list(), &p)),
+            Fun::Sort if p.len() == 2 => {
+                let by = if p[1].ty == COMPLEX.list() { self.hidden(" zrank", Ty::Nums, &p[1..]) } else { p[1] };
+                return self.applied(f, vec![p[0], by], place);
+            }
+            Fun::Total | Fun::Mean if p.len() == 1 => {
+                let name = if f == Fun::Total { " ztotal" } else { " zmean" };
+                return Ok(if p[0].ty.is_list() { self.hidden(name, COMPLEX, &p) } else { p[0] });
+            }
+            Fun::Total | Fun::Mean | Fun::Gcd | Fun::Lcm if p.len() > 1 => {
+                let name = match f { Fun::Gcd => "gcd", Fun::Lcm => "lcm", _ => "+" };
+                return self.each(&p, |s, p| {
+                    if p.iter().any(|q| !matches!(q.ty, Ty::Num | COMPLEX)) {
+                        return misfit();
+                    }
+                    let mut y = p[0];
+                    for &q in &p[1..] {
+                        y = s.complex(name, &[y, q]);
+                    }
+                    let n = s.num(num::int(p.len()));
+                    Ok(if f == Fun::Mean { s.complex("/", &[y, n]) } else { y })
+                });
+            }
+            Fun::Abs if p.len() == 1 => return self.each(&p, |s, p| Ok(s.hidden(" zabs", Ty::Num, p))),
+            _ => {}
+        }
+        let name = match (f, p.len()) { (Fun::Log, 2) => "log2", (Fun::Round, 2) => "round2", (Fun::Mod, 2) => "mod", (_, 1) => f.text(), _ => "" };
+        if !name.is_empty() && crate::extra::find(&format!(" z{name}")).is_some() && !matches!(f, Fun::Gcd | Fun::Lcm) {
+            return self.each(&p, |s, p| if p.iter().all(|q| matches!(q.ty, Ty::Num | COMPLEX)) { Ok(s.complex(name, p)) } else { misfit() });
+        }
+        let p = p.into_iter().map(|q| if q.ty.element() == COMPLEX { self.numbers(q) } else { q }).collect();
+        self.applied(f, p, place)
+    }
+    fn applied(&mut self, f: Fun, p: Vec<C>, place: u32) -> R<C> {
+        // these are complex even for numbers that don't need it
+        if self.g.names.complex && matches!(f, Fun::Sqrt | Fun::Ln | Fun::Log | Fun::Arcsin | Fun::Arccos) && !p.is_empty() && p.iter().all(|q| q.ty.element() == Ty::Num) {
+            let p = p.into_iter().map(|q| self.widened(q)).collect::<R<Vec<C>>>()?;
+            return self.function_of_complex(f, p, place);
+        }
+        let count = |from: usize, to: usize| -> R<()> { if p.len() < from || p.len() > to { misfit() } else { Ok(()) } };
+        let cannot = |_: Ty| misfit();
+        if self.g.degrees && p.first().is_some_and(|q| q.ty.element() == Ty::Num) {
+            if let Some(n) = match f { Fun::Sin => Some(" sin"), Fun::Cos => Some(" cos"), Fun::Tan => Some(" tan"), Fun::Cot => Some(" cot"), Fun::Sec => Some(" sec"), Fun::Csc => Some(" csc"), _ => None } {
+                count(1, 1)?;
+                return self.each(&p, |s, p| Ok(s.hidden(n, Ty::Num, p)));
+            }
+            if matches!(f, Fun::Arcsin | Fun::Arccos | Fun::Arctan) {
+                self.g.degrees = false;
+                let y = self.applied(f, p, place);
+                self.g.degrees = true;
+                return self.turned(y?);
+            }
+        }
         let single = match f {
             Fun::Floor => Some(Un::Floor),
             Fun::Ceil => Some(Un::Ceil),
@@ -910,6 +1495,37 @@ impl Compiler<'_> {
             Fun::Lcm if p.len() > 1 => Some(Bin::Lcm),
             _ => None,
         };
+        if matches!(f, Fun::Total | Fun::Mean) && !p.is_empty() && (p.len() > 1 || !p[0].ty.is_list()) && p.iter().all(|q| q.ty == p[0].ty) && (p[0].ty == Ty::Point || p.len() > 1 && p[0].ty == Ty::Thing(Thing::Matrix)) {
+            let mut y = p[0];
+            for &q in &p[1..] {
+                y = self.op(Op::Add, y, q)?;
+            }
+            let n = self.num(num::int(p.len()));
+            return if f == Fun::Mean { self.op(Op::Div, y, n) } else { Ok(y) };
+        }
+        let one_kind = p.len() > 1 && p.iter().all(|q| q.ty.element() == p[0].ty.element()) && !matches!(p[0].ty.element(), Ty::Empty | Ty::Action);
+        if f == Fun::Length && one_kind && p.iter().all(|q| !q.ty.is_list()) {
+            return Ok(self.num(num::int(p.len())));
+        }
+        if f == Fun::Count && one_kind {
+            return self.each(&p, |s, p| Ok(s.num(num::int(p.len()))));
+        }
+        if f == Fun::Median && one_kind {
+            return self.each(&p, |s, p| {
+                if p[0].ty != Ty::Num {
+                    return misfit();
+                }
+                let l = s.over(Node::MakeList(p.iter().map(|q| q.id).collect()), Ty::Nums, p, 8);
+                Ok(s.over(Node::Fold(Fold::Median, l.id), Ty::Num, &[l], 8))
+            });
+        }
+        if matches!(f, Fun::Gcd | Fun::Lcm) && p.len() == 1 {
+            return match p[0].ty {
+                Ty::Num => Ok(self.bin(if f == Fun::Gcd { Bin::Gcd } else { Bin::Lcm }, p[0], p[0])),
+                Ty::Nums | Ty::Empty => Ok(self.overload(if f == Fun::Gcd { " gcd" } else { " lcm" }, &p)?.unwrap()),
+                _ => misfit(),
+            };
+        }
         if let Some(op) = double {
             if !matches!(f, Fun::Min | Fun::Max | Fun::Total | Fun::Mean | Fun::Gcd | Fun::Lcm) {
                 count(2, 2)?;
@@ -961,7 +1577,7 @@ impl Compiler<'_> {
                 let kinds: Vec<Ty> = p.iter().map(|q| q.ty.element()).filter(|&t| t != Ty::Empty).collect();
                 let Some(&k) = kinds.first() else { return Ok(self.empty()) };
                 if kinds.iter().any(|&t| t != k) || k == Ty::Action {
-                    return wrong(format!("Function 'join' cannot be applied to {}.", p.iter().map(|q| q.ty.text()).collect::<Vec<_>>().join(" and ")));
+                    return misfit();
                 }
                 Ok(self.over(Node::Join(p.iter().map(|q| q.id).collect()), k.list(), &p, 15))
             }
@@ -990,8 +1606,11 @@ impl Compiler<'_> {
             }
             Fun::Repeat => {
                 count(2, 2)?;
-                if p[1].ty != Ty::Num || !matches!(p[0].ty, Ty::Num | Ty::Point | Ty::Polygon | Ty::Color) {
-                    return unknown("repeat() of a list");
+                if p[1].ty == Ty::Empty && p[0].ty.is_list() || p.iter().all(|q| q.ty == Ty::Empty) {
+                    return Ok(self.empty());
+                }
+                if !(p[1].ty == Ty::Num && storable(p[0].ty) || p[1].ty == Ty::Nums && p[0].ty.is_list()) {
+                    return misfit();
                 }
                 Ok(self.over(Node::Repeat(p[0].id, p[1].id), p[0].ty.list(), &p, 10))
             }
@@ -1001,9 +1620,9 @@ impl Compiler<'_> {
                     Ty::Points => Ok(self.over(Node::PolygonOf(p[0].id), Ty::Polygon, &p, 5)),
                     Ty::Point => Ok(self.over(Node::MakePolygon(Box::new([p[0].id])), Ty::Polygon, &p, 5)),
                     Ty::Empty => Ok(self.node(Node::Val(Val::undefined(Ty::Polygon)), Ty::Polygon, 0, 0)),
-                    _ => wrong("Function 'polygon' requires several points."),
+                    _ => misfit(),
                 },
-                2 if p.iter().all(|q| matches!(q.ty, Ty::Num | Ty::Nums | Ty::Empty)) => {
+                2 if p.iter().all(|q| matches!(q.ty, Ty::Num | Ty::Nums | Ty::Empty)) && p.iter().any(|q| q.ty != Ty::Num) => {
                     let l = self.each(&p, |s, p| Ok(s.over(Node::MakePoint(p[0].id, p[1].id), Ty::Point, p, 1)))?;
                     match l.ty {
                         Ty::Empty => Ok(self.node(Node::Val(Val::undefined(Ty::Polygon)), Ty::Polygon, 0, 0)),
@@ -1013,11 +1632,12 @@ impl Compiler<'_> {
                 }
                 _ => self.each(&p, |s, p| {
                     if p.iter().any(|q| q.ty != Ty::Point) {
-                        return wrong("Function 'polygon' requires several points.");
+                        return misfit();
                     }
                     Ok(s.over(Node::MakePolygon(p.iter().map(|q| q.id).collect()), Ty::Polygon, p, 10))
                 }),
             },
+            Fun::Rgb | Fun::Hsv | Fun::Midpoint if p.len() == 1 && p[0].ty == Ty::Empty => Ok(self.empty()),
             Fun::Rgb | Fun::Hsv => {
                 count(3, 3)?;
                 self.each(&p, |s, p| {
@@ -1030,10 +1650,10 @@ impl Compiler<'_> {
             }
             Fun::Distance | Fun::Midpoint => {
                 count(2, 2)?;
-                let d = if f == Fun::Distance { self.op(Op::Sub, p[0], p[1])? } else { self.op(Op::Add, p[0], p[1])? };
-                if d.ty.element() != Ty::Point && d.ty != Ty::Empty {
-                    return cannot(p[0].ty);
+                if p.iter().any(|q| !matches!(q.ty.element(), Ty::Point | Ty::Empty)) {
+                    return misfit();
                 }
+                let d = if f == Fun::Distance { self.op(Op::Sub, p[0], p[1])? } else { self.op(Op::Add, p[0], p[1])? };
                 if f == Fun::Distance {
                     return self.each(&[d], |s, p| Ok(s.over(Node::Norm(p[0].id), Ty::Num, p, 5)));
                 }
@@ -1041,7 +1661,7 @@ impl Compiler<'_> {
                 self.op(Op::Div, d, two)
             }
             Fun::Random | Fun::Shuffle => self.draw(f, p, place),
-            _ => unknown(format!("{name}() with {} arguments", p.len())),
+            _ => misfit(),
         }
     }
 
@@ -1054,19 +1674,29 @@ impl Compiler<'_> {
         let mut d = Draw { place, count: None, seed: None, from: None, params };
         let mut p = p;
         let mut ty = Ty::Num;
-        if p.first().is_some_and(|q| q.ty.is_list() || q.ty == Ty::Empty) {
+        if f == Fun::Random && p.len() > 3 {
+            return misfit();
+        }
+        if p.first().is_some_and(|q| q.ty == Ty::Things(Thing::Spread)) {
+            return wrong("Cannot sample from a list of distributions");
+        }
+        if f == Fun::Random && p.first().is_some_and(|q| q.ty == Ty::Thing(Thing::Spread)) {
+            let l = p.remove(0);
+            d.from = Some(l.id);
+            free |= l.free;
+        } else if p.first().is_some_and(|q| q.ty.is_list() || q.ty == Ty::Empty) {
             let l = p.remove(0);
             if l.ty == Ty::Empty {
-                return Ok(self.empty());
+                return Ok(if f == Fun::Random && p.is_empty() { self.undefined(Ty::Num) } else { self.empty() });
             }
             d.from = Some(l.id);
             ty = l.ty.element();
             free |= l.free;
         } else if f == Fun::Shuffle {
-            return wrong("Function 'shuffle' requires a list.");
+            return misfit();
         }
-        if let Some(q) = p.iter().find(|q| q.ty != Ty::Num) {
-            return wrong(format!("Function '{}' cannot be applied to {}.", f.text(), q.ty.text()));
+        if p.iter().any(|q| q.ty != Ty::Num) || f == Fun::Shuffle && p.len() > 1 {
+            return misfit();
         }
         free = p.iter().fold(free, |s, q| s | q.free);
         if f == Fun::Shuffle {
@@ -1076,7 +1706,7 @@ impl Compiler<'_> {
         d.count = p.first().map(|q| q.id);
         d.seed = p.get(1).map(|q| q.id);
         if p.len() > 2 {
-            return unknown("random() with more than two values");
+            return misfit();
         }
         let ty = if d.count.is_some() { ty.list() } else { ty };
         Ok(self.node(Node::Random(d.into()), ty, free, 60))
@@ -1094,13 +1724,60 @@ impl Compiler<'_> {
             Ast::Num(n) => Ok(self.num(*n)),
             Ast::Name(n) => self.name(*n),
             Ast::Call(f, args) => self.call(*f, args),
-            Ast::Slope(f, args) => {
-                let f = self.g.slope_of(*f)?;
-                self.call(f, args)
+            Ast::Slope(f, args, times) => {
+                let (_, params) = self.g.formula(*f)?;
+                let wanted = params.map_or(0, |p| p.len());
+                if wanted > 1 && args.len() == wanted {
+                    return wrong("Prime notation can only be used for functions of a single argument.");
+                }
+                if args.len() != wanted {
+                    return wrong(crate::complain::own_function(&self.g.shown_name(*f), wanted, args.len()));
+                }
+                let x = self.expr(&args[0])?;
+                if !matches!(x.ty.element(), Ty::Num | Ty::Empty | Ty::Thing(Thing::Angle | Thing::Complex)) {
+                    return wrong(format!("Cannot take derivative of '{}' with respect to {}.", self.g.shown_name(*f), x.ty.element().text()));
+                }
+                let mut d = *f;
+                for _ in 0..*times {
+                    d = self.g.slope_of(d)?;
+                }
+                self.call(d, args)
+            }
+            Ast::Diff(body, n) => {
+                if self.bindings.iter().any(|b| b.name == *n) {
+                    let ty = self.name(*n)?.ty.element();
+                    if !matches!(ty, Ty::Num | Ty::Empty | Ty::Thing(Thing::Angle | Thing::Complex)) {
+                        return wrong(format!("Cannot take derivative with respect to '{}' because it is {}.", self.g.shown_name(*n), ty.text()));
+                    }
+                }
+                let y = self.expr(body)?;
+                if !matches!(y.ty.element(), Ty::Num | Ty::Point | Ty::Empty | Ty::Thing(Thing::Matrix | Thing::Angle | Thing::Complex)) {
+                    return wrong(format!("Cannot take the derivative of {}.", y.ty.text()));
+                }
+                let d = crate::slope::along(self.g, body, *n)?;
+                self.expr(&d)
+            }
+            Ast::Dot(call) => {
+                self.dot = true;
+                self.piece(call)
+            }
+            Ast::Called(name, call) => {
+                self.alias = Some(name);
+                self.piece(call)
             }
             Ast::Fn(f, args, place) => self.function(*f, args, *place),
             Ast::Op(op, a, b) => {
-                let (a, b) = (self.expr(a)?, self.expr(b)?);
+                let name = if let Ast::Name(n) = **a { Some(n) } else { None };
+                let whole = matches!(&**b, Ast::Num(n) if n.d == 1.0) || matches!(&**b, Ast::Neg(n) if matches!(**n, Ast::Num(n) if n.d == 1.0));
+                let (mut a, b) = (self.expr(a)?, self.expr(b)?);
+                // only a whole number written there keeps a power real
+                if *op == Op::Pow && self.g.names.complex && !whole && b.ty.element() == Ty::Num {
+                    a = self.widened(a)?;
+                }
+                if let (Op::Beside, Some(n), Ty::Thing(Thing::Spread)) = (op, name, a.ty) {
+                    let name = self.g.shown_name(n);
+                    return wrong(format!("Cannot call distribution '{name}' as a function. Try '{name}.pdf(x)'."));
+                }
                 self.op(*op, a, b)
             }
             Ast::Neg(a) => {
@@ -1109,60 +1786,90 @@ impl Compiler<'_> {
             }
             Ast::Fact(a) => {
                 let a = self.expr(a)?;
-                self.each(&[a], |s, p| if p[0].ty == Ty::Num { Ok(s.un(Un::Fact, p[0])) } else { wrong(format!("Function 'factorial' cannot be applied to {}.", p[0].ty.text())) })
-            }
-            Ast::List(items) => self.list(items),
-            Ast::Range(..) => wrong("Ranges must be arithmetic sequences."),
-            Ast::At(l, i) => self.index(l, i),
-            Ast::Member(a, y) => {
-                let a = self.expr(a)?;
-                self.each(&[a], |s, p| {
-                    if p[0].ty != Ty::Point {
-                        return wrong(format!("Cannot access coordinate '.{}' of {}.", if *y { "y" } else { "x" }, a.ty.text()));
-                    }
-                    Ok(s.over(if *y { Node::Y(p[0].id) } else { Node::X(p[0].id) }, Ty::Num, p, 1))
+                let text = |t: Ty| format!("Function 'factorial' cannot be applied to {}.", t.element().text());
+                self.each(&[a], |s, p| match s.number(p[0], &text(p[0].ty)) {
+                    Some(n) => Ok(s.un(Un::Fact, n)),
+                    None => wrong(text(p[0].ty)),
                 })
+            }
+            Ast::Degree(a) => {
+                let a = self.expr(a)?;
+                self.each(&[a], |s, p| if p[0].ty == Ty::Num { Ok(s.hidden(" angle", Ty::Thing(Thing::Angle), p)) } else { wrong(format!("The \u{b0} symbol can only follow a number, not {}.", p[0].ty.text())) })
+            }
+            Ast::Matrix(rows) => self.matrix(rows),
+            Ast::Cell(m, rows, columns) => self.cell(m, rows, columns),
+            Ast::List(items) => self.list(items),
+            Ast::Range(..) => wrong("Sorry, I don't understand the way that '...' is used here."),
+            Ast::At(l, i) => self.index(l, i),
+            Ast::Member(a, k) => {
+                let a = self.expr(a)?;
+                let what = match (*k, a.ty) { ('z', Ty::Point) => "a 2d point", ('z', Ty::Points) => "a list of 2d points", (_, t) => t.text() };
+                if !matches!(a.ty.element(), Ty::Point | Ty::Empty) || *k == 'z' && a.ty != Ty::Empty {
+                    return wrong(format!("Cannot access coordinate '.{k}' of {what}."));
+                }
+                self.each(&[a], |s, p| Ok(s.over(if *k == 'y' { Node::Y(p[0].id) } else { Node::X(p[0].id) }, Ty::Num, p, 1)))
+            }
+            Ast::Bare(items) => {
+                let parts = items.iter().map(|x| self.expr(x)).collect::<R<Vec<C>>>()?;
+                if parts.iter().all(|p| p.ty != Ty::Action) {
+                    return wrong("Points are written like this: (1, 2).");
+                }
+                self.expr(&Ast::Group(items.clone()))
             }
             Ast::Group(items) => {
                 let parts = items.iter().map(|x| self.expr(x)).collect::<R<Vec<C>>>()?;
-                if parts.iter().any(|p| p.ty == Ty::Action) {
-                    if parts.iter().any(|p| p.ty != Ty::Action) {
-                        return wrong("Only actions can stand together with an action.");
+                if let Some(first) = parts.iter().find(|p| p.ty == Ty::Action) {
+                    if let Some(other) = parts.iter().find(|p| p.ty != Ty::Action) {
+                        return wrong(format!("Cannot combine {} and {}.", first.ty.text(), other.ty.text()));
                     }
                     // writing a name twice is a mistake also where it is never reached, when the two writes always go together
                     let mut all: Vec<Name> = vec![];
                     for p in &parts {
                         let new = self.certain(p.id);
                         if let Some(&n) = new.iter().find(|n| all.contains(n)) {
-                            return wrong(format!("An action cannot specify multiple update rules for '{}'.", self.g.names.list[n as usize]));
+                            return wrong(format!("An action cannot specify multiple update rules for '{}'.", self.g.shown_name(n)));
                         }
                         all.extend(new);
                     }
                     return Ok(self.over(Node::Do(parts.iter().map(|p| p.id).collect()), Ty::Action, &parts, 1));
                 }
                 if parts.len() == 3 {
-                    return unknown("a point in space");
+                    return wrong("This calculator cannot plot a 3d point.");
                 }
                 if parts.len() != 2 {
-                    return wrong("A point has two coordinates.");
+                    return wrong("Points may only have 2 coordinates.");
                 }
-                self.each(&parts, |s, p| {
-                    if let Some(q) = p.iter().find(|q| q.ty != Ty::Num) {
-                        return wrong(format!("Cannot use {} as a coordinate of a point.", q.ty.text()));
-                    }
-                    Ok(s.over(Node::MakePoint(p[0].id, p[1].id), Ty::Point, p, 1))
-                })
+                if let Some(true) = parts.iter().position(|p| !matches!(p.ty.element(), Ty::Num | Ty::Thing(Thing::Matrix))).map(|bad| parts.iter().position(|p| p.ty.element() == Ty::Thing(Thing::Matrix)).is_some_and(|m| m < bad || parts[bad].ty == Ty::Empty)) {
+                    return wrong("Cannot use a matrix as a coordinate of a point.");
+                }
+                let mut two = vec![];
+                for p in parts {
+                    let text = format!("Cannot use {} as a coordinate of a point.", p.ty.text());
+                    two.push(match p.ty.element() {
+                        Ty::Num | Ty::Empty => p,
+                        Ty::Thing(Thing::Angle | Thing::Matrix | Thing::Complex) => self.each(&[p], |s, p| Ok(s.number(p[0], &text).unwrap()))?,
+                        _ => return wrong(text),
+                    });
+                }
+                self.each(&two, |s, p| Ok(s.over(Node::MakePoint(p[0].id, p[1].id), Ty::Point, p, 1)))
             }
             Ast::When(cases, other) => self.when(cases, other.as_deref()),
-            Ast::Compare(..) => wrong("Cannot use an inequality here."),
+            Ast::Compare(_, how) => wrong(if how.contains(&Cmp::Eq) { "Cannot use an equality here." } else { "Cannot use an inequality here." }),
+            Ast::Logic(and, ..) => wrong(format!("'{}' can only be used as part of a condition.", if *and { "and" } else { "or" })),
+            Ast::Fitted(d, k) => self.of_regression(*d, *k),
+            Ast::Cells(cells) => self.cells(cells),
+            Ast::Regress(..) => wrong("Sorry, I don't understand the way that '~' is used here."),
             Ast::Set(n, v) => {
                 if self.bindings.iter().any(|b| b.name == *n && b.body.is_none()) {
-                    return wrong("Cannot update a name that 'with' or 'for' defines.");
+                    return wrong(format!("Variable '{}' cannot be updated because it is locally defined.", self.g.shown_name(*n)));
                 }
                 self.g.can_be_written(*n)?;
                 let v = self.expr(v)?;
-                if matches!(v.ty, Ty::Action | Ty::Cond | Ty::Conds) {
-                    return wrong("A name can only be set to a value.");
+                if let Err(e) = self.g.column_takes(*n, v.ty) {
+                    return wrong(e);
+                }
+                if v.ty == Ty::Action || matches!(v.ty.element(), Ty::Thing(t) if !matches!(t, Thing::Matrix | Thing::Angle | Thing::Complex)) {
+                    return wrong(format!("Cannot update a variable to {}.", v.ty.text()));
                 }
                 Ok(self.over(Node::Set(*n, v.id), Ty::Action, &[v], 1))
             }
@@ -1184,9 +1891,87 @@ impl Compiler<'_> {
                 Ok(self.over(Node::Slider(ids.into()), Ty::Num, &parts, 5))
             }
             Ast::For(body, binds) => self.for_loop(body, binds),
+            Ast::Along(..) => wrong("You can't yet use 'for' to introduce a new parameter to an already parameterized point."),
             Ast::Big(kind, body, v) => self.big(*kind, body, v),
             Ast::Extra(k, args) => self.extra(*k, args),
             Ast::With(body, binds) => self.with(body, binds),
+            Ast::Foreign(name, args) => {
+                let dot = std::mem::take(&mut self.dot);
+                let kinds = args.iter().map(|a| self.expr(a).map(|c| c.ty)).collect::<R<Vec<Ty>>>()?;
+                self.foreign(name, &kinds, dot)
+            }
+            Ast::Transposed(m, t) => {
+                let m = self.expr(m)?;
+                if m.ty == Ty::Empty {
+                    return Ok(m);
+                }
+                if m.ty.element() != Ty::Thing(Thing::Matrix) {
+                    return wrong(if m.ty.element() == Ty::Num { self.g.free_text(*t) } else { format!("Cannot raise {} to a number.", m.ty.text()) });
+                }
+                match self.overload("transpose", &[m])? {
+                    Some(y) => Ok(y),
+                    None => wrong(complain("transpose", &[m.ty], false)),
+                }
+            }
         }
+    }
+
+    fn of_regression(&mut self, d: Name, k: usize) -> R<C> {
+        let plan = &self.g.fits[&d];
+        let name = plan.params.get(k).copied().or(plan.residual).unwrap_or(0);
+        if self.g.kind_of(d).is_err() {
+            return wrong(self.g.free_text(name));
+        }
+        Ok(self.node(Node::Fitted(d, k, name), if k == usize::MAX { Ty::Nums } else { Ty::Num }, 0, 1))
+    }
+    /// ttest(m): what a regression knows of its parameter
+    fn inferred(&mut self, args: &[Ast]) -> Option<C> {
+        let Some(Ast::Name(n)) = args.first() else { return None };
+        if self.bindings.iter().any(|b| b.name == *n) {
+            return None;
+        }
+        let Some(Ast::Fitted(d, k)) = self.g.defs[*n as usize].ast.as_deref().cloned() else { return None };
+        (k != usize::MAX && self.g.kind_of(d).is_ok()).then(|| self.node(Node::Inferred(d, k), Ty::Thing(Thing::SlopeT), 0, 5))
+    }
+    /// a column of a table: a cell in error has no value, but the others do
+    fn cells(&mut self, cells: &[Ast]) -> R<C> {
+        if cells.is_empty() {
+            return Ok(self.empty());
+        }
+        if cells.iter().all(|c| matches!(c, Ast::Num(_))) {
+            let all = cells.iter().map(|c| if let Ast::Num(n) = c { *n } else { num::NAN }).collect();
+            return Ok(self.node(Node::Val(Val::Nums(Rc::new(all))), Ty::Nums, 0, 0));
+        }
+        let mut parts = vec![];
+        for c in cells {
+            let Ast::Name(d) = c else { parts.push(self.expr(c)?); continue };
+            if let Err(e) = self.g.kind_of(*d) {
+                if e.text.contains("can't be defined in terms of") {
+                    return Err(e);
+                }
+            }
+            if self.g.cell_error(*d).is_some() {
+                parts.push(self.num(num::NAN));
+                continue;
+            }
+            let c = self.global(*d)?;
+            let text = format!("Table entry cannot be {}.", c.ty.text());
+            let c = if c.ty == COMPLEX { c } else { self.number(c, &text).unwrap_or(c) };
+            parts.push(c);
+        }
+        let parts = self.alike(parts)?;
+        Ok(self.over(Node::MakeList(parts.iter().map(|p| p.id).collect()), parts[0].ty.list(), &parts, 8))
+    }
+
+    /// a function that is no value: a plot or test that stands alone in its row, one of the geometry calculator or of complex numbers
+    fn foreign(&mut self, name: &str, kinds: &[Ty], dot: bool) -> R<C> {
+        if name == "log" {
+            return wrong("Function 'log' requires only 1 argument. For example, try typing: log(x).");
+        }
+        let alone = matches!(name, "histogram" | "dotplot" | "boxplot" | "stats");
+        if alone && !dot && crate::complain::stands_alone(name, kinds) {
+            return wrong(format!("Sorry, I don't understand the way that '{name}' is used here."));
+        }
+        wrong(complain(name, kinds, dot))
     }
 }

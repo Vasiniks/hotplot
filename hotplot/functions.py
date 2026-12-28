@@ -116,7 +116,12 @@ WORDS = r"""
 if | if a > b then 1 else 0 | A choice. Without `else` there is no value (nothing is drawn).
 then | if ... then ... else ... | What it is when the condition holds.
 else | if ... then ... else ... | What it is when no condition holds.
-for | [k^2 for k in [1...5]] | Does the same for every value of a list and gives the list of results.
+in | if 3 in owned then 1 else 0 | Is this number in the list? Also `3 not in owned`. After `for k` it goes through the list: [k^2 for k = owned].
+clamp | clamp(x, lowest, highest) | The value, but never below the lowest or above the highest. Desmos gets min(max(x, lowest), highest).
+part | part button(text, place)\n    point spot = place\n        label: text | Something written once and used often: button("Buy", (0, 1)), or part buy = button("Buy", (0, 1)); then buy.spot is the point in it.
+sequence | sequence pay\n    money -> money + 3\n    wait 350 ms\n    popup -> 0 | Things that happen one after the other. Its name starts it; pay.running, pay.stop, pay.step and pay.clock belong to it.
+wait | wait 350 ms | In a sequence: goes on after this time (ms, or s for seconds).
+for | [k^2 for k = [1...5]] | Does the same for every value of a list and gives the list of results.
 with | a + b with a = 1, b = 2 | Gives names to values inside this formula only.
 and | a > 1 and a < 5 | Both must hold.
 or | a < 1 or a > 5 | One of them is enough.
@@ -148,7 +153,7 @@ lineStyle | lineStyle: "DASHED" | "SOLID", "DASHED" or "DOTTED".
 fillOpacity | fillOpacity: 0.4 | How solid the filling is: 0 not seen, 1 solid.
 pointSize | pointSize: 9 | How large the points are, in pixels.
 pointOpacity | pointOpacity: 0.5 | How solid the points are: 0 not seen, 1 solid.
-dragMode | dragMode: "XY" | How it can be dragged: "NONE", "X", "Y", "XY" or "AUTO".
+dragMode | dragMode: "XY" | How it can be dragged: "NONE", "X", "Y", "XY" or "AUTO". A point with a click is not dragged: Desmos would ignore the click.
 """
 
 

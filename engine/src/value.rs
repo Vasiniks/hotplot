@@ -7,6 +7,26 @@ pub type Color = [Num; 3];
 pub const NO_POINT: Point = [NAN, NAN];
 pub const NO_COLOR: Color = [NAN, NAN, NAN];
 
+/// Kinds that only a few functions make and read (things.rs). The order says nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Thing {
+    Complex,
+    Matrix,
+    /// a distribution
+    Spread,
+    /// what a test knows about its samples, before it is asked for anything
+    MeanT, MeansT, SlopeT, MeanZ, MeansZ, PartZ, PartsZ,
+    /// a finished test, a chi-square test, a confidence interval
+    TTest, ZTest, Fit, Independence, Interval,
+    /// 30\degree
+    Angle,
+    Tone,
+    /// a point in space
+    Space,
+    /// what a regression has found; no formula sees it
+    Fitted,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Ty {
     Num,
@@ -28,9 +48,20 @@ pub enum Ty {
     /// a condition, and one per element
     Cond,
     Conds,
+    Thing(Thing),
+    Things(Thing),
 }
 
 impl Ty {
+    /// a number of its own for each kind
+    pub fn number(self) -> u64 {
+        let plain = [Ty::Num, Ty::Point, Ty::Polygon, Ty::Color, Ty::Turn, Ty::Segment, Ty::Nums, Ty::Points, Ty::Polygons, Ty::Colors, Ty::Turns, Ty::Segments, Ty::Empty, Ty::Action, Ty::Cond, Ty::Conds];
+        match self {
+            Ty::Thing(t) => 32 + t as u64,
+            Ty::Things(t) => 64 + t as u64,
+            t => plain.iter().position(|p| *p == t).unwrap() as u64,
+        }
+    }
     pub fn list(self) -> Ty {
         match self {
             Ty::Num => Ty::Nums,
@@ -40,6 +71,7 @@ impl Ty {
             Ty::Turn => Ty::Turns,
             Ty::Segment => Ty::Segments,
             Ty::Cond => Ty::Conds,
+            Ty::Thing(t) => Ty::Things(t),
             t => t,
         }
     }
@@ -52,11 +84,12 @@ impl Ty {
             Ty::Turns => Ty::Turn,
             Ty::Segments => Ty::Segment,
             Ty::Conds => Ty::Cond,
+            Ty::Things(t) => Ty::Thing(t),
             t => t,
         }
     }
     pub fn is_list(self) -> bool {
-        matches!(self, Ty::Nums | Ty::Points | Ty::Polygons | Ty::Colors | Ty::Turns | Ty::Segments | Ty::Conds)
+        matches!(self, Ty::Nums | Ty::Points | Ty::Polygons | Ty::Colors | Ty::Turns | Ty::Segments | Ty::Conds | Ty::Things(_))
     }
     pub fn text(self) -> &'static str {
         match self {
@@ -74,7 +107,35 @@ impl Ty {
             Ty::Colors => "a list of colors",
             Ty::Empty => "an empty list",
             Ty::Action => "an action",
-            Ty::Cond | Ty::Conds => "a condition",
+            Ty::Cond | Ty::Conds => "a true/false value",
+            Ty::Thing(t) => t.texts().0,
+            Ty::Things(t) => t.texts().1,
+        }
+    }
+}
+
+impl Thing {
+    fn texts(self) -> (&'static str, &'static str) {
+        match self {
+            Thing::Complex => ("a complex number", "a list of complex numbers"),
+            Thing::Matrix => ("a matrix", "a list of matrices"),
+            Thing::Spread => ("a distribution", "a list of distributions"),
+            Thing::MeanT => ("a one-sample t-inference object", "a list of one-sample t-inference objects"),
+            Thing::MeansT => ("a two-sample t-inference object", "a list of two-sample t-inference objects"),
+            Thing::SlopeT => ("a regression t-inference object", "a list of regression t-inference objects"),
+            Thing::MeanZ => ("a one-sample z-inference object", "a list of one-sample z-inference objects"),
+            Thing::MeansZ => ("a two-sample z-inference object", "a list of two-sample z-inference objects"),
+            Thing::PartZ => ("a one-proportion z-inference object", "a list of one-proportion z-inference objects"),
+            Thing::PartsZ => ("a two-proportion z-inference object", "a list of two-proportion z-inference objects"),
+            Thing::TTest => ("a t test", "a list of t tests"),
+            Thing::ZTest => ("a z test", "a list of z tests"),
+            Thing::Fit => ("a chi-square goodness of fit test", "a list of chi-square goodness of fit tests"),
+            Thing::Independence => ("a chi-square test for independence", "a list of chi-square tests for independence"),
+            Thing::Interval => ("a confidence interval", "a list of confidence intervals"),
+            Thing::Angle => ("an angle measure", "a list of angle measures"),
+            Thing::Tone => ("a tone", "a list of tones"),
+            Thing::Space => ("a 3d point", "a list of 3d points"),
+            Thing::Fitted => ("a regression", "a list of regressions"),
         }
     }
 }
@@ -92,6 +153,26 @@ pub enum Val {
     Points(Rc<Vec<Point>>),
     Polygons(Rc<Vec<Rc<Vec<Point>>>>),
     Colors(Rc<Vec<Color>>),
+    Thing(Rc<Data>),
+    Things(Rc<Vec<Rc<Data>>>),
+}
+
+/// what a `Thing` is made of
+#[derive(Clone, Debug, PartialEq)]
+pub enum Data {
+    /// the numbers Desmos keeps for it, in its order; also a complex number, an angle (in degrees) and a point in space
+    Facts(Thing, Vec<Fact>),
+    /// row by row
+    Matrix { wide: usize, cells: Vec<Num> },
+    Spread(crate::things::Spread),
+    /// what a regression has found
+    Fitted(crate::fit::Fitted),
+    None,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fact {
+    One(Num),
+    Many(Vec<f64>),
 }
 
 impl PartialEq for Val {
@@ -105,6 +186,8 @@ impl PartialEq for Val {
             (Val::Points(a), Val::Points(b)) | (Val::Polygon(a), Val::Polygon(b)) => Rc::ptr_eq(a, b) || a == b,
             (Val::Polygons(a), Val::Polygons(b)) => Rc::ptr_eq(a, b) || a == b,
             (Val::Colors(a), Val::Colors(b)) => Rc::ptr_eq(a, b) || a == b,
+            (Val::Thing(a), Val::Thing(b)) => a == b,
+            (Val::Things(a), Val::Things(b)) => Rc::ptr_eq(a, b) || a == b,
             _ => false,
         }
     }
@@ -117,6 +200,7 @@ impl Val {
             Val::Points(l) => l.len(),
             Val::Polygons(l) => l.len(),
             Val::Colors(l) => l.len(),
+            Val::Things(l) => l.len(),
             _ => 1,
         }
     }
@@ -131,6 +215,8 @@ impl Val {
             Val::Points(l) | Val::Polygon(l) => l.iter().flatten().all(ok),
             Val::Polygons(l) => l.iter().all(|p| p.iter().flatten().all(ok)),
             Val::Colors(l) => l.iter().flatten().all(ok),
+            Val::Thing(d) => d.is_defined(),
+            Val::Things(l) => l.iter().all(|d| d.is_defined()),
         }
     }
     /// element i (from 0), undefined past the end
@@ -140,6 +226,11 @@ impl Val {
             Val::Points(l) => Val::Point(l.get(i).copied().unwrap_or(NO_POINT)),
             Val::Polygons(l) => Val::Polygon(l.get(i).cloned().unwrap_or_default()),
             Val::Colors(l) => Val::Color(Rc::new(l.get(i).copied().unwrap_or(NO_COLOR))),
+            Val::Things(l) => match l.get(i) {
+                Some(d) => Val::Thing(d.clone()),
+                None if l.first().is_some_and(|d| d.is_complex()) => Val::undefined(Ty::Thing(Thing::Complex)),
+                None => Val::Thing(Rc::new(Data::None)),
+            },
             v => v.clone(),
         }
     }
@@ -153,6 +244,9 @@ impl Val {
             Ty::Points => Val::Points(Rc::default()),
             Ty::Polygons | Ty::Turns | Ty::Segments => Val::Polygons(Rc::default()),
             Ty::Colors => Val::Colors(Rc::default()),
+            Ty::Thing(Thing::Complex) => crate::complex::val((f64::NAN, f64::NAN)),
+            Ty::Thing(_) => Val::Thing(Rc::new(Data::None)),
+            Ty::Things(_) => Val::Things(Rc::default()),
             _ => Val::Num(NAN),
         }
     }
@@ -171,7 +265,31 @@ impl Val {
             Ty::Point => Val::Points(Rc::new(items.map(|v| v.point()).collect())),
             Ty::Polygon | Ty::Turn | Ty::Segment => Val::Polygons(Rc::new(items.filter_map(|v| if let Val::Polygon(p) = v { Some(p) } else { None }).collect())),
             Ty::Color => Val::Colors(Rc::new(items.filter_map(|v| if let Val::Color(p) = v { Some(*p) } else { None }).collect())),
+            Ty::Thing(_) => Val::Things(Rc::new(items.filter_map(|v| if let Val::Thing(d) = v { Some(d) } else { None }).collect())),
             _ => Val::Nums(Rc::new(items.map(|v| v.num()).collect())),
+        }
+    }
+}
+
+impl Data {
+    pub fn is_complex(&self) -> bool {
+        matches!(self, Data::Facts(Thing::Complex, _))
+    }
+    pub fn is_defined(&self) -> bool {
+        let ok = |n: &Num| !n.v().is_nan();
+        match self {
+            Data::Facts(_, f) => f.iter().all(|f| match f { Fact::One(n) => ok(n), Fact::Many(l) => l.iter().all(|x| !x.is_nan()) }),
+            Data::Matrix { cells, .. } => cells.iter().all(ok),
+            Data::Spread(s) => s.is_defined(),
+            Data::Fitted(_) => true,
+            Data::None => false,
+        }
+    }
+    /// fact number i, if it is a single one
+    pub fn fact(&self, i: usize) -> Num {
+        match self {
+            Data::Facts(_, f) => match f.get(i) { Some(Fact::One(n)) => *n, _ => NAN },
+            _ => NAN,
         }
     }
 }

@@ -1,12 +1,21 @@
 //! From what a graph shows to triangles: everything a frame needs, in the order it is drawn. Places are in pixels from the upper left.
+use crate::curves::Shape;
 use crate::frame::{Corners, Place, What};
 use crate::graph::{Graph, Kind};
+use crate::labels::{self, Inked};
+use crate::paper::{Look, Mark, Paper};
 use crate::pictures::Picture;
+use crate::mouse::{Marks, Of};
+use crate::plots::Plot;
 use crate::value::Val;
 use crate::words::{Text, Words};
 use lyon_tessellation::math::point;
 use lyon_tessellation::path::{Path, Polygon};
 use lyon_tessellation::{BuffersBuilder, FillOptions, FillTessellator, FillVertex, LineCap, LineJoin, StrokeOptions, StrokeTessellator, StrokeVertex, VertexBuffers};
+use std::collections::HashMap;
+
+/// how much wider a box with a button is, in pixels
+const EXPORT: f64 = 21.6;
 
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -32,6 +41,8 @@ pub struct Sheet {
     /// what is painted on the triangles up to here
     pub parts: Vec<(Paint, u32)>,
     pub paper: [f64; 3],
+    /// everything comes out in the opposite colours
+    pub inverted: bool,
     /// words that were not needed before
     pub new_words: Vec<(usize, Picture)>,
 }
@@ -46,7 +57,7 @@ impl Sheet {
         }
     }
     pub fn same(&self, o: &Sheet) -> bool {
-        self.vertices == o.vertices && self.indices == o.indices && self.parts == o.parts && self.paper == o.paper
+        self.vertices == o.vertices && self.indices == o.indices && self.parts == o.parts && self.paper == o.paper && self.inverted == o.inverted
     }
 }
 
@@ -62,18 +73,78 @@ impl Many {
 }
 
 pub struct Scene {
-    /// for each item its picture
-    pictures: Vec<Option<usize>>,
+    /// for each item its picture, and those for the mouse over it and the button held on it
+    pictures: Vec<[Option<usize>; 3]>,
     /// of the pictures themselves
     sizes: Vec<(u32, u32)>,
     order: Vec<usize>,
     words: Words,
-    known: Vec<(Text, [f32; 2], [f32; 2], u64)>,
+    known: Vec<(Known, [f32; 2], [f32; 2], u64)>,
+    /// how much of what is behind them they cover
+    dark: HashMap<usize, f32>,
+    look: Look,
+    /// the graph paper, as long as nothing about it changes
+    sheet: Option<(PaperKey, Vec<Mark>)>,
+    /// where the labels stand that chose their place, by item and element, and when they were last drawn
+    placed: HashMap<(usize, usize), (usize, u64)>,
     fill: FillTessellator,
     stroke: StrokeTessellator,
     count: u64,
     /// pixels of the screen for one of the graph's
     pub scale: f64,
+    /// what the mouse does: set before every picture
+    pub marks: Marks,
+    /// where the boxes with coordinates lie now, in pixels of the graph
+    pub noted: Vec<[f64; 4]>,
+    /// with a button that puts the point into the list; then these are where such boxes lie, and what the button writes
+    pub exports: bool,
+    pub exported: Vec<([f64; 4], String)>,
+}
+
+/// view, size and look
+type PaperKey = ([f64; 4], (f64, f64), Look);
+
+/// what a picture made here shows
+#[derive(Clone, PartialEq)]
+enum Known {
+    /// free
+    Nothing,
+    Text(Text),
+    /// of a point
+    Label(Text),
+    /// a box with coordinates
+    /// and whether it has room for a button
+    Note(Text, bool),
+    /// a label in its field
+    Field(Text),
+    /// a see-through line, by a sum of everything it is made of
+    Line(u64),
+}
+
+/// a label that still needs its place
+struct Label {
+    who: (usize, usize),
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    /// where its middle may be, from the point
+    some: Vec<(f64, f64)>,
+    text: Text,
+    /// it can be changed: it stands in a white field
+    field: bool,
+}
+impl Label {
+    fn middle(&self, (dx, dy): (f64, f64)) -> (f64, f64) {
+        let (sin, cos) = (self.text.angle as f64).sin_cos();
+        (self.x + dx * cos + dy * sin, self.y - dx * sin + dy * cos)
+    }
+    /// the box it covers
+    fn covers(&self, place: (f64, f64)) -> [f64; 4] {
+        let ((x, y), (sin, cos)) = (self.middle(place), (self.text.angle as f64).sin_cos());
+        let (w, h) = ((self.w * cos.abs() + self.h * sin.abs()) / 2.0, (self.w * sin.abs() + self.h * cos.abs()) / 2.0);
+        [x - w, y - h, x + w, y + h]
+    }
 }
 
 /// where the graph lies on the screen
@@ -86,9 +157,34 @@ pub struct View {
     pub unit_y: f64,
     pub width: f64,
     pub height: f64,
+    /// on an axis with equal steps for equal factors `left`, `top` and the units count powers of ten
+    pub log: [bool; 2],
 }
 impl View {
-    pub fn at(&self, x: f64, y: f64) -> [f32; 2] {
+    pub fn new(g: &Graph, scale: f64) -> View {
+        let log = g.log_axes();
+        let [left, right, bottom, top] = g.viewport;
+        let of = |v: f64, log: bool| if log { v.log10() } else { v };
+        let ([left, right], [bottom, top]) = ([left, right].map(|v| of(v, log[0])), [bottom, top].map(|v| of(v, log[1])));
+        View { left, top, unit: g.size.0 * scale / (right - left), unit_y: g.size.1 * scale / (top - bottom), width: g.size.0 * scale, height: g.size.1 * scale, log }
+    }
+    /// the place on the graph under a pixel
+    pub fn under(&self, x: f64, y: f64) -> [f64; 2] {
+        let (x, y) = (self.left + x / self.unit, self.top - y / self.unit_y);
+        [if self.log[0] { 10f64.powf(x) } else { x }, if self.log[1] { 10f64.powf(y) } else { y }]
+    }
+    /// the pixel of a place, exactly
+    pub fn pixel(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        let on = |v: f64, log: bool| if log { v.log10() } else { v };
+        [(on(x, self.log[0]) - self.left) * self.unit, (self.top - on(y, self.log[1])) * self.unit_y]
+    }
+    pub fn at(&self, mut x: f64, mut y: f64) -> [f32; 2] {
+        if self.log[0] {
+            x = x.max(1e-300).log10();
+        }
+        if self.log[1] {
+            y = y.max(1e-300).log10();
+        }
         // far away is as good as anywhere outside, and stays exact enough
         let far = |v: f64| v.clamp(-1e6, 1e6) as f32;
         [far((x - self.left) * self.unit), far((self.top - y) * self.unit_y)]
@@ -106,32 +202,54 @@ pub fn color_of(text: &str) -> Option<[f32; 4]> {
     })
 }
 /// with the opacity multiplied in
+/// the same colour a fifth darker
+fn darker([r, g, b, a]: [f32; 4]) -> [f32; 4] {
+    let (high, low) = (r.max(g).max(b), r.min(g).min(b));
+    let light = (high + low) / 2.0;
+    let new = (light - 0.2).max(0.0);
+    // as much colour for its lightness as before
+    let room = |l: f32| 1.0 - (2.0 * l - 1.0).abs();
+    let part = if room(light) > 0.0 { room(new) / room(light) } else { 0.0 };
+    let one = |c: f32| (new + (c - light) * part).clamp(0.0, 1.0);
+    [one(r), one(g), one(b), a]
+}
+/// how much more an area is filled with the mouse over it, with the button held
+fn lighter(lit: Option<bool>) -> f64 {
+    match lit { Some(true) => 0.05, Some(false) => 0.1, None => 0.0 }
+}
 fn faint(c: [f32; 4], opacity: f64) -> [f32; 4] {
     let a = c[3] * opacity.clamp(0.0, 1.0) as f32;
     [c[0] * a, c[1] * a, c[2] * a, a]
 }
 
 impl Scene {
-    /// `pictures`: for each item the number of its picture
-    pub fn new(g: &Graph, (pictures, sizes): (Vec<Option<usize>>, Vec<(u32, u32)>), scale: f64) -> Scene {
-        Scene { pictures, sizes, order: g.order(), words: Words::new(), known: vec![], fill: FillTessellator::new(), stroke: StrokeTessellator::new(), count: 0, scale }
+    /// `pictures`: for each item the numbers of its pictures
+    pub fn new(g: &Graph, (pictures, sizes): (Vec<[Option<usize>; 3]>, Vec<(u32, u32)>), scale: f64) -> Scene {
+        Scene { pictures, sizes, order: g.order(), words: Words::new(), known: vec![], dark: HashMap::new(), look: Look::of(&g.options), sheet: None, placed: HashMap::new(), fill: FillTessellator::new(), stroke: StrokeTessellator::new(), count: 0, scale, marks: Marks::default(), noted: vec![], exports: false, exported: vec![] }
     }
 
+    /// the graph has other items: letters that are ready are kept
+    pub fn renew(&mut self, g: &Graph, (pictures, sizes): (Vec<[Option<usize>; 3]>, Vec<(u32, u32)>)) {
+        (self.pictures, self.sizes, self.order) = (pictures, sizes, g.order());
+    }
     pub fn draw(&mut self, g: &mut Graph, sheet: &mut Sheet) {
         self.count += 1;
         sheet.vertices.clear();
         sheet.indices.clear();
         sheet.parts.clear();
-        let paper = g.graph["backgroundColor"].as_str().and_then(color_of).unwrap_or([1.0; 4]);
+        self.look = Look::of(&g.options);
+        let paper = self.look.paper;
+        sheet.inverted = self.look.inverted;
         sheet.paper = [paper[0] as f64, paper[1] as f64, paper[2] as f64];
-        let [left, right, bottom, top] = g.viewport;
-        let view = View { left, top, unit: g.size.0 * self.scale / (right - left), unit_y: g.size.1 * self.scale / (top - bottom), width: g.size.0 * self.scale, height: g.size.1 * self.scale };
+        let view = View::new(g, self.scale);
         let mut paper_done = false;
+        // points that can be moved lie over everything else
+        let mut above = vec![];
         for k in 0..self.order.len() {
             let i = self.order[k];
             if !paper_done && !(g.items[i].kind == Kind::Image && !g.items[i].front) {
                 paper_done = true;
-                self.paper(g, &view, sheet);
+                self.paper(g, sheet);
             }
             if g.items[i].hidden {
                 continue;
@@ -139,18 +257,27 @@ impl Scene {
             g.show(i);
             let shown = g.shown[i].take().unwrap();
             match &shown.what {
-                What::Nothing => {}
+                What::Nothing => {
+                    for (k, p) in g.plots(i).into_iter().enumerate() {
+                        self.plot(g, i, k, &p, &view, sheet);
+                    }
+                }
                 What::Pictures(places, mask) => {
-                    if let Some(p) = self.pictures[i] {
+                    if let [Some(p), hovered, pressed] = self.pictures[i] {
                         for place in places {
+                            let p = match self.lit(i, place.index) { Some(true) => pressed.or(hovered).unwrap_or(p), Some(false) => hovered.unwrap_or(p), None => p };
                             self.picture(&view, sheet, p, place, mask.of(place.index));
                         }
                     }
                 }
+                // Desmos has none on an axis with equal steps for equal factors
+                What::Polygons(_) if view.log != [false; 2] => {}
                 What::Polygons(all) => self.polygons(g, i, &view, sheet, all),
                 What::Curves(all) => self.curves(g, i, &view, sheet, all),
                 What::Points(all) => {
-                    if !g.items[i].label_only {
+                    if g.holds(i).is_some() {
+                        above.push(i);
+                    } else if !g.items[i].label_only {
                         self.points(g, i, &view, sheet, all);
                     }
                 }
@@ -158,17 +285,82 @@ impl Scene {
             g.shown[i] = Some(shown);
         }
         if !paper_done {
-            self.paper(g, &view, sheet);
+            self.paper(g, sheet);
+        }
+        for i in above {
+            let shown = g.shown[i].take().unwrap();
+            if let What::Points(all) = &shown.what {
+                self.points(g, i, &view, sheet, all);
+            }
+            g.shown[i] = Some(shown);
+        }
+        for p in std::mem::take(&mut self.marks.grey) {
+            self.disc(view.at(p[0], p[1]), (4.0 * self.look.dots() * self.scale) as f32, sheet, faint([0.6667, 0.6667, 0.6667, 1.0], 0.9));
         }
         self.labels(g, &view, sheet);
+        self.noted.clear();
+        self.exported.clear();
+        if self.marks != Marks::default() {
+            self.mouse(g, &view, sheet);
+        }
         // words that were not on the screen for a while make room
         if self.known.len() > 512 {
             for k in &mut self.known {
                 if k.3 + 600 < self.count {
-                    k.0.text.clear();
+                    k.0 = Known::Nothing;
                     k.3 = 0;
                 }
             }
+        }
+    }
+
+    /// the mouse is over this clickable element; true: the button is held
+    fn lit(&self, i: usize, k: u32) -> Option<bool> {
+        self.marks.over.filter(|o| (o.0, o.1) == (i, k)).map(|o| o.2)
+    }
+
+    /// what the mouse put on the paper: dots and boxes with coordinates
+    fn mouse(&mut self, g: &mut Graph, v: &View, sheet: &mut Sheet) {
+        let scale = self.scale;
+        let marks = self.marks.clone();
+        // these stand on whole pixels
+        let whole = |p: [f64; 2]| v.at(p[0], p[1]).map(|x| (x as f64 / scale).round());
+        let on = |p: [f64; 2]| p.map(|x| (x * scale) as f32);
+        for p in marks.black {
+            self.disc(on(whole(p)), (5.0 * scale) as f32, sheet, [0.0, 0.0, 0.0, 1.0]);
+        }
+        if let (Some(p), Some(i)) = (marks.trace, marks.chosen) {
+            let c = self.colors(g, i)(0);
+            self.disc(on(whole(p)), (4.0 * scale) as f32, sheet, c);
+        }
+        let mut inked = None;
+        for n in marks.notes {
+            let who = match n.of { Of::Point(i, k) => (i, k as usize | 1 << 40), Of::Grey(_) => (usize::MAX, (n.at[0].to_bits() ^ n.at[1].to_bits().rotate_left(17)) as usize), Of::Trace => (usize::MAX - 1, 0) };
+            const SIZE: f64 = 17.6;
+            let [mut w, h] = labels::NOTE.size_of(&n.text, SIZE);
+            let export = self.exports && matches!(n.of, Of::Grey(_));
+            if export { w += EXPORT }
+            let at = v.at(n.at[0], n.at[1]).map(|x| x as f64 / scale);
+            // beside it or at a corner, never right above or below
+            let boxes: Vec<[f64; 4]> = [0, 1, 4, 5, 6, 7].map(|k| labels::places(w, h, 4.0)[k]).iter().map(|&(dx, dy)| { let (x, y) = ((at[0] + dx - w / 2.0).round(), (at[1] + dy - h / 2.0).round()); [x, y, x + w, y + h] }).collect();
+            let place = self.placed.get(&who).filter(|p| p.1 + 1 >= self.count).map(|p| p.0).unwrap_or_else(|| {
+                let known = &self.known;
+                let inked = inked.get_or_insert_with(|| Inked::new(sheet, scale, g.size, |i| match known[i].0 { Known::Line(_) | Known::Nothing => None, Known::Text(_) => Some(self.dark[&i]), _ => Some(1.0) }));
+                inked.emptiest(&boxes)
+            });
+            self.placed.insert(who, (place, self.count));
+            let b = boxes[place];
+            self.noted.push(b);
+            if export { self.exported.push((b, n.text.replace('`', ""))) }
+            let t = Text { text: n.text, size: SIZE as f32, angle: 0.0, color: [0.1333, 0.1333, 0.1333, 1.0], around: 0.0, halo: [1.0; 3], math: false, part: [0; 2] };
+            let i = match self.known.iter().position(|k| matches!(&k.0, Known::Note(k, more) if *k == t && *more == export)) {
+                Some(i) => i,
+                None => {
+                    let Some((p, corner)) = labels::NOTE.picture(&t, [w, h], scale) else { continue };
+                    self.keep(sheet, Known::Note(t, export), p, corner)
+                }
+            };
+            self.pasted(sheet, i, [(b[0] * scale).round() as f32, (b[1] * scale).round() as f32]);
         }
     }
 
@@ -253,6 +445,146 @@ impl Scene {
         }
         sheet.end(Paint::Plain);
     }
+    /// A line whose edges are as smooth as a browser makes them: beyond them it fades out over one pixel. Not for see-through colours when it
+    /// lies on itself (`see_through`).
+    fn stroke(&mut self, pieces: &[Vec<[f32; 2]>], closed: bool, round: bool, width: f32, sheet: &mut Sheet, color: [f32; 4]) {
+        if !(width > 0.0) || color[3] <= 0.0 {
+            return;
+        }
+        // thinner than a pixel is fainter instead
+        let (w, color) = if width < 1.0 { (1.0, color.map(|c| c * width)) } else { (width, color) };
+        let half = w / 2.0 + 0.5;
+        let out = -0.5 / w;
+        let corner = |at: [f32; 2], across: f32| Vertex { at, uv: [across, 0.5], size: [w, 1e6, 0.0], color };
+        // so many corners make a circle
+        let arc = (1.0 - 0.06 / half).acos() * 2.0;
+        // a part of a circle from one direction to another, the way that `turn` goes
+        let fan = |sheet: &mut Sheet, c: [f32; 2], from: f32, turn: f32| {
+            let n = (turn.abs() / arc).ceil().max(1.0) as u32;
+            let first = sheet.vertices.len() as u32;
+            sheet.vertices.push(corner(c, 0.5));
+            for k in 0..=n {
+                let (sin, cos) = (from + turn * k as f32 / n as f32).sin_cos();
+                sheet.vertices.push(corner([c[0] + half * cos, c[1] + half * sin], out));
+            }
+            sheet.indices.extend((1..=n).flat_map(|k| [first, first + k, first + k + 1]));
+        };
+        let pair = |sheet: &mut Sheet, c: [f32; 2], n: [f32; 2]| {
+            sheet.vertices.push(corner([c[0] + n[0] * half, c[1] + n[1] * half], out));
+            sheet.vertices.push(corner([c[0] - n[0] * half, c[1] - n[1] * half], 1.0 - out));
+        };
+        let quad = |sheet: &mut Sheet| {
+            let l = sheet.vertices.len() as u32;
+            sheet.indices.extend([l - 4, l - 3, l - 2, l - 2, l - 3, l - 1]);
+        };
+        let mut p: Vec<[f32; 2]> = vec![];
+        for piece in pieces {
+            p.clear();
+            for &q in piece {
+                if p.last().is_none_or(|l| (l[0] - q[0]).abs() + (l[1] - q[1]).abs() > 1e-3) {
+                    p.push(q);
+                }
+            }
+            if closed && p.len() > 2 && (p[0][0] - p[p.len() - 1][0]).abs() + (p[0][1] - p[p.len() - 1][1]).abs() <= 1e-3 {
+                p.pop();
+            }
+            if p.len() < 2 {
+                if let Some(&c) = p.first().filter(|_| round) {
+                    fan(sheet, c, 0.0, std::f32::consts::TAU);
+                }
+                continue;
+            }
+            let closed = closed && p.len() > 2;
+            let n = p.len();
+            let way = |i: usize| { let (a, b) = (p[i % n], p[(i + 1) % n]); let (dx, dy) = (b[0] - a[0], b[1] - a[1]); let l = dx.hypot(dy); ([dx / l, dy / l], l) };
+            let across = |d: [f32; 2]| [d[1], -d[0]];
+            let angle = |d: [f32; 2]| d[1].atan2(d[0]);
+            let pieces = if closed { n } else { n - 1 };
+            let (mut d, mut long) = way(0);
+            if round && !closed {
+                fan(sheet, p[0], angle(d) + std::f32::consts::FRAC_PI_2, std::f32::consts::PI);
+            }
+            pair(sheet, p[0], across(d));
+            for i in 0..pieces {
+                let end = p[(i + 1) % n];
+                if i + 1 == pieces && !closed {
+                    pair(sheet, end, across(d));
+                    quad(sheet);
+                    if round {
+                        fan(sheet, end, angle(d) - std::f32::consts::FRAC_PI_2, std::f32::consts::PI);
+                    }
+                    break;
+                }
+                let (e, next) = way(i + 1);
+                let cos = d[0] * e[0] + d[1] * e[1];
+                let sin = d[0] * e[1] - d[1] * e[0];
+                let last = i + 1 == pieces;
+                // a gentle bend: both parts share their corners
+                if cos > 0.9 && half * sin.abs() < long.min(next) && !last {
+                    let (a, b) = (across(d), across(e));
+                    pair(sheet, end, [(a[0] + b[0]) / (1.0 + cos), (a[1] + b[1]) / (1.0 + cos)]);
+                    quad(sheet);
+                } else {
+                    pair(sheet, end, across(d));
+                    quad(sheet);
+                    if sin != 0.0 || cos < 0.0 {
+                        let turn = sin.atan2(cos);
+                        let from = angle(d) - std::f32::consts::FRAC_PI_2.copysign(turn);
+                        fan(sheet, end, from, turn);
+                    }
+                    if !last {
+                        pair(sheet, end, across(e));
+                    }
+                }
+                (d, long) = (e, next);
+            }
+        }
+        sheet.end(Paint::Plain);
+    }
+    /// A see-through line that may cross itself is no darker there: it is made as a picture.
+    fn see_through(&mut self, pieces: &[Vec<[f32; 2]>], v: &View, width: f32, sheet: &mut Sheet, color: [f32; 4]) {
+        if !(width > 0.0) || color[3] <= 0.0 {
+            return;
+        }
+        let mut sum = 0u64;
+        let mut add = |x: f32| sum = (sum ^ x.to_bits() as u64).wrapping_mul(0x100000001B3).rotate_left(23);
+        color.into_iter().chain([width]).for_each(&mut add);
+        let (mut low, mut high) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for p in pieces {
+            add(p.len() as f32);
+            for q in p {
+                for k in 0..2 {
+                    add(q[k]);
+                    (low[k], high[k]) = (low[k].min(q[k]), high[k].max(q[k]));
+                }
+            }
+        }
+        let more = width / 2.0 + 1.0;
+        let side = |k: usize, most: f64| ((low[k] - more).floor().max(0.0), (high[k] + more).ceil().min(most as f32));
+        let ((left, right), (top, bottom)) = (side(0, v.width.ceil()), side(1, v.height.ceil()));
+        if !(right > left && bottom > top) {
+            return;
+        }
+        let i = match self.known.iter().position(|k| k.0 == Known::Line(sum)) {
+            Some(i) => i,
+            None => {
+                let Some(p) = crate::words::line_picture(pieces, width, color, [left, top], ((right - left) as u32, (bottom - top) as u32)) else { return };
+                // those of the last picture that aren't there anymore make room
+                let now = self.count;
+                self.known.iter_mut().filter(|k| matches!(k.0, Known::Line(_)) && k.3 + 1 < now).for_each(|k| k.0 = Known::Nothing);
+                self.keep(sheet, Known::Line(sum), p, [left, top])
+            }
+        };
+        self.pasted(sheet, i, [0.0, 0.0]);
+    }
+    /// a line that ends round, solid or not
+    fn drawn(&mut self, pieces: &[Vec<[f32; 2]>], v: &View, width: f32, sheet: &mut Sheet, color: [f32; 4]) {
+        if color[3] < 0.999 && pieces.iter().map(|p| p.len()).max() > Some(2) {
+            self.see_through(pieces, v, width, sheet, color);
+        } else {
+            self.stroke(pieces, false, true, width, sheet, color);
+        }
+    }
     fn shape(&mut self, at: &[[f32; 2]], sheet: &mut Sheet, color: [f32; 4]) {
         if color[3] > 0.0 {
             self.area(at, sheet, |p| plain(p, color));
@@ -265,7 +597,7 @@ impl Scene {
     }
     /// the colours of an item's elements
     fn colors(&self, g: &mut Graph, i: usize) -> impl Fn(usize) -> [f32; 4] {
-        let own = g.items[i].json["color"].as_str().and_then(color_of).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+        let own = g.items[i].json["color"].as_str().and_then(|c| self.look.palette(c)).unwrap_or(self.look.ink);
         let v = g.part_value(i, "colorLatex");
         let one = |c: &crate::value::Color| { let [r, g, b] = [0, 1, 2].map(|k| (c[k].v() / 255.0).clamp(0.0, 1.0) as f32); [r, g, b, 1.0] };
         move |k| match &v {
@@ -273,6 +605,12 @@ impl Scene {
             Some(Val::Colors(l)) => l.get(k).map_or([0.0; 4], one),
             _ => own,
         }
+    }
+
+    /// beneath the line of a clickable thing with the mouse over it
+    fn under(&mut self, pieces: &[Vec<[f32; 2]>], v: &View, w: f64, held: bool, sheet: &mut Sheet, c: [f32; 4]) {
+        let part = if held { 0.3 } else { 0.5 };
+        self.see_through(pieces, v, (w + 4.5 * self.scale) as f32, sheet, c.map(|x| x * part));
     }
 
     fn polygons(&mut self, g: &mut Graph, i: usize, v: &View, sheet: &mut Sheet, all: &[(u32, Corners)]) {
@@ -283,18 +621,26 @@ impl Scene {
         for (k, p) in all {
             let k = *k as usize;
             let at: Vec<[f32; 2]> = p.iter().map(|c| v.at(c[0].v(), c[1].v())).collect();
+            let lit = self.lit(i, k as u32);
             if fill {
-                self.shape(&at, sheet, faint(color(k), inner.at(k)));
+                self.shape(&at, sheet, faint(color(k), inner.at(k) + lighter(lit)));
             }
             if lines {
-                let w = width.at(k) * self.scale;
+                let w = width.at(k) * self.look.wide() * self.scale;
                 let c = faint(color(k), outer.at(k));
-                if how == Dash::Solid {
-                    self.line(&[at], true, w as f32, sheet, c);
-                } else {
+                if let Some(held) = lit {
                     let mut round = at.clone();
                     round.push(at[0]);
-                    self.dashed(round, how, w, sheet, c);
+                    self.under(&[round], v, w, held, sheet, faint(color(k), outer.at(k)));
+                }
+                if how != Dash::Solid {
+                    let mut round = at.clone();
+                    round.push(at[0]);
+                    self.dashed(vec![round], how, w, Shape::Path, v, sheet, c);
+                } else if c[3] < 0.999 {
+                    self.line(&[at], true, w as f32, sheet, c);
+                } else {
+                    self.stroke(&[at], true, true, w as f32, sheet, c);
                 }
             }
         }
@@ -303,8 +649,8 @@ impl Scene {
     fn points(&mut self, g: &mut Graph, i: usize, v: &View, sheet: &mut Sheet, all: &[(u32, [f64; 2])]) {
         let color = self.colors(g, i);
         let e = &g.items[i].json;
-        let (dots, lines, fill, how, style) = (e["points"] != false, e["lines"] == true, e["fill"] == true, Dash::of(e), e["pointStyle"].as_str().unwrap_or("POINT").to_string());
-        if lines || fill {
+        let (dots, lines, how, style) = (e["points"] != false, e["lines"] == true, Dash::of(e), e["pointStyle"].as_str().unwrap_or("POINT").to_string());
+        if lines {
             // through the points in order; one that isn't there breaks the line
             let mut pieces: Vec<Vec<[f32; 2]>> = vec![];
             let mut last = None;
@@ -315,31 +661,136 @@ impl Scene {
                 pieces.last_mut().unwrap().push(v.at(p[0], p[1]));
                 last = Some(*k);
             }
-            if fill {
-                let c = faint(color(0), self.number(g, i, "fillOpacity", 0.4).at(0));
-                pieces.iter().for_each(|p| self.shape(p, sheet, c));
-            }
-            if lines {
-                // it is one line: of a list for its width or opacity Desmos takes nothing
-                let one = |m: Many, or: f64| if matches!(m.0, Val::Num(_)) { m.at(0) } else { or };
-                let (w, c) = (one(self.number(g, i, "lineWidth", 2.5), 2.5) * self.scale, faint(color(0), one(self.number(g, i, "lineOpacity", 1.0), 1.0)));
-                match how {
-                    Dash::Solid => self.line(&pieces, false, w as f32, sheet, c),
-                    _ => pieces.into_iter().for_each(|p| self.dashed(p, how, w, sheet, c)),
-                }
+            // it is one line: of a list for its width or opacity Desmos takes nothing
+            let one = |m: Many, or: f64| if matches!(m.0, Val::Num(_)) { m.at(0) } else { or };
+            let (w, c) = (one(self.number(g, i, "lineWidth", 2.5), 2.5) * self.look.wide() * self.scale, faint(color(0), one(self.number(g, i, "lineOpacity", 1.0), 1.0)));
+            match how {
+                Dash::Solid => self.drawn(&pieces, v, w as f32, sheet, c),
+                _ => self.dashed(pieces, how, w, Shape::Path, v, sheet, c),
             }
         }
         if !dots {
             return;
         }
         let (size, opacity) = (self.number(g, i, "pointSize", 8.0), self.number(g, i, "pointOpacity", 1.0));
+        let holds = g.holds(i).is_some();
+        let lit = self.marks.over.filter(|o| o.0 == i).map(|o| (o.1, o.2));
+        let grown = self.marks.grown.iter().find(|p| p.0 == i).map_or(0.0, |p| p.1);
+        self.spots(all, holds, &style, (lit, grown), color, size, opacity, v, sheet);
+    }
+    fn spots(&mut self, all: &[(u32, [f64; 2])], holds: bool, style: &str, (lit, grown): (Option<(u32, bool)>, f64), color: impl Fn(usize) -> [f32; 4], size: Many, opacity: Many, v: &View, sheet: &mut Sheet) {
         for (k, p) in all {
             let k = *k as usize;
-            let (r, c) = ((size.at(k) * self.scale / 2.0) as f32, faint(color(k), opacity.at(k)));
+            let (r, c) = ((size.at(k) * self.look.dots() * self.scale / 2.0) as f32, faint(color(k), opacity.at(k)));
             if !(r > 0.0) {
                 continue;
             }
-            self.dot(&style, v.at(p[0], p[1]), r, sheet, c);
+            if holds {
+                // it can be taken hold of
+                self.disc(v.at(p[0], p[1]), r * 3.0, sheet, faint(color(k), opacity.at(k) * 0.35));
+            }
+            if let Some((_, held)) = lit.filter(|l| l.0 as usize == k) {
+                self.dot(style, v.at(p[0], p[1]), r * 1.5, sheet, faint(color(k), opacity.at(k) * if held { 0.5 } else { 0.3 }));
+            }
+            self.dot(style, v.at(p[0], p[1]), r * (1.0 + 2.0 * grown as f32), sheet, c);
+        }
+    }
+
+    /// tables, histograms, dot plots, box plots, distributions; `k`: which of the item's
+    fn plot(&mut self, g: &mut Graph, i: usize, k: usize, plot: &Plot, v: &View, sheet: &mut Sheet) {
+        let wide = self.look.wide() * self.scale;
+        let line = (2.5 * wide) as f32;
+        let one = |m: &Many, or: f64| Some(m.at(k)).filter(|v| !v.is_nan()).unwrap_or(or);
+        let color = if let Plot::Column { .. } = plot { [0.0; 4] } else { self.colors(g, i)(k) };
+        // Desmos draws these a little fainter
+        let small = |s: &mut Scene, at: [f64; 2], hollow: bool, sheet: &mut Sheet| s.dot(if hollow { "OPEN" } else { "POINT" }, v.at(at[0], at[1]), (4.0 * s.look.dots() * s.scale) as f32, sheet, faint(color, 0.9));
+        // only a box plot stands up on the paper, whatever the data say
+        let lies = g.items[i].json["vizProps"]["alignedAxis"] == "y";
+        let flat = |p: [f64; 2]| if lies { [p[1], p[0]] } else { p };
+        match plot {
+            Plot::Column { column, points } => {
+                let e = g.items[i].json["columns"][*column].clone();
+                let part = |name: &str, or: f64| e[name].as_f64().or_else(|| e[name].as_str().and_then(|t| t.trim().parse().ok())).unwrap_or(or);
+                let color = e["color"].as_str().and_then(|c| self.look.palette(c)).unwrap_or(self.look.ink);
+                let there: Vec<(u32, [f64; 2])> = points.iter().enumerate().filter(|(_, p)| p[0].is_finite() && p[1].is_finite()).map(|(k, p)| (k as u32, *p)).collect();
+                if e["lines"] == true {
+                    let pieces: Vec<Vec<[f32; 2]>> = there.chunk_by(|a, b| a.0 + 1 == b.0).map(|l| l.iter().map(|(_, p)| v.at(p[0], p[1])).collect()).collect();
+                    let (w, c) = (part("lineWidth", 2.5) * wide, faint(color, part("lineOpacity", 1.0)));
+                    match Dash::of(&e) {
+                        Dash::Solid => self.drawn(&pieces, v, w as f32, sheet, c),
+                        how => self.dashed(pieces, how, w, Shape::Path, v, sheet, c),
+                    }
+                }
+                if e["points"] != false {
+                    let number = |v: f64| Many(Val::Num(crate::num::float(v)));
+                    let holds = matches!(e["dragMode"].as_str(), Some("X" | "Y" | "XY"));
+                    self.spots(&there, holds, e["pointStyle"].as_str().unwrap_or("POINT"), (None, 0.0), move |_| color, number(part("pointSize", 8.0)), number(part("pointOpacity", 1.0)), v, sheet);
+                }
+            }
+            Plot::Bars(bars) => {
+                let boxes: Vec<[[f32; 2]; 2]> = bars.iter().map(|[a, b]| [flat(*a), flat(*b)].map(|p| v.at(p[0], p[1]))).collect();
+                for [a, b] in &boxes {
+                    self.shape(&[*a, [a[0], b[1]], *b, [b[0], a[1]]], sheet, faint(color, 0.4));
+                }
+                // The line of a bar goes up, across and down again: only to the top of the next one, and not at all where that is higher.
+                let of = |b: &[[f32; 2]; 2]| (b[0][0].min(b[1][0]), b[0][0].max(b[1][0]), b[0][1], b[1][1]);
+                for (n, b) in boxes.iter().enumerate() {
+                    let (from, to, foot, top) = of(b);
+                    let mut l = vec![[from, foot], [from, top], [to, top]];
+                    let next = boxes.get(n + 1).map(of).filter(|n| (n.0 - to).abs() < 0.5).map_or(foot, |n| n.3);
+                    if (next - foot).abs() < (top - foot).abs() {
+                        l.push([to, next]);
+                    }
+                    self.drawn(&[l], v, line, sheet, color);
+                }
+            }
+            Plot::Dots(middles) => {
+                let middles: Vec<[f64; 2]> = middles.iter().map(|p| flat(*p)).collect();
+                let (size, opacity, style) = (self.number(g, i, "pointSize", 14.0), self.number(g, i, "pointOpacity", 1.0), g.items[i].json["pointStyle"].as_str().unwrap_or("POINT").to_string());
+                // no wider than a bin
+                let mut at: Vec<f64> = middles.iter().map(|p| p[0]).collect();
+                at.sort_by(f64::total_cmp);
+                let bin = at.windows(2).map(|w| w[1] - w[0]).filter(|d| *d > 1e-9).fold(f64::MAX, f64::min) * v.unit;
+                let r = (one(&size, 14.0) * self.look.dots() * self.scale).min(bin) / 2.0;
+                for p in &middles {
+                    self.dot(&style, v.at(p[0], p[1]), r as f32, sheet, faint(color, one(&opacity, 1.0)));
+                }
+            }
+            Plot::Box { marks: [least, low, middle, high, most], outliers, offset, breadth, upright } => {
+                let at = |along: f64, across: f64| if *upright { v.at(offset + across, along) } else { v.at(along, offset + across) };
+                let (b, end) = (breadth / 2.0, breadth / 10.0);
+                self.stroke(&[vec![at(*low, -b), at(*high, -b), at(*high, b), at(*low, b)]], true, true, line, sheet, color);
+                let bar = |x: f64, b: f64| vec![at(x, -b), at(x, b)];
+                self.drawn(&[bar(*middle, b), vec![at(*low, 0.0), at(*least, 0.0)], vec![at(*high, 0.0), at(*most, 0.0)], bar(*least, end), bar(*most, end)], v, line, sheet, color);
+                for &x in outliers {
+                    small(self, if *upright { [*offset, x] } else { [x, *offset] }, true, sheet);
+                }
+            }
+            Plot::Density { line, shaded } => {
+                let pieces: Vec<Vec<[f32; 2]>> = line.split(|p| p[0].is_nan() || p[1].is_nan()).filter(|l| !l.is_empty()).map(|l| l.iter().map(|p| v.at(p[0], p[1])).collect()).collect();
+                let (w, a) = (self.number(g, i, "lineWidth", 2.5), self.number(g, i, "lineOpacity", 1.0));
+                let (w, c) = (one(&w, 2.5) * wide, faint(color, one(&a, 1.0)));
+                match Dash::of(&g.items[i].json) {
+                    Dash::Solid => self.drawn(&pieces, v, w as f32, sheet, c),
+                    how => self.dashed(pieces, how, w, Shape::Up, v, sheet, c),
+                }
+                for s in shaded {
+                    // where the curve runs along the axis there is nothing to fill
+                    let low = |k: usize| s[k % s.len()][1] == 0.0;
+                    let s: Vec<[f64; 2]> = (0..s.len()).filter(|&k| !(low(k) && low(k + 1) && low(k + s.len() - 1))).map(|k| s[k]).collect();
+                    self.shape(&s.iter().map(|p| v.at(p[0], p[1])).collect::<Vec<_>>(), sheet, faint(color, 0.4));
+                }
+            }
+            Plot::Chances { dots, chosen } => {
+                let inside = |k: usize| chosen.as_ref().is_some_and(|c| c.get(k) == Some(&true));
+                for (_, p) in dots.iter().enumerate().filter(|(k, _)| inside(*k)) {
+                    self.drawn(&[vec![v.at(p[0], 0.0), v.at(p[0], p[1])]], v, line, sheet, color);
+                }
+                dots.iter().for_each(|p| small(self, *p, chosen.is_some(), sheet));
+                if chosen.is_some() {
+                    dots.iter().enumerate().filter(|(k, _)| inside(*k)).for_each(|(_, p)| small(self, *p, false, sheet));
+                }
+            }
         }
     }
 
@@ -349,11 +800,14 @@ impl Scene {
         let (inner, outer, width) = (self.number(g, i, "fillOpacity", faintly), self.number(g, i, "lineOpacity", 1.0), self.number(g, i, "lineWidth", 2.5));
         let e = &g.items[i].json;
         // an area is always filled; a path only when that was switched on
-        let path = g.items[i].curve.as_ref().is_some_and(|c| c.shape == crate::curves::Shape::Path);
+        let shape = g.items[i].curve.as_ref().map_or(Shape::Path, |c| c.shape);
+        let path = shape == Shape::Path;
+        let area = g.items[i].curve.as_ref().is_some_and(|c| c.parts.iter().any(|p| p.1 != crate::parse::Cmp::Eq));
         let (fill, lines, how) = (path && e["fill"] == true, e["lines"] != false, Dash::of(e));
         for d in all {
             let k = d.index as usize;
-            let c = faint(color(k), inner.at(k));
+            let lit = self.lit(i, d.index);
+            let c = faint(color(k), inner.at(k) + lighter(lit));
             if !d.area.is_empty() && c[3] > 0.0 {
                 for t in &d.area {
                     let from = sheet.vertices.len() as u32;
@@ -362,20 +816,42 @@ impl Scene {
                 }
                 sheet.end(Paint::Plain);
             }
-            let pieces: Vec<Vec<[f32; 2]>> = d.lines.iter().map(|l| l.iter().map(|p| v.at(p[0], p[1])).collect()).collect();
+            let mut pieces: Vec<Vec<[f32; 2]>> = d.lines.iter().map(|l| l.iter().map(|p| v.at(p[0], p[1])).collect()).collect();
+            if lines {
+                // the chosen one is wider
+                let wide = width.at(k) * self.look.wide() * if self.marks.chosen == Some(i) { 1.4 } else { 1.0 };
+                let (w, c) = (wide * self.scale, faint(color(k), outer.at(k)));
+                if let Some(held) = lit {
+                    if d.open || !area && !matches!(how, Dash::Solid) {
+                        let c = c.map(|x| x * if held { 0.3 } else { 0.5 });
+                        let (cut, line) = self.dashes(pieces.clone(), if d.open { Dash::Dashed } else { how }, w, shape, v);
+                        self.drawn(&cut, v, line + (4.5 * self.scale) as f32, sheet, c);
+                    } else {
+                        self.under(&pieces, v, w, held, sheet, c);
+                    }
+                }
+                // the border of an area says whether it belongs to it, whatever style was chosen
+                match if d.open { Dash::Dashed } else if area { Dash::Solid } else { how } {
+                    Dash::Solid => {
+                        if wide == 1.0 {
+                            // so that a level one fills a row of pixels
+                            let half = (self.scale / 2.0) as f32;
+                            pieces.iter_mut().flatten().for_each(|p| *p = [p[0] + half, p[1] + half]);
+                        }
+                        self.drawn(&pieces, v, w as f32, sheet, c)
+                    }
+                    how => self.dashed(pieces.clone(), how, w, shape, v, sheet, c),
+                }
+            }
             if fill {
                 pieces.iter().for_each(|p| self.shape(p, sheet, c));
-            }
-            if lines {
-                let (w, c) = (width.at(k) * self.scale, faint(color(k), outer.at(k)));
-                match if d.open { Dash::Dashed } else { how } {
-                    Dash::Solid => self.line(&pieces, false, w as f32, sheet, c),
-                    how => pieces.into_iter().for_each(|p| self.dashed(p, how, w, sheet, c)),
-                }
             }
         }
     }
 
+    fn disc(&mut self, at: [f32; 2], r: f32, sheet: &mut Sheet, c: [f32; 4]) {
+        self.stroke(&[vec![at]], false, true, r * 2.0, sheet, c);
+    }
     fn dot(&mut self, style: &str, [x, y]: [f32; 2], r: f32, sheet: &mut Sheet, c: [f32; 4]) {
         let around = |r: f32| -> Vec<[f32; 2]> {
             let n = ((r.sqrt() * 8.0) as usize).clamp(16, 256);
@@ -384,13 +860,9 @@ impl Scene {
         let turn = |points: &[(f32, f32)]| points.iter().map(|p| [x + p.0 * r, y + p.1 * r]).collect::<Vec<_>>();
         match style {
             "OPEN" => {
-                let (a, b) = (around(r), around(r / 2.0));
-                self.shape(&b, sheet, [c[3]; 4]);
-                // the ring, piece by piece
-                let (n, m, from) = (a.len(), b.len(), sheet.vertices.len() as u32);
-                sheet.vertices.extend((0..n).flat_map(|k| [plain(a[k], c), plain(b[k * m / n], c)]));
-                sheet.indices.extend((0..n as u32).flat_map(|k| { let (p, q) = (from + 2 * k, from + 2 * ((k + 1) % n as u32)); [p, p + 1, q, q, p + 1, q + 1] }));
-                sheet.end(Paint::Plain);
+                let p = self.look.paper;
+                self.disc([x, y], r / 2.0, sheet, [p[0] * c[3], p[1] * c[3], p[2] * c[3], c[3]]);
+                self.stroke(&[around(r * 0.75)], true, false, r / 2.0, sheet, c);
             }
             "SQUARE" => self.shape(&turn(&[(-1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (1.0, -1.0)]), sheet, c),
             "DIAMOND" => self.shape(&turn(&[(0.0, -1.2), (-1.2, 0.0), (0.0, 1.2), (1.2, 0.0)]), sheet, c),
@@ -401,48 +873,63 @@ impl Scene {
                 let (long, w) = (r, r * 0.7);
                 let (p, q) = if d > 0.0 { ((d, d), (d, -d)) } else { ((1.0, 0.0), (0.0, 1.0)) };
                 let bar = |p: (f32, f32)| vec![[x - p.0 * long, y - p.1 * long], [x + p.0 * long, y + p.1 * long]];
-                self.line(&[bar(p), bar(q)], false, w, sheet, c);
+                if c[3] < 0.999 { self.line(&[bar(p), bar(q)], false, w, sheet, c) } else { self.stroke(&[bar(p), bar(q)], false, true, w, sheet, c) }
             }
             "STAR" => {
                 let star: Vec<(f32, f32)> = (0..10).map(|k| { let (s, c) = (k as f32 * std::f32::consts::PI / 5.0).sin_cos(); let r = if k % 2 == 0 { 1.309 } else { 0.5 }; (s * r, -c * r) }).collect();
                 self.shape(&turn(&star), sheet, c)
             }
-            _ => self.shape(&around(r), sheet, c),
+            _ => self.disc([x, y], r, sheet, c),
         }
     }
 
-    /// cut a line into dashes or dots
-    fn dashed(&mut self, line: Vec<[f32; 2]>, how: Dash, width: f64, sheet: &mut Sheet, color: [f32; 4]) {
+    /// cut lines into dashes or dots; each of them begins with a dash
+    fn dashed(&mut self, lines: Vec<Vec<[f32; 2]>>, how: Dash, width: f64, shape: Shape, v: &View, sheet: &mut Sheet, color: [f32; 4]) {
+        let (pieces, w) = self.dashes(lines, how, width, shape, v);
+        self.drawn(&pieces, v, w, sheet, color);
+    }
+    /// the dashes, and how wide they are
+    fn dashes(&self, lines: Vec<Vec<[f32; 2]>>, how: Dash, width: f64, shape: Shape, v: &View) -> (Vec<Vec<[f32; 2]>>, f32) {
         let width = width as f32;
         let (on, off, w) = match how {
             Dash::Dotted => (0.04 * width, 3.2 * width, 2.0 * width),
             _ => (4.4 * width, 2.8 * width, width),
         };
-        if !(width > 0.05) {
-            return;
-        }
         let mut pieces: Vec<Vec<[f32; 2]>> = vec![];
-        // `left`: until the pen changes between on and off
-        let (mut pen, mut left) = (true, on);
-        let Some(&first) = line.first() else { return };
-        pieces.push(vec![first]);
-        for p in line.windows(2) {
-            let (dx, dy) = (p[1][0] - p[0][0], p[1][1] - p[0][1]);
-            let length = dx.hypot(dy);
-            let mut done = 0.0;
-            while length - done > left {
-                done += left;
-                let at = [p[0][0] + dx * done / length, p[0][1] + dy * done / length];
-                if pen { pieces.last_mut().unwrap().push(at) } else { pieces.push(vec![at]) }
-                pen = !pen;
-                left = if pen { on } else { off };
-            }
-            left -= length - done;
-            if pen {
-                pieces.last_mut().unwrap().push(p[1]);
+        if !(width > 0.05) {
+            return (pieces, w);
+        }
+        // the box that Desmos cuts them to: the first dash begins there
+        let s = self.scale as f32;
+        let (along, out) = (if width > 3.0 * s { width } else { 0.0 }, w + 3.0 * s);
+        let beside = if matches!(shape, Shape::Up | Shape::Plane) { along } else { out };
+        let over = if shape == Shape::Across { along } else { out };
+        // an equation is drawn as Desmos solves it: from left to right, the lower part first
+        let lines = if shape == Shape::Plane { rightwards(lines) } else { lines };
+        let sight = [-beside, -over, v.width as f32 + beside, v.height as f32 + over];
+        for line in lines.iter().flat_map(|l| seen(l, sight, match shape { Shape::Up => Some(1), Shape::Across => Some(0), _ => None })) {
+            // `left`: until the pen changes between on and off
+            let (mut pen, mut left) = (true, on);
+            let Some(&first) = line.first() else { continue };
+            pieces.push(vec![first]);
+            for p in line.windows(2) {
+                let (dx, dy) = (p[1][0] - p[0][0], p[1][1] - p[0][1]);
+                let length = dx.hypot(dy);
+                let mut done = 0.0;
+                while length - done > left {
+                    done += left;
+                    let at = [p[0][0] + dx * done / length, p[0][1] + dy * done / length];
+                    if pen { pieces.last_mut().unwrap().push(at) } else { pieces.push(vec![at]) }
+                    pen = !pen;
+                    left = if pen { on } else { off };
+                }
+                left -= length - done;
+                if pen {
+                    pieces.last_mut().unwrap().push(p[1]);
+                }
             }
         }
-        self.line(&pieces, false, w, sheet, color);
+        (pieces, w)
     }
 
     /// text with its foot beginning at a place
@@ -456,19 +943,27 @@ impl Scene {
                 (*part, *p) = (0, *p + 1.0);
             }
         }
-        let i = match self.known.iter().position(|k| k.0 == t) {
+        let i = match self.known.iter().position(|k| matches!(&k.0, Known::Text(k) if *k == t)) {
             Some(i) => i,
             None => {
                 let Some((p, corner)) = self.words.picture(&t) else { return };
-                let new = (t, corner, [p.width as f32, p.height as f32], 0);
-                let i = match self.known.iter().position(|k| k.0.text.is_empty()) {
-                    Some(i) => { self.known[i] = new; i }
-                    None => { self.known.push(new); self.known.len() - 1 }
-                };
-                sheet.new_words.push((i, p));
-                i
+                self.keep(sheet, Known::Text(t), p, corner)
             }
         };
+        self.pasted(sheet, i, [px, py]);
+    }
+    /// a new picture gets a place among those that are known
+    fn keep(&mut self, sheet: &mut Sheet, what: Known, p: Picture, corner: [f32; 2]) -> usize {
+        let new = (what, corner, [p.width as f32, p.height as f32], self.count);
+        let i = match self.known.iter().position(|k| k.0 == Known::Nothing) {
+            Some(i) => { self.known[i] = new; i }
+            None => { self.known.push(new); self.known.len() - 1 }
+        };
+        self.dark.insert(i, p.pixels.iter().skip(3).step_by(4).map(|&a| a as f32).sum::<f32>() / 255.0 / (p.width * p.height).max(1) as f32);
+        sheet.new_words.push((i, p));
+        i
+    }
+    fn pasted(&mut self, sheet: &mut Sheet, i: usize, [px, py]: [f32; 2]) {
         let k = &mut self.known[i];
         k.3 = self.count;
         let ([ox, oy], [w, h]) = (k.1, k.2);
@@ -481,78 +976,45 @@ impl Scene {
     }
 
     /// the lines and numbers of the graph paper
-    fn paper(&mut self, g: &Graph, v: &View, sheet: &mut Sheet) {
-        let on = |k: &str| g.graph[k] != false;
+    fn paper(&mut self, g: &Graph, sheet: &mut Sheet) {
+        let key = (g.viewport, g.size, self.look);
+        if self.sheet.as_ref().is_none_or(|s| s.0 != key) {
+            let words = &self.words;
+            let p = Paper { graph: &g.graph, view: g.viewport, size: g.size, look: self.look, width: &|t, size, math| words.wide(t, size as f32, math) as f64 };
+            self.sheet = Some((key, p.marks()));
+        }
+        let (_, marks) = self.sheet.take().unwrap();
         let s = self.scale;
-        let unit = v.unit / s;
-        let (major, minor) = steps(unit);
-        let (w, h) = (v.width as f32, v.height as f32);
-        let (right, bottom) = (v.left + v.width / v.unit, v.top - v.height / v.unit);
-        let mut bar = |x: f64, y: f64, w: f64, h: f64, a: f32| {
-            let from = sheet.vertices.len() as u32;
-            let (x, y, w, h) = (x as f32, y as f32, w as f32, h as f32);
-            sheet.vertices.extend([[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(|p| plain(p, [0.0, 0.0, 0.0, a])));
-            sheet.indices.extend([0, 1, 2, 0, 2, 3].map(|k| from + k));
-        };
-        // a line of one pixel of the graph, on whole pixels
-        let whole = |p: f64| (p / s + 1e-6).floor() * s;
-        let (axes, grid) = ([on("showYAxis"), on("showXAxis")], on("showGrid"));
-        if grid && minor > 0.0 {
-            for (step, a) in [(minor, 0.12), (major, 0.318)] {
-                for (from, to, across) in [(v.left, right, true), (bottom, v.top, false)] {
-                    for k in (from / step).ceil() as i64..=(to / step).floor() as i64 {
-                        let at = k as f64 * step;
-                        let coarse = (at / major - (at / major).round()).abs() < 1e-6;
-                        if k == 0 || coarse != (step == major) {
-                            continue;
-                        }
-                        if across { bar(whole((at - v.left) * v.unit), 0.0, s, h as f64, a) } else { bar(0.0, whole((v.top - at) * v.unit), w as f64, s, a) }
+        let at = |p: &[f64; 2]| [(p[0] * s).clamp(-1e6, 1e6) as f32, (p[1] * s).clamp(-1e6, 1e6) as f32];
+        for m in &marks {
+            match m {
+                Mark::Line { from, to, width, ink } => self.stroke(&[vec![at(from), at(to)]], false, false, (width * s) as f32, sheet, faint(*ink, 1.0)),
+                Mark::Ring { middle, radii, width, ink } => {
+                    let n = (radii[0].max(radii[1]) * s).sqrt().clamp(4.0, 200.0) as usize * 8;
+                    let round = (0..n).map(|k| { let (sin, cos) = (k as f64 / n as f64 * std::f64::consts::TAU).sin_cos(); at(&[middle[0] + radii[0] * cos, middle[1] + radii[1] * sin]) }).collect();
+                    self.stroke(&[round], true, false, (width * s) as f32, sheet, faint(*ink, 1.0));
+                }
+                Mark::Head { corners, width, ink } => {
+                    let c: Vec<[f32; 2]> = corners.iter().map(at).collect();
+                    self.shape(&c, sheet, faint(*ink, 1.0));
+                    self.line(&[c], true, (width * s) as f32, sheet, faint(*ink, 1.0));
+                }
+                Mark::Text { text, at, size, ink, up, math } => {
+                    let halo = [self.look.paper[0], self.look.paper[1], self.look.paper[2]];
+                    let t = Text { text: text.clone(), size: (size * s) as f32, angle: if *up { std::f32::consts::FRAC_PI_2 } else { 0.0 }, color: *ink, around: 3.0 * s as f32, halo, math: *math, part: [0; 2] };
+                    if at[0] < g.size.0 && at[1] > 0.0 && (*up || at[1] < g.size.1 + size) {
+                        self.write(sheet, t, (at[0] * s) as f32, (at[1] * s) as f32);
                     }
                 }
             }
         }
-        let (zx, zy) = (-v.left * v.unit, v.top * v.unit);
-        if axes[0] {
-            bar(zx - s, 0.0, 1.5 * s, h as f64, 0.9);
-        }
-        if axes[1] {
-            bar(0.0, zy - s, w as f64, 1.5 * s, 0.9);
-        }
-        sheet.end(Paint::Plain);
-        if major <= 0.0 {
-            return;
-        }
-        let size = 14.0 * s as f32;
-        let text = |t: String| Text { text: t, size, angle: 0.0, color: [0.0, 0.0, 0.0, 1.0], around: 3.0 * s as f32, part: [0; 2] };
-        let edge = |p: f64, half: f64, to: f64| p.clamp(half + 3.0 * s, to - half - 3.0 * s);
-        if axes[1] && on("xAxisNumbers") {
-            let y = (zy + 15.808 * s).clamp(13.808 * s, v.height - 6.192 * s) as f32;
-            for k in (v.left / major).ceil() as i64..=(right / major).floor() as i64 {
-                let t = tick_text(k, major);
-                let width = self.words.width(&t, size) as f64;
-                // a minus sign hangs over; zero stands beside the axis
-                let hang = if k < 0 { self.words.width("-", size) as f64 / 2.0 } else { 0.0 };
-                let x = if k == 0 { if !axes[0] { continue } zx - width / 2.0 - 5.0 * s } else { edge(k as f64 * major * v.unit - v.left * v.unit - hang, width / 2.0, v.width) };
-                self.write(sheet, text(t), (x - width / 2.0) as f32, y);
-            }
-        }
-        if axes[0] && on("yAxisNumbers") {
-            for k in (bottom / major).ceil() as i64..=(v.top / major).floor() as i64 {
-                if k == 0 {
-                    continue;
-                }
-                let t = tick_text(k, major);
-                let width = self.words.width(&t, size) as f64;
-                let x = (zx - width - 5.0 * s).clamp(3.0 * s, (v.width - width - 3.0 * s).max(3.0 * s));
-                let y = ((v.top - k as f64 * major) * v.unit + 3.808 * s).clamp(13.808 * s, v.height - 6.192 * s);
-                self.write(sheet, text(t), x as f32, y as f32);
-            }
-        }
+        self.sheet = Some((key, marks));
     }
 
     /// labels lie on top of everything
     fn labels(&mut self, g: &mut Graph, v: &View, sheet: &mut Sheet) {
-        let mut taken: Vec<[f64; 4]> = vec![];
+        let scale = self.scale;
+        let mut todo = vec![];
         for i in 0..g.items.len() {
             let e = &g.items[i].json;
             if e["showLabel"] != true || g.items[i].kind == Kind::Image {
@@ -561,65 +1023,109 @@ impl Scene {
             let Some(What::Points(at)) = g.shown[i].as_ref().map(|s| &s.what) else { continue };
             let at = at.clone();
             let written = e["label"].as_str().unwrap_or("").to_string();
+            let mode = e["editableLabelMode"].as_str().unwrap_or("NONE");
+            let (field, math) = (matches!(mode, "TEXT" | "MATH"), mode == "MATH");
+            let latex = e["latex"].as_str().unwrap_or("").to_string();
             let place = e["labelOrientation"].as_str().unwrap_or("default").to_string();
-            let around = if e["suppressTextOutline"] == true { 0.0 } else { 3.0 * self.scale as f32 };
+            let around = if e["suppressTextOutline"] == true { 0.0 } else { (3.0 * scale) as f32 };
             let (size, angle) = (self.number(g, i, "labelSize", 1.0), self.number(g, i, "labelAngle", 0.0));
+            let holds = g.holds(i).is_some();
             let color = self.colors(g, i);
             let (dot, opacity) = (self.number(g, i, "pointSize", 8.0), self.number(g, i, "pointOpacity", 1.0));
             for (k, p) in at {
                 let k = k as usize;
-                let text = if written.is_empty() { format!("({}, {})", crate::print::shown(p[0]), crate::print::shown(p[1])) } else { g.label(&written, k) };
-                // in pixels of the graph; the box is what a browser makes for a line of Arial
-                let size = size.at(k) * 17.6;
-                if !(size > 0.0) || text.trim().is_empty() {
+                let [x, y] = v.at(p[0], p[1]).map(|x| x as f64 / scale);
+                if !(-20.0..=g.size.0 + 20.0).contains(&x) || !(-20.0..=g.size.1 + 20.0).contains(&y) {
                     continue;
                 }
-                let lines: Vec<&str> = text.split('\n').collect();
-                let w = lines.iter().map(|l| self.words.width(l, size as f32)).fold(0.0, f32::max).ceil() as f64;
-                let foot = (0.9053 * size).round();
-                let one = (foot + (0.2119 * size).round() + 0.0327 * size).round();
-                let h = one * lines.len() as f64;
-                let r = if g.items[i].label_only { -3.0 } else { dot.at(k) / 2.0 };
-                // the middle of the text from the point
-                let (side, up, near) = (w / 2.0 + r + 6.0, h / 2.0 + r + 3.0, 0.75 * r + 2.0);
-                let mut places = vec![(side, 0.0), (-side, 0.0), (0.0, -up), (0.0, up), (w / 2.0 + near, -h / 2.0 - near), (-w / 2.0 - near, -h / 2.0 - near), (w / 2.0 + near, h / 2.0 + near), (-w / 2.0 - near, h / 2.0 + near)];
-                let turn = angle.at(k);
-                let turn = if turn.is_finite() { turn } else { 0.0 };
-                let (sin, cos) = turn.sin_cos();
-                let [x, y] = v.at(p[0], p[1]).map(|x| x as f64 / self.scale);
-                let box_at = |(dx, dy): (f64, f64)| {
-                    let (mx, my) = (x + dx * cos + dy * sin, y - dx * sin + dy * cos);
-                    let (bw, bh) = ((w * cos.abs() + h * sin.abs()) / 2.0, (w * sin.abs() + h * cos.abs()) / 2.0);
-                    [mx - bw, my - bh, mx + bw, my + bh]
-                };
-                let only = match place.as_str() {
-                    "center" => Some((0.0, 0.0)),
-                    "right" => Some(places[0]),
-                    "left" => Some(places[1]),
-                    "above" => Some(places[2]),
-                    "below" => Some(places[3]),
-                    "above_right" => Some(places[4]),
-                    "above_left" => Some(places[5]),
-                    "below_right" => Some(places[6]),
-                    "below_left" => Some(places[7]),
+                let [left, right, bottom, top] = g.viewport;
+                let text = if written.is_empty() && !field { labels::coordinates(p, &latex, [scale / v.unit, scale / v.unit_y], [right - left, top - bottom]) } else { g.label_text(&written, k) };
+                // "small" and other words for a size count for nothing
+                let size = Some(size.at(k)).filter(|s| !s.is_nan()).unwrap_or(1.0) * 17.6 * self.look.letters * if self.look.projector { 1.2 } else { 1.0 };
+                if !(size > 0.0) || text.trim().is_empty() && !field {
+                    continue;
+                }
+                let text = if math && !text.contains('`') { format!("`{text}`") } else { text };
+                let [w, h] = if field { labels::FIELD.size_of(&text, size) } else { labels::size_of(&text, size) };
+                let r = if g.items[i].label_only { -3.0 } else { dot.at(k) * self.look.dots() / 2.0 * if holds { 3.0 } else { 1.0 } };
+                let places = labels::places(w, h, r);
+                let turn = Some(angle.at(k)).filter(|a| a.is_finite()).unwrap_or(0.0);
+                let c = faint(color(k), opacity.at(k));
+                let color = if c[3] > 0.0 { [c[0] / c[3], c[1] / c[3], c[2] / c[3], c[3]] } else { c };
+                let color = if self.lit(i, k as u32).is_some() { darker(color) } else { color };
+                // one place, or those among which the emptiest is taken
+                let some: Vec<(f64, f64)> = match place.as_str() {
+                    "center" => vec![(0.0, 0.0)],
+                    "right" => vec![places[0]],
+                    "left" => vec![places[1]],
+                    "above" => vec![places[2]],
+                    "below" => vec![places[3]],
+                    "above_left" => vec![places[4]],
+                    "above_right" => vec![places[5]],
+                    "below_left" => vec![places[6]],
+                    "below_right" => vec![places[7]],
+                    "center_auto" => vec![places[0], places[1], (0.0, 0.0)],
+                    "auto_center" => vec![places[2], places[3], (0.0, 0.0)],
                     // the label of a hidden point stands in its place
-                    _ if g.items[i].label_only => Some((0.0, 0.0)),
-                    _ => None,
+                    _ if g.items[i].label_only => vec![(0.0, 0.0)],
+                    _ => places.to_vec(),
                 };
-                let (dx, dy) = only.unwrap_or_else(|| {
-                    // Desmos looks for a free place in a way of its own; here it is the first one that is free
-                    let free = |b: [f64; 4]| b[0] >= 0.0 && b[1] >= 0.0 && b[2] <= v.width / self.scale && b[3] <= v.height / self.scale && !taken.iter().any(|t| b[0] < t[2] && t[0] < b[2] && b[1] < t[3] && t[1] < b[3]);
-                    let at = places.iter().position(|&p| free(box_at(p))).unwrap_or(0);
-                    places.swap_remove(at)
-                });
-                taken.push(box_at((dx, dy)));
-                for (n, l) in lines.iter().enumerate() {
-                    let (tx, ty) = (dx - w / 2.0, dy - h / 2.0 + one * n as f64 + foot);
-                    let c = faint(color(k), opacity.at(k));
-                    let t = Text { text: l.to_string(), size: (size * self.scale) as f32, angle: turn as f32, color: if c[3] > 0.0 { [c[0] / c[3], c[1] / c[3], c[2] / c[3], c[3]] } else { c }, around, part: [0; 2] };
-                    self.write(sheet, t, ((x + tx * cos + ty * sin) * self.scale) as f32, ((y - tx * sin + ty * cos) * self.scale) as f32);
+                todo.push(Label { who: (i, k), x, y, w, h, some, text: Text { text, size: size as f32, angle: turn as f32, color, around, halo: [self.look.paper[0], self.look.paper[1], self.look.paper[2]], math: false, part: [0; 2] }, field });
+            }
+        }
+        // a label keeps the place it has got for as long as it is on the screen; only new ones look for one
+        let chosen: Vec<Option<usize>> = todo.iter().map(|l| match l.some.len() { 1 => Some(0), n => self.placed.get(&l.who).filter(|p| p.1 + 1 >= self.count && p.0 < n).map(|p| p.0) }).collect();
+        let mut inked = None;
+        if chosen.contains(&None) {
+            let known = &self.known;
+            let mut all = Inked::new(sheet, scale, g.size, |i| match known[i].0 { Known::Text(_) => Some(self.dark[&i]), Known::Label(_) => Some(1.0), _ => None });
+            todo.iter().zip(&chosen).filter_map(|(l, c)| Some(l.covers(l.some[(*c)?]))).for_each(|b| all.cover(b));
+            inked = Some(all);
+        }
+        self.placed.retain(|_, p| p.1 + 1 >= self.count);
+        for (l, k) in todo.into_iter().zip(chosen) {
+            let k = k.unwrap_or_else(|| {
+                let inked = inked.as_mut().unwrap();
+                let boxes: Vec<_> = l.some.iter().map(|&p| l.covers(p)).collect();
+                let k = inked.emptiest(&boxes);
+                inked.cover(boxes[k]);
+                k
+            });
+            if l.some.len() > 1 {
+                self.placed.insert(l.who, (k, self.count));
+            }
+            let (mx, my) = l.middle(l.some[k]);
+            let (sin, cos) = (l.text.angle as f64).sin_cos();
+            // the upper left corner
+            let (tx, ty) = (-l.w / 2.0, -l.h / 2.0);
+            let (px, py) = ((mx + tx * cos + ty * sin) * scale, (my - tx * sin + ty * cos) * scale);
+            if l.field {
+                let t = Text { angle: 0.0, around: 0.0, ..l.text };
+                let i = match self.known.iter().position(|k| matches!(&k.0, Known::Field(k) if *k == t)) {
+                    Some(i) => i,
+                    None => {
+                        let Some((p, corner)) = labels::FIELD.picture(&t, [l.w, l.h], scale) else { continue };
+                        self.keep(sheet, Known::Field(t), p, corner)
+                    }
+                };
+                self.pasted(sheet, i, [((mx - l.w / 2.0) * scale).round() as f32, ((my - l.h / 2.0) * scale).round() as f32]);
+                continue;
+            }
+            let (mut t, mut at) = (l.text, [px.floor() as f32, py.floor() as f32]);
+            for (k, p) in [px, py].into_iter().enumerate() {
+                t.part[k] = ((p - p.floor()) * 4.0).round() as u8;
+                if t.part[k] == 4 {
+                    (t.part[k], at[k]) = (0, at[k] + 1.0);
                 }
             }
+            let i = match self.known.iter().position(|k| matches!(&k.0, Known::Label(k) if *k == t)) {
+                Some(i) => i,
+                None => {
+                    let Some((p, corner)) = labels::picture(&t, scale) else { continue };
+                    self.keep(sheet, Known::Label(t), p, corner)
+                }
+            };
+            self.pasted(sheet, i, at);
         }
     }
 }
@@ -674,25 +1180,70 @@ fn convex(p: &[[f32; 2]]) -> bool {
     turns <= 2
 }
 
-/// how far apart the strong and the faint lines of the graph paper are
-fn steps(unit: f64) -> (f64, f64) {
-    if !(unit.is_finite() && unit > 0.0) {
-        return (0.0, 0.0);
-    }
-    let least = 80.0 / unit;
-    let ten = 10f64.powf(least.log10().floor());
-    for (k, parts) in [(1.0, 5.0), (2.0, 4.0), (5.0, 5.0), (10.0, 5.0)] {
-        if k * ten >= least * (1.0 - 1e-9) {
-            return (k * ten, k * ten / parts);
+/// lines cut where they turn back, each from left to right
+fn rightwards(lines: Vec<Vec<[f32; 2]>>) -> Vec<Vec<[f32; 2]>> {
+    let mut out: Vec<Vec<[f32; 2]>> = vec![];
+    for l in lines {
+        let from = out.len();
+        let mut way = 0.0;
+        for p in l.windows(2) {
+            let d = p[1][0] - p[0][0];
+            if out.len() == from || d * way < 0.0 {
+                out.push(vec![p[0]]);
+                way = 0.0;
+            }
+            if d != 0.0 {
+                way = d;
+            }
+            out.last_mut().unwrap().push(p[1]);
+        }
+        // a round line can begin anywhere
+        if l.len() > 2 && l[0] == l[l.len() - 1] && out.len() - from > 2 {
+            let mut last = out.pop().unwrap();
+            last.extend_from_slice(&out[from][1..]);
+            out[from] = last;
+        }
+        for piece in &mut out[from..] {
+            if piece[0][0] > piece[piece.len() - 1][0] {
+                piece.reverse();
+            }
         }
     }
-    (10.0 * ten, 2.0 * ten)
+    let middle = |l: &Vec<[f32; 2]>| l[l.len() / 2][1];
+    out.sort_by(|a, b| middle(b).total_cmp(&middle(a)));
+    out
 }
-fn tick_text(k: i64, step: f64) -> String {
-    if k != 0 && !(1e-6..1e7).contains(&(k as f64 * step).abs()) {
-        return crate::print::shown(k as f64 * step).replace(" * ", "\u{d7}");
+
+/// The parts of a line within a box: left, top, right, bottom. A line that leaves over a side of this axis and comes back there goes along that side.
+fn seen(line: &[[f32; 2]], b: [f32; 4], axis: Option<usize>) -> Vec<Vec<[f32; 2]>> {
+    let mut out: Vec<Vec<[f32; 2]>> = vec![];
+    let mut inside = false;
+    for p in line.windows(2) {
+        let (from, to) = (p[0], p[1]);
+        let d = [to[0] - from[0], to[1] - from[1]];
+        let (mut enter, mut leave) = (0f32, 1f32);
+        for k in 0..2 {
+            let (a, z) = ((b[k] - from[k]) / d[k], (b[k + 2] - from[k]) / d[k]);
+            if d[k] == 0.0 {
+                if from[k] < b[k] || from[k] > b[k + 2] {
+                    leave = -1.0;
+                }
+            } else {
+                (enter, leave) = (enter.max(a.min(z)), leave.min(a.max(z)));
+            }
+        }
+        if enter > leave {
+            inside = false;
+            continue;
+        }
+        let at = |t: f32| if t <= 0.0 { from } else if t >= 1.0 { to } else { [from[0] + d[0] * t, from[1] + d[1] * t] };
+        if !inside || enter > 0.0 {
+            let p = at(enter);
+            let back = axis.is_some_and(|k| out.last().and_then(|l| l.last()).is_some_and(|q| (q[k] - p[k]).abs() < 0.01 && ((p[k] - b[k]).abs() < 0.01 || (p[k] - b[k + 2]).abs() < 0.01)));
+            if back { out.last_mut().unwrap().push(p) } else { out.push(vec![p]) }
+        }
+        out.last_mut().unwrap().push(at(leave));
+        inside = leave >= 1.0;
     }
-    let places = (-step.log10().floor()).max(0.0) as usize;
-    let t = format!("{:.places$}", k as f64 * step);
-    if t.contains('.') { t.trim_end_matches('0').trim_end_matches('.').to_string() } else { t }
+    out
 }

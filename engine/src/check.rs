@@ -1,0 +1,715 @@
+//! What an item says about itself in the list: its mistake in Desmos's words, and which names it offers to define with a slider.
+//! Worked out when it is asked for: a graph with thousands of items has only a few of them in sight.
+use crate::graph::{names_in_order, Graph};
+use crate::parse::{split_define, split_start, Ast, Cmp, Error, Name};
+use crate::value::{Thing, Ty, Val};
+use std::collections::HashSet;
+
+/// what stands below an item's formula if something is missing or wrong
+/// words that are offered like names of one letter, because the field has a sign of its own for them
+const OFFERED: [&str; 8] = ["p", "cross", "proj", "lg", "product", "ne", "neq", "pm"];
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Says {
+    pub error: Option<String>,
+    /// a function that calls itself without an end: a button offers to add this start, "G(1)="
+    pub start: Option<String>,
+    /// names it offers to add with a slider, as LaTeX; with more than one there is a button "all" too
+    pub offers: Vec<String>,
+}
+
+/// 'a', 'b' or 'c'
+pub fn listed(names: &[String], last: &str) -> String {
+    let quoted: Vec<String> = names.iter().map(|n| format!("'{n}'")).collect();
+    match &quoted[..] {
+        [] => String::new(),
+        [one] => one.clone(),
+        [all @ .., end] => format!("{} {last} {end}", all.join(", ")),
+    }
+}
+/// a mistake, and the names one could define to mend it
+struct Fault {
+    text: String,
+    offers: Vec<Name>,
+}
+impl From<String> for Fault {
+    fn from(text: String) -> Fault {
+        Fault { text, offers: vec![] }
+    }
+}
+impl From<&str> for Fault {
+    fn from(text: &str) -> Fault {
+        text.to_string().into()
+    }
+}
+fn text_of(e: &Error) -> Fault {
+    e.text.clone().into()
+}
+
+/// what the free names of an item are
+struct Free {
+    all: Vec<Name>,
+    /// parameters that a definition it reads has free
+    through: Vec<Name>,
+    x: Name,
+    y: Name,
+    r: Name,
+    turn: Name,
+    t: Name,
+}
+impl Free {
+    fn only(&self, these: &[Name]) -> bool {
+        self.all.iter().all(|n| these.contains(n))
+    }
+    fn has(&self, n: Name) -> bool {
+        self.all.contains(&n)
+    }
+    /// those that one would define
+    fn others(&self, but: &[Name]) -> Vec<Name> {
+        self.all.iter().copied().filter(|n| ![self.x, self.y, self.turn].contains(n) && !but.contains(n)).collect()
+    }
+}
+
+impl Graph {
+    /// has this name a value? A definition that can't be read counts as none.
+    fn is_free(&self, n: Name) -> bool {
+        let d = &self.defs[n as usize];
+        if let Some(Ast::Fitted(r, _)) = d.ast.as_deref() {
+            return self.unfitted(*r);
+        }
+        !d.fixed && d.ast.is_none() && !self.twice.contains(&n) && !d.error.as_ref().is_some_and(|e| e.unknown)
+    }
+    /// the names without a value that a formula hangs on, in the order they are met
+    pub fn free_names(&self, a: &Ast, bound: &[Name]) -> Vec<Name> {
+        let (mut out, mut seen) = (vec![], HashSet::new());
+        self.collect_free(a, &mut bound.to_vec(), &mut out, &mut seen);
+        out
+    }
+    fn collect_free(&self, a: &Ast, bound: &mut Vec<Name>, out: &mut Vec<Name>, seen: &mut HashSet<Name>) {
+        let mut found = vec![];
+        names_in_order(a, bound, &mut |n| found.push(n));
+        for n in found {
+            if !seen.insert(n) || self.defs.len() <= n as usize {
+                continue;
+            }
+            if self.is_free(n) {
+                if !self.names.list[n as usize].ends_with(' ') {
+                    out.push(n);
+                }
+            } else if let Some(ast) = self.defs[n as usize].ast.clone().filter(|a| !matches!(**a, Ast::Cells(_) | Ast::Fitted(..))) {
+                let mut own = self.defs[n as usize].params.clone().unwrap_or_default();
+                self.collect_free(&ast, &mut own, out, seen);
+            }
+        }
+    }
+
+    /// The kind of a formula if every free name in it is a number.
+    pub fn kind_with(&mut self, label: &str, a: &Ast, params: &[Name], free: &[Name]) -> Result<Ty, Error> {
+        let label = format!("{label} checked ");
+        let n = self.names.id(&label);
+        let own: Vec<Name> = (0..free.len()).map(|k| self.names.id(&format!("free name {k} "))).collect();
+        self.grow();
+        self.link(n, a);
+        let body = if free.is_empty() { a.clone() } else { Ast::With(a.clone().into(), free.iter().zip(&own).map(|(&f, &o)| (f, Ast::Name(o))).collect()) };
+        let all: Vec<Name> = params.iter().chain(&own).copied().collect();
+        self.defs[n as usize].error = None;
+        self.put(n, Some(all.clone()), Ok(body), usize::MAX);
+        let numbers = vec![Ty::Num; all.len()];
+        let first = self.instance(n, &all, &numbers, &[]).map(|i| i.1);
+        self.forget(n);
+        if first.is_ok() || params.is_empty() {
+            return first;
+        }
+        // a function can be meant for other kinds: it is wrong if it fits none of them
+        const KINDS: [Ty; 11] = [Ty::Point, Ty::Nums, Ty::Points, Ty::Color, Ty::Polygon, Ty::Colors, Ty::Polygons, Ty::Thing(Thing::Matrix), Ty::Thing(Thing::Angle), Ty::Thing(Thing::Spread), Ty::Action];
+        let mut errors = vec![first.unwrap_err()];
+        let k = params.len();
+        let mut tries: Vec<Vec<Ty>> = KINDS.iter().map(|&t| vec![t; k]).collect();
+        if k > 1 && k <= 6 {
+            // each with numbers and points and lists of them
+            let few = [Ty::Num, Ty::Point, Ty::Nums, Ty::Points];
+            let most = if k <= 4 { 4usize.pow(k as u32) } else { 256 };
+            tries.extend((1..most).map(|mut c| (0..k).map(|_| { let t = few[c % 4]; c /= 4; t }).collect()));
+            tries.extend((0..k).flat_map(|i| KINDS[3..].iter().map(move |&t| (0..k).map(|j| if i == j { t } else { Ty::Num }).collect())));
+        }
+        for t in tries {
+            let kinds: Vec<Ty> = t.into_iter().chain(vec![Ty::Num; own.len()]).collect();
+            let done = self.instance(n, &all, &kinds, &[]).map(|i| i.1);
+            self.forget(n);
+            match done {
+                Ok(_) => return Ok(Ty::Empty), // of a kind only a call decides
+                Err(e) => errors.push(e),
+            }
+        }
+        // the mistake that is there whatever it is called with
+        let count = |e: &Error| errors.iter().filter(|o| o.text == e.text).count();
+        let most = errors.iter().map(count).max().unwrap();
+        Err(errors.iter().find(|e| count(e) == most).unwrap().clone())
+    }
+
+    /// The value Desmos knows for an item, shown below its formula: of an expression, a definition, y=2, 2=2 (true, 1, or false, 0), and
+    /// of a function whose value never changes. None if it hangs on something, or if the item says a mistake.
+    pub fn value_shown(&mut self, i: usize) -> Option<(Ty, Val)> {
+        let latex = self.items[i].json["latex"].as_str()?.to_string();
+        let label = format!("value of item {} ", self.items[i].id);
+        let n = match self.names.find(&label) {
+            Some(n) => n,
+            None => {
+                let start = if self.names.head(&latex).is_some() { None } else { split_start(&latex).filter(|s| self.is_start(s)) };
+                if start.as_ref().is_some_and(|s| !self.defined.contains(&self.names.find(&s.0).unwrap())) {
+                    return None;
+                }
+                let (name, params, body) = match self.names.head(&latex) {
+                    _ if start.is_some() => (None, None, start.unwrap().2.to_string()),
+                    Some((n, p, b)) => (Some(n), p, b.to_string()),
+                    None => (None, None, ["r(\\theta)=", "r\\left(\\theta\\right)="].iter().find_map(|h| latex.strip_prefix(h)).unwrap_or(&latex).to_string()),
+                };
+                let own = self.items[i].def.filter(|&d| name.is_some() && params.is_none() && self.defs[d as usize].item == i && self.defs[d as usize].ast.as_deref().is_some_and(|a| !matches!(a, Ast::Compare(..))));
+                if let Some(d) = own {
+                    d // a definition is worked out under its own name
+                } else {
+                    let mut ast = self.read(&body);
+                    self.grow();
+                    // a function has a value if its parameters don't matter
+                    if let (Some(p), Ok(a)) = (&params, &ast) {
+                        let p: Vec<Name> = p.iter().map(|p| self.names.id(p)).collect();
+                        self.grow();
+                        let mut used = false;
+                        names_in_order(a, &mut vec![], &mut |n| used |= p.contains(&n));
+                        if used {
+                            return None;
+                        }
+                    }
+                    let [x, y, r] = ["x", "y", "r"].map(|n| self.names.id(n));
+                    self.grow();
+                    if name.is_none() {
+                        ast = ast.map(|a| match a {
+                            Ast::Compare(mut s, how) if how[..] == [Cmp::Eq] && matches!(s[0], Ast::Name(n) if (n == x || n == y || n == r) && !self.free_names(&s[1], &[]).contains(&n)) => s.pop().unwrap(),
+                            a => a,
+                        });
+                    }
+                    ast = ast.map(|a| if let Ast::Compare(..) = a { Ast::When(vec![(a, None)], None) } else { a });
+                    let n = self.names.id(&label);
+                    self.grow();
+                    if let Ok(a) = &ast {
+                        self.link(n, a);
+                    }
+                    self.put(n, None, ast, usize::MAX);
+                    n
+                }
+            }
+        };
+        if self.defs[n as usize].params.is_some() {
+            return None;
+        }
+        let ast = self.defs[n as usize].ast.clone();
+        let truth = matches!(ast.as_deref(), Some(Ast::When(c, None)) if c.len() == 1 && c[0].1.is_none()) && !latex.trim_start().trim_start_matches("\\left").starts_with("\\{");
+        if let Some(a) = ast.filter(|a| !self.free_names(a, &[]).is_empty()) {
+            // nothing in it matters
+            let free = self.free_names(&a, &[]);
+            let ty = self.kind_with(&label, &a, &[], &free).ok()?;
+            let folded = self.folded(&a);
+            if let Some(a) = &folded {
+                if self.kind_with(&label, a, &[], &free).is_ok_and(|t| t == Ty::Empty) {
+                    return Some((ty, Val::Nums(std::rc::Rc::new(vec![]))));
+                }
+            }
+            if let Some(a) = folded.filter(|a| self.free_names(a, &[]).is_empty()) {
+                let (code, ty) = crate::code::compile_function(self, &a, &[], 0).ok()?;
+                let before = self.begin_reading();
+                let v = self.run_with(&code, &[]);
+                self.end_reading(before, &mut vec![]);
+                return Some((ty, v));
+            }
+            if ty == Ty::Empty {
+                return Some((ty, Val::Nums(std::rc::Rc::new(vec![]))));
+            }
+            return self.unmoved(&label, &a, &free);
+        }
+        self.fresh(n);
+        let d = &self.defs[n as usize];
+        if d.error.is_some() || d.failed.is_some() || matches!(d.val, Val::None) {
+            return None;
+        }
+        let ty = match d.ty { Ty::Num if truth => Ty::Cond, Ty::Nums if truth => Ty::Conds, t => t };
+        Some((ty, d.val.clone()))
+    }
+
+    /// What item `i` says. Cheap when nothing changed since it was last asked.
+    pub fn says(&mut self, i: usize) -> Says {
+        self.try_fits();
+        self.said.resize(self.items.len(), None);
+        let mut said = match &self.said[i] {
+            Some((at, said)) if *at == self.kinds_changed() => said.clone(),
+            _ => {
+                let said = self.says_now(i);
+                self.said[i] = Some((self.kinds_changed(), said.clone()));
+                said
+            }
+        };
+        // a mistake that only the values show
+        if said.error.is_none() && self.items[i].kind == crate::graph::Kind::Plot {
+            said.error = self.plot_error(i);
+        } else if said.error.is_none() {
+            if let Some(d) = self.items[i].def.filter(|&d| self.defs[d as usize].params.is_none() && self.defs[d as usize].ast.is_some() && self.defs[d as usize].ty != Ty::Action) {
+                self.fresh(d);
+                said.error = self.defs[d as usize].failed.as_ref().map(|f| f.to_string());
+            }
+        }
+        said
+    }
+    fn says_now(&mut self, i: usize) -> Says {
+        let e = &self.items[i].json;
+        if e["type"] != "expression" {
+            return Says::default();
+        }
+        let latex = e["latex"].as_str().unwrap_or("").to_string();
+        if latex.trim().is_empty() {
+            return Says::default();
+        }
+        if let Some(start) = split_start(&latex).filter(|_| self.names.head(&latex).is_none()) {
+            if self.is_start(&start) {
+                return Says { error: self.judge_start(&start), ..Says::default() };
+            }
+            if start.1.iter().any(|a| a.contains('=')) && !self.defined.contains(&self.names.find(&start.0).unwrap_or(u32::MAX)) {
+                return Says { error: Some("Sorry, I don't understand the way that '=' is used here.".into()), ..Says::default() };
+            }
+        }
+        if self.items[i].kind == crate::graph::Kind::Regression {
+            let d = self.items[i].def.unwrap();
+            return Says { error: self.kind_of(d).err().map(|e| e.text), ..Says::default() };
+        }
+        let label = format!("item {}", self.items[i].id);
+        if self.names.complex {
+            if let Some((_, Some(_), _)) = split_define(&latex).filter(|_| self.names.head(&latex).is_none()) {
+                return Says { error: Some("You can't use 'i' as a parameter of this function because 'i' is already defined.".into()), ..Says::default() };
+            }
+        }
+        let head = self.names.head(&latex);
+        let [x, y, r, turn, t] = ["x", "y", "r", "\\theta", "t"].map(|n| self.names.id(n));
+        self.grow();
+        let no = |text: String| Says { error: Some(text), ..Says::default() };
+        let (name, params, body) = match head {
+            Some((n, p, b)) => (Some(self.names.id(&n)), p.map(|p| p.iter().map(|p| self.names.id(p)).collect::<Vec<Name>>()), b),
+            None => (None, None, &latex[..]),
+        };
+        self.grow();
+        if let (None, Some(open)) = (name, latex.find('(')) {
+            // x(x)=2
+            let head = latex[..open].trim_end_matches("\\left").trim();
+            if matches!(head, "x" | "y") && latex[open + 1..].trim_start().starts_with(head) && latex.contains('=') {
+                return no(format!("Cannot use function name '{head}' as a function parameter."));
+            }
+        }
+        if name.is_some() && body.trim().is_empty() {
+            return no("You need something on both sides of the '=' symbol.".into());
+        }
+        let ast = match self.read(body) {
+            Ok(a) => a,
+            Err(e) => return no(e.text),
+        };
+        self.grow();
+        // a=a+1 is no definition but an equation
+        if let (Some(n), None) = (name, &params) {
+            let mut own = false;
+            names_in_order(&ast, &mut vec![], &mut |m| own |= m == n);
+            if own {
+                return no("We only support implicit equations of x and y.".into());
+            }
+        }
+        if name == Some(turn) && params.is_none() {
+            return no("Sorry, you can't graph \u{3b8} as a function of anything yet.".into());
+        }
+        // (2)^T: nothing to turn around, so T is a name
+        let ast = match ast {
+            Ast::Transposed(a, t) if !self.free_names(&a, &[]).is_empty() || self.kind_with(&label, &a, &[], &[]).is_ok_and(|k| !matches!(k.element(), Ty::Empty | Ty::Thing(Thing::Matrix))) => Ast::Op(crate::parse::Op::Pow, a, Ast::Name(t).into()),
+            a => a,
+        };
+        let bound = params.clone().unwrap_or_default();
+        let mut all = self.free_names(&ast, &bound);
+        let mut ast = ast;
+        if !all.is_empty() {
+            if let Some(a) = self.folded(&ast) {
+                // what is folded away has to fit together all the same
+                let around = params.clone().unwrap_or_default();
+                let names: Vec<Name> = all.iter().copied().filter(|n| !around.contains(n)).collect();
+                if let Some(Err(e)) = (!matches!(ast, Ast::Compare(..) | Ast::Along(..) | Ast::Regress(..) | Ast::Foreign(..))).then(|| self.kind_with(&label, &ast, &around, &names)) {
+                    return Says { error: Some(text_of(&e).text), ..Says::default() };
+                }
+                all = self.free_names(&a, &bound);
+                // a name typed alone offers nothing, one that is left of a formula does
+                ast = if let Ast::Name(_) = a { Ast::Op(crate::parse::Op::Add, a.into(), Ast::Num(crate::num::ZERO).into()) } else { a };
+            }
+        }
+        let (through, all) = all.into_iter().partition(|n| bound.contains(n)); // H(x)=b with b=x+1
+        let free = Free { all, through, x, y, r, turn, t };
+        let params_there = params.is_some();
+        let said = self.judge(&label, name, params, &ast, &free);
+        let said = match said {
+            Err(e) if !params_there && (e.text.starts_with("Too many variables") || e.text.starts_with("Can't plot a list")) => Err(self.tried(&label, &ast, &free.all).map_or(e, Fault::from)),
+            other => other,
+        };
+        let Err(error) = said else {
+            // x beside a matrix is found out only when it is worked out
+            let failed = if free.all.is_empty() || params_there { None } else { self.tried(&label, &ast, &free.all) };
+            return Says { error: failed, ..Says::default() };
+        };
+        let mut offers = error.offers;
+        if let Ast::Set(n, _) = ast {
+            if self.is_free(n) && ![x, y, turn].contains(&n) {
+                offers = vec![n];
+            }
+        }
+        let offers = offers.into_iter().map(|n| self.names.list[n as usize].clone()).filter(|n| !n.starts_with('\\') || n.contains('_') || crate::parse::is_letter(n) || OFFERED.contains(&&n[1..])).collect();
+        if params_there && error.text.starts_with("Variable '") && error.text.ends_with("' must be defined to be updated.") {
+            let mut offers = vec![];
+            ast.walk(&mut |a| if let Ast::Set(n, _) = a { if self.is_free(*n) { offers.push(self.names.list[*n as usize].clone()) } });
+            return Says { offers, ..Says::default() }; // it says so when it is called
+        }
+        let start = name.filter(|_| error.text.ends_with("try adding a valid base case.")).map(|n| format!("{}\\left(1\\right)=", self.names.list[n as usize]));
+        Says { error: Some(error.text), start, offers }
+    }
+
+    /// G(0)=1
+    fn judge_start(&mut self, (f, args, body): &(String, Vec<&str>, &str)) -> Option<String> {
+        let read = |g: &mut Graph, l: &str| { let a = g.read(l).map_err(|e| e.text); g.grow(); a };
+        let args = args.iter().map(|a| read(self, a)).collect::<Result<Vec<Ast>, String>>();
+        let (args, body) = match args.and_then(|a| Ok((a, read(self, body)?))) {
+            Ok(both) => both,
+            Err(e) => return Some(e),
+        };
+        let f = self.names.find(f).unwrap();
+        if !self.defined.contains(&f) {
+            return None;
+        }
+        let own: Vec<Name> = args.iter().filter_map(|a| if let Ast::Name(n) = a { Some(*n) } else { None }).collect();
+        if args.len() > 1 && own.is_empty() {
+            return Some("For a recursion with multiple parameters, try using piecewise syntax.".into());
+        }
+        if !args.iter().all(|a| crate::graph::is_plain(a) || matches!(a, Ast::Name(_))) {
+            return Some("Base case arguments must be simple numbers. Try using piecewise syntax.".into());
+        }
+        let free = self.free_names(&body, &own);
+        free.first().map(|&n| format!("This recursion's base case can't depend on variable '{}'.", self.shown_name(n)))
+    }
+
+    fn define(&self, names: &[Name]) -> Fault {
+        if names.is_empty() {
+            return "Too many variables, I don't know what to do with this.".into();
+        }
+        let shown: Vec<String> = names.iter().map(|&n| self.shown_name(n)).collect();
+        Fault { text: format!("Too many variables. Try defining {}.", listed(&shown, "or")), offers: names.to_vec() }
+    }
+
+    /// the value of a formula that doesn't change with what is free in it: d/dx 2, length(x)
+    fn unmoved(&mut self, label: &str, a: &Ast, free: &[Name]) -> Option<(Ty, Val)> {
+        let mut could = false;
+        a.walk(&mut |a| could |= matches!(a, Ast::Diff(..) | Ast::Fn(crate::parse::Fun::Length | crate::parse::Fun::Count, ..))
+            || matches!(a, Ast::When(cases, _) if cases.iter().all(|c| self.free_names(&c.0, &[]).is_empty())));
+        let mut slope = false;
+        a.walk(&mut |a| slope |= matches!(a, Ast::Diff(..)));
+        a.walk(&mut |a| if let (false, Ast::When(cases, _)) = (slope, a) { could &= cases.iter().all(|c| self.free_names(&c.0, &[]).is_empty()) });
+        if !could {
+            return None;
+        }
+        self.kind_with(label, a, &[], free).ok()?;
+        let n = self.names.find(&format!("{label} checked "))?;
+        let params = self.defs[n as usize].params.clone()?;
+        let (code, ty) = self.instance(n, &params, &vec![Ty::Num; params.len()], &[]).ok()?;
+        let code = self.codes[code as usize].clone();
+        let before = self.begin_reading();
+        let mut all = [0.8137, 2.7191, -1.3377].map(|k| self.run_with(&code, &(0..params.len()).map(|i| k + i as f64 * 0.31).collect::<Vec<_>>())).into_iter();
+        self.end_reading(before, &mut vec![]);
+        let first = all.next().unwrap();
+        (first.is_defined() && all.all(|v| v == first)).then_some((ty, first))
+    }
+    /// a formula worked out with 1 for all that is free in it
+    fn at_ones(&mut self, label: &str, a: &Ast, free: &[Name]) -> Option<Val> {
+        self.kind_with(label, a, &[], free).ok()?;
+        let n = self.names.find(&format!("{label} checked "))?;
+        let params = self.defs[n as usize].params.clone()?;
+        let (code, _) = self.instance(n, &params, &vec![Ty::Num; params.len()], &[]).ok()?;
+        let code = self.codes[code as usize].clone();
+        let before = self.begin_reading();
+        let v = self.run_with(&code, &vec![1.0; params.len()]);
+        self.end_reading(before, &mut vec![]);
+        Some(v)
+    }
+    /// the mistake a formula makes when all that is free in it is 1
+    fn tried(&mut self, label: &str, a: &Ast, free: &[Name]) -> Option<String> {
+        let mut matrix = false;
+        let mut look = |a: &Ast| a.walk(&mut |a| matrix |= matches!(a, Ast::Matrix(_)));
+        look(a);
+        for n in self.free_free(a) {
+            if let Some(a) = self.defs[n as usize].ast.clone() {
+                look(&a);
+            }
+        }
+        if !matrix {
+            return None;
+        }
+        let a = if let Ast::Compare(..) = a { Ast::When(vec![(a.clone(), None)], None) } else { a.clone() };
+        self.kind_with(label, &a, &[], free).ok()?;
+        let n = self.names.find(&format!("{label} checked "))?;
+        let params = self.defs[n as usize].params.clone()?;
+        let (code, _) = self.instance(n, &params, &vec![Ty::Num; params.len()], &[]).ok()?;
+        let code = self.codes[code as usize].clone();
+        let before = self.begin_reading();
+        let failed = self.mistake_with(&code, &vec![1.0; params.len()]);
+        self.end_reading(before, &mut vec![]);
+        failed.map(|f| f.to_string())
+    }
+    /// every definition a formula hangs on
+    fn free_free(&self, a: &Ast) -> Vec<Name> {
+        let (mut seen, mut todo) = (HashSet::new(), vec![]);
+        names_in_order(a, &mut vec![], &mut |n| todo.push(n));
+        while let Some(n) = todo.pop() {
+            if seen.insert(n) {
+                if let Some(a) = self.defs.get(n as usize).and_then(|d| d.ast.clone()) {
+                    names_in_order(&a, &mut vec![], &mut |n| todo.push(n));
+                }
+            }
+        }
+        seen.into_iter().collect()
+    }
+
+    /// Err: what Desmos says about the formula
+    fn judge(&mut self, label: &str, name: Option<Name>, params: Option<Vec<Name>>, a: &Ast, f: &Free) -> Result<(), Fault> {
+        let (x, y) = (f.x, f.y);
+        if name.is_some() && matches!(a, Ast::Regress(..)) {
+            return Err("Sorry, I don't understand the way that '~' is used here.".into());
+        }
+        if let (Some(h), Some(params)) = (name, &params) {
+            let shown = self.shown_name(h);
+            for (k, p) in params.iter().enumerate() {
+                if *p == h {
+                    return Err(format!("Cannot use function name '{shown}' as a function parameter.").into());
+                }
+                if params[..k].contains(p) {
+                    return Err(format!("Cannot use '{}' for multiple parameters of this function.", self.shown_name(*p)).into());
+                }
+            }
+            let free: Vec<Name> = f.all.iter().chain(&f.through).copied().collect();
+            if let Err(e) = self.kind_with(label, a, params, &free) {
+                if e.text == crate::graph::NOT_YET {
+                    return Err(self.endless_text(h).into());
+                }
+                return Err(text_of(&e));
+            }
+            if f.all.is_empty() {
+                return Ok(());
+            }
+            if !f.has(x) && !f.has(y) && !f.has(f.turn) {
+                return Err(self.define(&f.all));
+            }
+            let missing: Vec<String> = f.all.iter().map(|&n| self.shown_name(n)).collect();
+            let all: Vec<String> = params.iter().chain(&f.all).map(|&n| self.shown_name(n)).collect();
+            return Err(Fault { text: format!("Try including {} as {} by defining the function as '{shown}({})'.", listed(&missing, "and"), if missing.len() == 1 { "an argument" } else { "arguments" }, all.join(",")), offers: f.others(&[]) });
+        }
+        match a {
+            Ast::Compare(sides, how) if how[..] == [Cmp::Eq] && matches!(sides[1], Ast::Set(..)) => {
+                let Ast::Set(n, _) = sides[1] else { unreachable!() };
+                return match self.can_be_written(n) { Err(e) => Err(Fault { text: e.text, offers: if self.is_free(n) { vec![n] } else { vec![] } }), Ok(()) => Ok(()) };
+            }
+            Ast::Compare(..) if name.is_some() && f.all.is_empty() => {
+                let truth = Ast::When(vec![(a.clone(), None)], None);
+                return self.kind_with(label, &truth, &[], &[]).map(|_| ()).map_err(|e| text_of(&e));
+            }
+            // y=2, y=(1,2): the value is given to y
+            Ast::Compare(sides, how) if name.is_none() && how[..] == [Cmp::Eq] && f.all.len() == 1 && matches!(sides[0], Ast::Name(n) if (n == x || n == y || n == f.r) && f.has(n)) && self.free_names(&sides[1], &[]).is_empty() => {
+                let ty = self.kind_with(label, &sides[1], &[], &[]).map_err(|e| text_of(&e))?;
+                return if matches!(ty, Ty::Color | Ty::Colors) && f.all[0] != f.r { Err(format!("Cannot assign a color to '{}'.", self.shown_name(f.all[0])).into()) } else { Ok(()) };
+            }
+            Ast::Compare(sides, how) if name.is_none() => return self.judge_equation(label, a, sides, how, f),
+            Ast::Along(body, v) => {
+                let inner = Free { all: f.all.clone(), through: vec![], ..*f };
+                let mut names = inner.all.clone();
+                names.push(v.0);
+                let ty = self.kind_with(label, body, &[], &names).map_err(|e| text_of(&e))?;
+                if ty.element() != Ty::Point {
+                    return Err(format!("You can't use 'for' to parameterize {}.", ty.text()).into());
+                }
+                return if inner.all.is_empty() { Ok(()) } else { Err(self.define(&inner.others(&[]))) };
+            }
+            Ast::Regress(..) if name.is_none() => return Ok(()), // fit.rs
+            Ast::Foreign(plot, args) if name.is_none() => {
+                let kinds = args.iter().map(|x| self.kind_with(label, x, &[], &f.all)).collect::<Result<Vec<Ty>, Error>>().map_err(|e| text_of(&e))?;
+                if crate::complain::stands_alone(plot, &kinds) {
+                    return Ok(());
+                }
+            }
+            _ => {}
+        }
+        let ty = self.kind_with(label, a, &[], &f.all).map_err(|e| text_of(&e))?;
+        let lengths = f.all.iter().copied().find(|&n| self.length_hangs_on(a, n));
+        if name.is_none() && lengths.is_none() && matches!(ty, Ty::Num | Ty::Nums) && self.unmoved(label, a, &f.all).is_some() || f.all.is_empty() {
+            return Ok(());
+        }
+        match ty {
+            Ty::Empty if lengths.is_none() => Ok(()),
+            Ty::Empty | Ty::Num | Ty::Nums => {
+                if let Some(n) = lengths.filter(|_| ty != Ty::Num) {
+                    if f.all.len() == 1 {
+                        return Err(Fault { text: format!("Can't plot a list whose length depends on free variable '{}'.", self.shown_name(n)), offers: f.others(&[]) });
+                    }
+                }
+                match f.all[..] {
+                    [_] if name.is_some() => Ok(()),
+                    [n] if n == x => Ok(()),
+                    [n] => Err(Fault { text: format!("Try adding '{}' to the beginning of this equation.", if n == y { "x=" } else if n == f.turn { "r=" } else { "y=" }), offers: if matches!(a, Ast::Name(_)) { vec![] } else { f.others(&[]) } }),
+                    _ if f.only(&[x, y]) => if name.is_some() { Ok(()) } else { Err("Try adding an equals sign to turn this into an equation.".into()) },
+                    _ => Err(self.define(&f.others(&[]))),
+                }
+            }
+            // nothing is drawn, nothing is wrong
+            Ty::Thing(Thing::Tone) | Ty::Things(Thing::Tone) => Err(self.define(&f.others(&[]))),
+            Ty::Thing(Thing::Matrix) | Ty::Things(Thing::Matrix) => match self.at_ones(label, a, &f.all) {
+                Some(Val::Thing(d)) if matches!(&*d, crate::value::Data::Matrix { cells, .. } if cells.len() == 1) => Ok(()), // counts as a number
+                _ => Err(self.define(&f.others(&[]))),
+            },
+            Ty::Thing(Thing::Complex) | Ty::Things(Thing::Complex) => match f.all[..] {
+                [n] if n == x || n == f.t || name.is_some() => Ok(()),
+                [n] if n == y || n == f.turn => Err(format!("Try adding '{}' to the beginning of this equation.", if n == y { "x=" } else { "r=" }).into()),
+                _ if name.is_some() => Ok(()),
+                _ if f.only(&[x, y]) => Err("Try adding an equals sign to turn this into an equation.".into()),
+                _ => Err(self.define(&f.others(&[]))),
+            },
+            Ty::Thing(_) | Ty::Things(_) => Ok(()),
+            Ty::Point | Ty::Points if f.only(&[f.t]) => Ok(()),
+            Ty::Point | Ty::Points if name.is_some() => Ok(()),
+            Ty::Point | Ty::Points => Err(self.define(&f.others(&[f.t]))),
+            _ => Err(self.define(&f.others(&[]))),
+        }
+    }
+
+    fn judge_equation(&mut self, label: &str, a: &Ast, sides: &[Ast], how: &[Cmp], f: &Free) -> Result<(), Fault> {
+        let (x, y, r, turn) = (f.x, f.y, f.r, f.turn);
+        const IMPLICIT: &str = "We only support implicit equations of x and y.";
+        const UNEQUAL: &str = "We only plot inequalities of x and y, or r and \u{3b8}.";
+        let equal = how.iter().filter(|h| **h == Cmp::Eq).count();
+        if equal > 0 && equal < how.len() {
+            return Err("Cannot mix inequalities and equations in a chain of comparisons.".into());
+        }
+        let up = |h: &Cmp| matches!(h, Cmp::Lt | Cmp::Le);
+        if equal == 0 && how.iter().any(|h| up(h) != up(&how[0])) {
+            return Err("Double inequalities must both go the same way, e.g. 1 < y < 2.".into());
+        }
+        // y=(x,1) is let through, though nothing is drawn
+        if let ([one, other], [Cmp::Eq]) = (sides, how) {
+            if matches!(one, Ast::Name(n) if (*n == x || *n == y) && self.is_free(*n)) && self.kind_with(label, other, &[], &f.all).is_ok_and(|t| t.element() == Ty::Point) {
+                return Ok(());
+            }
+        }
+        // as a condition: kinds that can't be compared are found there
+        let tested = Ast::When(vec![(a.clone(), None)], None);
+        self.kind_with(label, &tested, &[], &f.all).map_err(|e| text_of(&e))?;
+        if f.all.is_empty() {
+            return Ok(());
+        }
+        if how.len() > 1 && equal > 0 {
+            return Err("This calculator cannot plot chained equations.".into());
+        }
+        if how.len() > 2 {
+            return Err("This calculator cannot plot chains of more than 2 inequalities.".into());
+        }
+        let is = |s: &Ast, n: Name| matches!(s, Ast::Name(m) if *m == n);
+        let hangs = |g: &Graph, s: &Ast| g.free_names(s, &[]);
+        if how.len() == 2 {
+            if !f.has(x) && !f.has(y) && hangs(self, &sides[1]).is_empty() {
+                return Err(self.define(&f.others(&[])));
+            }
+            if !f.has(x) && !f.has(y) {
+                return Err(Fault { text: "We only plot double inequalities of x and y.".into(), offers: f.others(&[]) });
+            }
+            if !f.only(&[x, y]) {
+                return Err(self.define(&f.others(&[])));
+            }
+            let solved = [x, y].iter().any(|&n| is(&sides[1], n) && !hangs(self, &sides[0]).contains(&n) && !hangs(self, &sides[2]).contains(&n));
+            return if solved { Ok(()) } else { Err("We only support solved double inequalities. Try deleting one side of the inequality.".into()) };
+        }
+        let (left, right) = (&sides[0], &sides[1]);
+        let (in_left, in_right) = (hangs(self, left), hangs(self, right));
+        if equal == 0 {
+            if f.only(&[x, y]) || f.only(&[r, turn]) && f.has(r) {
+                return Ok(());
+            }
+            if f.has(x) && f.has(y) || f.all.len() > 2 {
+                let but = [r];
+                return Err(self.define(&f.others(if f.has(turn) { &but } else { &[] })));
+            }
+            return Err(Fault { text: UNEQUAL.into(), offers: f.others(&[]) });
+        }
+        if is(left, turn) && !in_right.contains(&turn) || is(right, turn) && !in_left.contains(&turn) && is(left, r) == false && f.all.len() == 1 {
+            return Err("Sorry, you can't graph \u{3b8} as a function of anything yet.".into());
+        }
+        // solved for a name that stands alone on a side
+        for (one, other) in [(left, &in_right), (right, &in_left)] {
+            let Ast::Name(n) = one else { continue };
+            if !f.has(*n) || other.contains(n) || !matches!(self.names.list[*n as usize].as_str(), "x" | "y" | "r") && one as *const Ast != left as *const Ast {
+                continue;
+            }
+            let rest = Free { all: other.clone(), through: vec![], ..*f };
+            if rest.all.len() <= 1 {
+                return Ok(());
+            }
+            if *n == r || *n == x || *n == y {
+                return Err(self.define(&rest.others(&[])));
+            }
+        }
+        if f.only(&[x, y]) {
+            return Ok(());
+        }
+        if f.has(r) && f.only(&[r, turn]) {
+            return if degree(left, r).zip(degree(right, r)).is_some_and(|(a, b)| a <= 1 && b <= 1 && (a == 0 || b == 0)) { Ok(()) } else { Err(Fault { text: "Polar equations must be linear in r.".into(), offers: if f.has(turn) { vec![] } else { vec![r] } }) };
+        }
+        if (f.has(x) || f.has(y)) && !f.only(&[x, y, r, turn]) {
+            return Err(self.define(&f.others(&[])));
+        }
+        Err(IMPLICIT.into())
+    }
+
+    /// is n in the bounds of a range?
+    pub fn length_hangs_on(&self, a: &Ast, n: Name) -> bool {
+        let mut found = false;
+        let hangs = |b: &Ast| self.free_names(b, &[]).contains(&n);
+        a.walk(&mut |a| match a {
+            Ast::Fn(crate::parse::Fun::Unique, args, _) => found = found || args.iter().any(|b| hangs(b)),
+            Ast::Fn(crate::parse::Fun::Random | crate::parse::Fun::Repeat, args, _) => found = found || args.last().is_some_and(|b| hangs(b)),
+            Ast::Range(from, to) => found = found || from.iter().chain(to).any(|b| hangs(b)),
+            Ast::At(_, i) => found = found || matches!(&i[..], [c @ (Ast::Compare(..) | Ast::Logic(..))] if hangs(c)),
+            Ast::Call(f, args) if args.iter().any(|b| hangs(b)) => {
+                // the function makes a list as long as its argument says
+                if let (Some(body), Some(params)) = (&self.defs[*f as usize].ast, &self.defs[*f as usize].params) {
+                    let moved: Vec<Name> = params.iter().zip(args).filter(|(_, b)| hangs(b)).map(|p| *p.0).collect();
+                    body.walk(&mut |a| if let Ast::Range(from, to) = a {
+                        found = found || from.iter().chain(to).any(|b| { let mut used = false; names_in_order(b, &mut vec![], &mut |m| used |= moved.contains(&m)); used });
+                    });
+                }
+            }
+            _ => {}
+        });
+        found
+    }
+}
+
+/// how often n is multiplied with itself; None if it is in anything but sums and products
+fn degree(a: &Ast, n: Name) -> Option<u32> {
+    use crate::parse::Op;
+    let mut there = false;
+    a.walk(&mut |a| there |= matches!(a, Ast::Name(m) if *m == n));
+    if !there {
+        return Some(0);
+    }
+    match a {
+        Ast::Name(_) => Some(1),
+        Ast::Neg(a) => degree(a, n),
+        Ast::Op(Op::Add | Op::Sub, a, b) => Some(degree(a, n)?.max(degree(b, n)?)),
+        Ast::Op(Op::Mul | Op::Beside, a, b) => Some(degree(a, n)? + degree(b, n)?),
+        Ast::Op(Op::Div, a, b) if degree(b, n) == Some(0) => degree(a, n),
+        Ast::Op(Op::Pow, a, b) => match **b {
+            Ast::Num(k) if k.v() >= 0.0 && k.v().fract() == 0.0 => Some(degree(a, n)? * k.v() as u32),
+            _ => None,
+        },
+        _ => None,
+    }
+}

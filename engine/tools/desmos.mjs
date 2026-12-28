@@ -42,12 +42,34 @@ function mayRun() {
   if (/cs2\.exe/i.test(execSync('tasklist /FI "IMAGENAME eq cs2.exe"').toString())) throw new Error('cs2.exe is running: no browser now');
 }
 
-export async function start({ width = 1000, height = 600, options = {} } = {}) {
+/** at most three of these browsers on the PC at once; the others wait for their turn. Gives what ends the turn */
+async function turn() {
+  const dir = path.join(os.tmpdir(), 'hotplot-browsers');
+  fs.mkdirSync(dir, { recursive: true });
+  const lives = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  for (;;) {
+    for (let i = 0; i < 3; i++) {
+      const f = path.join(dir, String(i));
+      try {
+        if (fs.existsSync(f) && !lives(Number(fs.readFileSync(f, 'utf8')))) fs.unlinkSync(f);
+        fs.writeFileSync(f, String(process.pid), { flag: 'wx' });
+        const free = () => { try { if (fs.readFileSync(f, 'utf8') === String(process.pid)) fs.unlinkSync(f); } catch {} };
+        process.on('exit', free);
+        return free;
+      } catch {}
+    }
+    await new Promise(r => setTimeout(r, 500));
+  }
+}
+
+/** `scale`: as on a screen that is enlarged so much */
+export async function start({ width = 1000, height = 600, scale = 1, options = {} } = {}) {
   mayRun();
+  const free = await turn();
   const file = await api();
   const { chromium } = playwright();
   const browser = await chromium.launch({ headless: true });
-  const page = await browser.newPage({ viewport: { width, height } });
+  const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: scale });
   const log = [];
   page.on('pageerror', e => log.push(e.message));
   await page.route('**/api/v1.13/calculator.js*', r => r.fulfill({ path: file, contentType: 'application/javascript' }));
@@ -59,7 +81,7 @@ export async function start({ width = 1000, height = 600, options = {} } = {}) {
   }, options);
   // the notice about the trial key lies over the lower middle of the graph and takes clicks: closed with its own button
   await page.locator('.dcg-api-trial-notice').getByText('×').click({ timeout: 10000 }).catch(() => log.push('the notice about the trial key could not be closed'));
-  return { page, browser, log, close: () => browser.close() };
+  return { page, browser, log, close: async () => { await browser.close(); free(); } };
 }
 
 /** What the page needs to give values: undefined is "nan", infinities "inf" and "-inf"; [type, value] or {error}. */

@@ -1,11 +1,17 @@
 //! Functions that are only looked up when a graph uses them: Desmos's hidden ones (docs/hidden-functions.md), statistics, chances, colours.
 //! Each was compared with the real Desmos (tests/formulas.json).
+use crate::complex;
 use crate::num::{float, int, ZERO};
-use crate::value::{Point, Ty, Val, NO_POINT};
+use crate::things::{self, Chance, Spread};
+use crate::value::{Point, Thing, Ty, Val, NO_POINT};
+use std::f64::consts::PI;
+use std::borrow::Cow;
 use std::rc::Rc;
 
 /// What it takes, one letter each: n a number, p a point, g a polygon, t a turn (all of these also lists: element by element),
-/// L a list of numbers as a whole, A any list as a whole. `*`: a single L may also stand as several numbers.
+/// c a colour, d a distribution, m a matrix, a an angle, i anything a test gives (things.rs `tells` which function it has);
+/// L a list of numbers as a whole, A any list as a whole, Q a list of matrices. `*`: a single L may also stand as several numbers.
+/// Several with one name: the first that fits. A name with a blank before it can't be typed.
 pub struct Extra {
     pub name: &'static str,
     pub takes: &'static str,
@@ -13,14 +19,38 @@ pub struct Extra {
     pub least: usize,
     /// None: the kind of its first list
     pub gives: Option<Ty>,
-    pub work: fn(&[Val]) -> Result<Val, &'static str>,
+    pub work: fn(&[Val]) -> Y,
+}
+
+/// what a letter of `takes` stands for
+pub fn fits(letter: u8, name: &str, ty: Ty) -> bool {
+    let one = ty.element();
+    match letter {
+        b'L' => matches!(ty, Ty::Nums | Ty::Empty),
+        b'A' => ty.is_list() || ty == Ty::Empty,
+        b'Q' => ty == Ty::Things(Thing::Matrix),
+        _ if ty == Ty::Empty => true,
+        b'n' => one == Ty::Num,
+        b'p' => one == Ty::Point,
+        b'g' => one == Ty::Polygon,
+        b't' => one == Ty::Turn,
+        b'c' => one == Ty::Color,
+        b'd' => one == Ty::Thing(Thing::Spread),
+        b'm' => one == Ty::Thing(Thing::Matrix),
+        b'z' => one == Ty::Thing(Thing::Complex),
+        b'Z' => ty == Ty::Things(Thing::Complex),
+        b'a' => one == Ty::Thing(Thing::Angle),
+        _ => matches!(one, Ty::Thing(t) if things::tells(name, t)),
+    }
 }
 
 pub fn find(name: &str) -> Option<usize> {
-    ALL.iter().position(|e| e.name == name)
+    static PLACES: std::sync::OnceLock<std::collections::HashMap<&str, usize>> = std::sync::OnceLock::new();
+    // the first of several with one name
+    PLACES.get_or_init(|| ALL.iter().enumerate().rev().map(|(i, e)| (e.name, i)).collect()).get(name).copied()
 }
 
-type Y = Result<Val, &'static str>;
+type Y = Result<Val, Cow<'static, str>>;
 fn x(v: &[Val], i: usize) -> f64 {
     v[i].num().v()
 }
@@ -33,11 +63,24 @@ fn y(a: f64) -> Y {
 fn list(v: &Val) -> Vec<f64> {
     v.nums().iter().map(|n| n.v()).collect()
 }
+/// two lists, the longer one cut
+fn pairs(v: &[Val]) -> (Vec<f64>, Vec<f64>) {
+    list(&v[0]).into_iter().zip(list(&v[1])).unzip()
+}
 fn whole(l: impl Iterator<Item = usize>) -> Y {
     Ok(Val::Nums(Rc::new(l.map(int).collect())))
 }
 fn corners(v: &Val) -> &[Point] {
     if let Val::Polygon(p) = v { p } else { &[] }
+}
+
+/// in the polygon or on its outline
+fn holds(p: &[Point], x: f64, y: f64) -> bool {
+    let ends = p.iter().zip(p.iter().cycle().skip(1)).map(|(a, b)| (a[0].v(), a[1].v(), b[0].v(), b[1].v()));
+    crate::frame::inside(p, x, y) || ends.into_iter().any(|(a, b, c, d)| {
+        let long = (c - a).hypot(d - b);
+        ((c - a) * (y - b) - (d - b) * (x - a)).abs() <= 1e-12 * long.max(1.0) && (x - a) * (x - c) + (y - b) * (y - d) <= 0.0
+    })
 }
 
 const N: Option<Ty> = Some(Ty::Num);
@@ -47,6 +90,22 @@ const T: Option<Ty> = Some(Ty::Turn);
 const S: Option<Ty> = Some(Ty::Segment);
 const L: Option<Ty> = Some(Ty::Nums);
 const C: Option<Ty> = Some(Ty::Color);
+const D: Option<Ty> = Some(Ty::Thing(Thing::Spread));
+const M: Option<Ty> = Some(Ty::Thing(Thing::Matrix));
+const MS: Option<Ty> = Some(Ty::Things(Thing::Matrix));
+const A: Option<Ty> = Some(Ty::Thing(Thing::Angle));
+const T1: Option<Ty> = Some(Ty::Thing(Thing::MeanT));
+const T2: Option<Ty> = Some(Ty::Thing(Thing::MeansT));
+const Z1: Option<Ty> = Some(Ty::Thing(Thing::MeanZ));
+const Z2: Option<Ty> = Some(Ty::Thing(Thing::MeansZ));
+const P1: Option<Ty> = Some(Ty::Thing(Thing::PartZ));
+const P2: Option<Ty> = Some(Ty::Thing(Thing::PartsZ));
+const FIT: Option<Ty> = Some(Ty::Thing(Thing::Fit));
+const INDEP: Option<Ty> = Some(Ty::Thing(Thing::Independence));
+const TONE: Option<Ty> = Some(Ty::Thing(Thing::Tone));
+const Z: Option<Ty> = Some(Ty::Thing(Thing::Complex));
+const ZS: Option<Ty> = Some(Ty::Things(Thing::Complex));
+const RANGE: Option<Ty> = Some(Ty::Thing(Thing::Interval));
 
 macro_rules! all {
     ($($name:literal $takes:literal $least:literal $gives:ident $work:expr;)*) => { pub static ALL: &[Extra] = &[$(Extra { name: $name, takes: $takes, least: $least, gives: $gives, work: $work }),*]; };
@@ -60,7 +119,7 @@ all! {
     "logbase" "nn" 2 N |v| y(if x(v, 1) <= 0.0 { f64::NAN } else { x(v, 0).ln() / x(v, 1).ln() });
     "factorial" "n" 1 N |v| Ok(Val::Num(crate::run::un(crate::code::Un::Fact, v[0].num())));
     "polyGamma" "nn" 2 N |v| y(poly_gamma(x(v, 0), x(v, 1)));
-    "nCr" "nn" 2 N |v| { let k = x(v, 1); y(fall(x(v, 0), k) / libm::tgamma(k + 1.0)) };
+    "nCr" "nn" 2 N |v| y(choose(x(v, 0), x(v, 1)));
     "nPr" "nn" 2 N |v| y(fall(x(v, 0), x(v, 1)));
     "sech" "n" 1 N |v| y(1.0 / x(v, 0).cosh());
     "csch" "n" 1 N |v| y(1.0 / x(v, 0).sinh());
@@ -98,8 +157,8 @@ all! {
     "mad" "L*" 1 N |v| { let l = list(&v[0]); let m = mean(&l); y(mean(&l.iter().map(|a| (a - m).abs()).collect::<Vec<_>>())) };
     "cov" "LL" 2 N |v| y(together(&list(&v[0]), &list(&v[1])) / (v[0].len().min(v[1].len()) as f64 - 1.0));
     "covp" "LL" 2 N |v| y(together(&list(&v[0]), &list(&v[1])) / v[0].len().min(v[1].len()) as f64);
-    "corr" "LL" 2 N |v| y(alike(&list(&v[0]), &list(&v[1])));
-    "spearman" "LL" 2 N |v| y(alike(&ranks(&list(&v[0])), &ranks(&list(&v[1]))));
+    "corr" "LL" 2 N |v| { let (a, b) = pairs(v); y(alike(&a, &b)) };
+    "spearman" "LL" 2 N |v| { let (a, b) = pairs(v); y(alike(&ranks(&a), &ranks(&b))) };
 
     // points
     "pointDot" "pp" 2 N |v| { let (a, b) = (v[0].point(), v[1].point()); Ok(Val::Num(a[0].mul(b[0]).add(a[1].mul(b[1])))) };
@@ -119,37 +178,249 @@ all! {
     "polygonGlider" "gn" 2 P |v| { let p = corners(&v[0]); if p.is_empty() { return Ok(Val::Point(NO_POINT)); } let t = x(v, 1).clamp(0.0, p.len() as f64); let i = t.floor(); let (a, b, k) = (p[i as usize % p.len()], p[(i as usize + 1) % p.len()], float(t - i)); let one = |j: usize| a[j].add(b[j].sub(a[j]).mul(k)); Ok(Val::Point([one(0), one(1)])) };
     "polygonEdgeByParameter" "gn" 2 S |v| { let p = corners(&v[0]); if p.is_empty() { return Ok(Val::Polygon(Rc::new(vec![NO_POINT; 2]))); } let t = x(v, 1); let i = t.clamp(0.0, p.len() as f64).floor() as usize; Ok(Val::Polygon(Rc::new(if i == p.len() || t < 0.0 { vec![p[0], p[0]] } else { vec![p[i], p[(i + 1) % p.len()]] }))) };
     "scaleTangentPolygon" "gn" 2 G |v| Ok(Val::Polygon(Rc::new(corners(&v[0]).iter().map(|p| p.map(|a| a.mul(v[1].num()))).collect())));
-    "addTangentPolygon" "gg" 2 G |v| { let (a, b) = (corners(&v[0]), corners(&v[1])); if a.len() != b.len() { return Err("Sorry, I don't understand this."); } Ok(Val::Polygon(Rc::new(a.iter().zip(b).map(|(&a, &b)| plus(a, b)).collect()))) };
+    "addTangentPolygon" "gg" 2 G |v| { let (a, b) = (corners(&v[0]), corners(&v[1])); if a.len() != b.len() { return Err("Sorry, I don't understand this.".into()); } Ok(Val::Polygon(Rc::new(a.iter().zip(b).map(|(&a, &b)| plus(a, b)).collect()))) };
 
     // chances
     "normalcdf" "nnnn" 2 N |v| { let (m, s) = (or(v, 2, 0.0), or(v, 3, 1.0).abs()); let (a, b) = order(x(v, 0), x(v, 1)); y(if s == 0.0 { (a <= m && m <= b) as u8 as f64 } else { slice((a - m) / s, (b - m) / s, normal) }) };
     "normalpdf" "nnn" 1 N |v| { let s = or(v, 2, 1.0).abs(); let z = (x(v, 0) - or(v, 1, 0.0)) / s; y((-z * z / 2.0).exp() / (s * (2.0 * std::f64::consts::PI).sqrt())) };
     "invNorm" "n" 1 N |v| y(solve(x(v, 0), f64::NEG_INFINITY, normal));
     "tcdf" "nnnnn" 5 N |v| { let (n, m, s) = (x(v, 2), x(v, 3), x(v, 4)); let (a, b) = order((x(v, 0) - m) / s, (x(v, 1) - m) / s); y(slice(a, b, |z| student(z, n))) };
-    "tpdf" "nn" 2 N |v| { let (z, n) = (x(v, 0), x(v, 1)); y((libm::lgamma((n + 1.0) / 2.0) - libm::lgamma(n / 2.0)).exp() / (n * std::f64::consts::PI).sqrt() * (1.0 + z * z / n).powf(-(n + 1.0) / 2.0)) };
+    "tpdf" "nn" 2 N |v| y(student_density(x(v, 0), x(v, 1)));
     "invT" "nn" 2 N |v| y(solve(x(v, 0), f64::NEG_INFINITY, |z| student(z, x(v, 1))));
     "chisqcdf" "nnn" 3 N |v| { let (a, b) = order(x(v, 0), x(v, 1)); y(squares(b, x(v, 2)) - squares(a, x(v, 2))) };
-    "chisqpdf" "nn" 2 N |v| { let (a, k) = (x(v, 0), x(v, 1)); y(if a < 0.0 || a == 0.0 && k > 2.0 { 0.0 } else if a == 0.0 && k == 2.0 { 0.5 } else { ((k / 2.0 - 1.0) * a.ln() - a / 2.0 - k / 2.0 * std::f64::consts::LN_2 - libm::lgamma(k / 2.0)).exp() }) };
+    "chisqpdf" "nn" 2 N |v| y(squares_density(x(v, 0), x(v, 1)));
     "invChisq" "nn" 2 N |v| y(solve(x(v, 0), 0.0, |z| squares(z, x(v, 1))));
-    "binompdf" "nnn" 2 N |v| y(binomial(x(v, 0).round(), x(v, 1).round(), or(v, 2, 0.5)));
+    "binompdf" "nnn" 2 N |v| y(binomial(nearest(x(v, 0)), x(v, 1).round(), or(v, 2, 0.5)));
     "binomcdf" "nnnn" 3 N |v| { let (n, p) = (x(v, 2).round(), or(v, 3, 0.5)); let (a, b) = order(x(v, 0), x(v, 1)); y(if a.is_nan() || b.is_nan() { f64::NAN } else { add_up(a.max(0.0), b.min(n), |k| binomial(k, n, p)) }) };
     "invBinom" "nnn" 3 N |v| { let (n, p) = (x(v, 1).round(), x(v, 2)); y(first(x(v, 0), 0.0, n, |k| binomial(k, n, p))) };
-    "poissonpdf" "nn" 2 N |v| y(poisson(x(v, 0).round(), x(v, 1)));
+    "poissonpdf" "nn" 2 N |v| y(poisson(nearest(x(v, 0)), x(v, 1)));
     "poissoncdf" "nnn" 3 N |v| { let m = x(v, 2); let (a, b) = order(x(v, 0), x(v, 1)); y(if b == f64::INFINITY { 1.0 - add_up(0.0, a.ceil() - 1.0, |k| poisson(k, m)) } else { add_up(a.max(0.0), b, |k| poisson(k, m)) }) };
     "invPoisson" "nn" 2 N |v| { let m = x(v, 1); y(first(x(v, 0), 0.0, f64::INFINITY, |k| poisson(k, m))) };
-    "geopdf" "nn" 2 N |v| { let (k, p) = (x(v, 0).round(), x(v, 1).clamp(0.0, 1.0)); y(if k < 1.0 { 0.0 } else { p * (1.0 - p).powf(k - 1.0) }) };
-    "geocdf" "nnn" 3 N |v| { let q = 1.0 - x(v, 2); let (a, b) = order(x(v, 0), x(v, 1)); y(q.powf(a.ceil().max(1.0) - 1.0) - q.powf(b.floor().max(0.0))) };
-    "invGeo" "nn" 2 N |v| { let (c, p) = (x(v, 0), x(v, 1)); y(if !(0.0..=1.0).contains(&c) { f64::NAN } else if c == 1.0 { f64::INFINITY } else { ((1.0 - c).ln() / (1.0 - p).ln()).ceil().max(1.0) }) };
+    "geopdf" "nn" 2 N |v| { let (k, p) = (nearest(x(v, 0)), x(v, 1).clamp(0.0, 1.0)); y(if k < 1.0 { 0.0 } else { p * (1.0 - p).powf(k - 1.0) }) };
+    "geocdf" "nnn" 3 N |v| { let q = 1.0 - x(v, 2).clamp(0.0, 1.0); let (a, b) = order(x(v, 0), x(v, 1)); y(q.powf(a.ceil().max(1.0) - 1.0) - q.powf(b.floor().max(0.0))) };
+    "invGeo" "nn" 2 N |v| { let (c, p) = (x(v, 0), x(v, 1).clamp(0.0, 1.0)); y(if !(0.0..=1.0).contains(&c) { f64::NAN } else if p == 1.0 { 1.0 } else if c == 1.0 { f64::INFINITY } else { ((1.0 - c).ln() / (1.0 - p).ln()).ceil().max(1.0) }) };
     "uniformpdf" "nnn" 1 N |v| { let (a, b) = (or(v, 1, 0.0), or(v, 2, 1.0)); y(if a > b { f64::NAN } else if (a..=b).contains(&x(v, 0)) { 1.0 / (b - a) } else { 0.0 }) };
     "uniformcdf" "nnnn" 2 N |v| { let (a, b) = (or(v, 2, 0.0), or(v, 3, 1.0)); let (from, to) = order(x(v, 0), x(v, 1)); y(if a > b { f64::NAN } else { (to.clamp(a, b) - from.clamp(a, b)) / (b - a) }) };
     "invUniform" "nnn" 3 N |v| { let (c, a, b) = (x(v, 0), x(v, 1), x(v, 2)); y(if !(0.0..=1.0).contains(&c) || a > b { f64::NAN } else { a + c * (b - a) }) };
     "chisqIndependenceExpectedValues" "LL" 2 L |v| { let (r, c) = (list(&v[0]), list(&v[1])); let all: f64 = r.iter().sum(); Ok(Val::Nums(Rc::new(c.iter().flat_map(|c| r.iter().map(move |r| float(r * c / all))).collect()))) };
-    "validateSampleCount" "n" 1 N |v| if x(v, 0) >= 0.0 && x(v, 0).is_finite() { Ok(v[0].clone()) } else { Err("Sample size must be a finite, non-negative number.") };
+    "validateSampleCount" "n" 1 N |v| if x(v, 0) >= 0.0 && x(v, 0).is_finite() { Ok(v[0].clone()) } else { Err("Sample size must be a finite, non-negative number.".into()) };
+
+    // distributions
+    "normaldist" "nn" 0 D |v| dist(Chance::Normal, [or(v, 0, 0.0), or(v, 1, 1.0), 0.0]);
+    "tdist" "nnn" 1 D |v| dist(Chance::T, [x(v, 0), or(v, 1, 0.0), or(v, 2, 1.0)]);
+    "chisqdist" "n" 1 D |v| dist(Chance::Chi, [x(v, 0), 0.0, 0.0]);
+    "uniformdist" "nn" 0 D |v| dist(Chance::Uniform, [or(v, 0, 0.0), or(v, 1, 1.0), 0.0]);
+    "binomialdist" "nn" 1 D |v| dist(Chance::Binomial, [x(v, 0), or(v, 1, 0.5), 0.0]);
+    "poissondist" "n" 1 D |v| dist(Chance::Poisson, [x(v, 0), 0.0, 0.0]);
+    "geodist" "n" 0 D |v| dist(Chance::Geo, [or(v, 0, 0.5), 0.0, 0.0]);
+    "discretedist" "LL" 1 D |v| discrete(&list(&v[0]), v.get(1).map(list));
+    "pdf" "dn" 2 N |v| of(v, |s| s.pdf(x(v, 1)));
+    "cdf" "dn" 2 N |v| of(v, |s| s.cdf(x(v, 1)));
+    "cdf" "dnn" 3 N |v| of(v, |s| s.between(x(v, 1), x(v, 2)));
+    "mean" "d" 1 N |v| of(v, Spread::mean);
+    "median" "d" 1 N |v| of(v, Spread::median);
+    "var" "d" 1 N |v| of(v, Spread::var);
+    "stdev" "d" 1 N |v| of(v, |s| s.var().sqrt());
+    "quantile" "dn" 2 N |v| of(v, |s| s.inverse(x(v, 1)));
+    "inversecdf" "dn" 2 N |v| of(v, |s| s.inverse(x(v, 1)));
+    "inversecdf" "Ln" 2 N |v| { let q = x(v, 1); y(if (0.0..=1.0).contains(&q) { between(&list(&v[0]), q * (v[0].len() as f64 - 1.0)) } else { f64::NAN }) };
+
+    // tests
+    "tscore" "Ln" 1 N |v| if v[0].len() == 0 { y(f64::NAN) } else { y(things::ask("score", &things::null(&things::mean_t_of(&list(&v[0]))?, or(v, 1, 0.0)))) };
+    "ttest" "L" 1 T1 |v| things::mean_t_of(&list(&v[0]));
+    "ttest" "LL" 2 T2 |v| things::means_t_of(&list(&v[0]), &list(&v[1]));
+    "ttest" "nnn" 3 T1 |v| things::mean_t(x(v, 0), x(v, 1), x(v, 2));
+    "ttest" "nnnnnn" 6 T2 |v| things::means_t([0, 1, 2, 3, 4, 5].map(|i| x(v, i)));
+    "ztest" "Ln" 2 Z1 |v| { let (n, m) = things::mean_of(&list(&v[0])); Ok(things::facts(Thing::MeanZ, &[n, m, x(v, 1)])) };
+    "ztest" "LnLn" 4 Z2 |v| { let (a, b) = (things::mean_of(&list(&v[0])), things::mean_of(&list(&v[2]))); Ok(things::facts(Thing::MeansZ, &[a.0, a.1, x(v, 1), b.0, b.1, x(v, 3)])) };
+    "ztest" "nnn" 3 Z1 |v| Ok(things::facts(Thing::MeanZ, &[0, 1, 2].map(|i| x(v, i))));
+    "ztest" "nnnnnn" 6 Z2 |v| Ok(things::facts(Thing::MeansZ, &[0, 1, 2, 3, 4, 5].map(|i| x(v, i))));
+    "zproptest" "nn" 2 P1 |v| Ok(things::facts(Thing::PartZ, &[0, 1].map(|i| x(v, i))));
+    "zproptest" "nnnn" 4 P2 |v| Ok(things::facts(Thing::PartsZ, &[0, 1, 2, 3].map(|i| x(v, i))));
+    "chisqgof" "LL" 1 FIT |v| things::goodness(&list(&v[0]), v.get(1).map(list).as_deref());
+    "chisqtest" "LLLLLLLLLLLLLLLLLLLLLLLL" 2 INDEP |v| things::independence(&v.iter().map(list).collect::<Vec<_>>());
+    "score" "i" 1 N |v| y(things::ask("score", &v[0]));
+    "p" "i" 1 N |v| y(things::ask("p", &v[0]));
+    "pleft" "i" 1 N |v| y(things::ask("pleft", &v[0]));
+    "pright" "i" 1 N |v| y(things::ask("pright", &v[0]));
+    "dof" "i" 1 N |v| y(things::ask("dof", &v[0]));
+    "estimate" "i" 1 N |v| y(things::ask("estimate", &v[0]));
+    "stderr" "i" 1 N |v| y(things::ask("stderr", &v[0]));
+    "lower" "i" 1 N |v| y(things::ask("lower", &v[0]));
+    "upper" "i" 1 N |v| y(things::ask("upper", &v[0]));
+    "conf" "in" 2 RANGE |v| things::conf(&v[0], x(v, 1));
+    "null" "in" 2 SAME |v| Ok(things::null(&v[0], x(v, 1)));
+
+    // [a,b,c...z] with first values that have to be worked out
+    " steps" "Ln" 2 L |v| {
+        let (l, to) = (list(&v[0]), x(v, 1));
+        let step = l[1] - l[0];
+        let count = ((to - l[0]) / step).round() + 1.0;
+        if !(1.0..=10_000.0).contains(&count) || l.windows(2).any(|w| (w[1] - w[0] - step).abs() > 1e-9 * step.abs().max(w[1].abs())) {
+            return Err("Ranges must be arithmetic sequences.".into());
+        }
+        Ok(Val::Nums(Rc::new((0..count as usize).map(|i| float(l[0] + step * i as f64)).collect())))
+    };
+    " contains" "gp" 2 N |v| { let (p, at) = (corners(&v[0]), v[1].point()); Ok(Val::Num(int(holds(p, at[0].v(), at[1].v()) as usize))) };
+    // [... for i=L;j=K]
+    " grid" "Ln" 2 M |v| { let wide = x(v, 1) as usize; if v[0].len() == 0 { Err("Empty matrices are not allowed.".into()) } else { Ok(Val::Thing(Rc::new(crate::value::Data::Matrix { wide, cells: v[0].nums().to_vec() }))) } };
+    " gcd" "L" 1 N |v| Ok(fold_all(&v[0], crate::code::Bin::Gcd));
+    " lcm" "L" 1 N |v| Ok(fold_all(&v[0], crate::code::Bin::Lcm));
+    "nthroot" "nn" 2 N |v| y(root(x(v, 0), x(v, 1)));
+    "tone" "nn" 1 TONE |v| Ok(things::facts(Thing::Tone, &[x(v, 0), or(v, 1, 0.5)]));
+
+    // matrices
+    "det" "m" 1 N |v| things::matrices("det", v);
+    "rank" "m" 1 N |v| things::matrices("rank", v);
+    "trace" "m" 1 N |v| things::matrices("trace", v);
+    "rref" "m" 1 M |v| things::matrices("rref", v);
+    "transpose" "m" 1 M |v| things::matrices("transpose", v);
+    "rows" "m" 1 MS |v| things::matrices("rows", v);
+    "columns" "m" 1 MS |v| things::matrices("columns", v);
+    "total" "Q" 1 M |v| things::sum_of(&v[0], false);
+    "mean" "Q" 1 M |v| things::sum_of(&v[0], true);
+    " m+m" "mm" 2 M |v| things::matrices("m+m", v);
+    " m-m" "mm" 2 M |v| things::matrices("m-m", v);
+    " m*m" "mm" 2 M |v| things::matrices("m*m", v);
+    " m*n" "mn" 2 M |v| things::matrices("m*n", v);
+    " m/n" "mn" 2 M |v| things::matrices("m/n", v);
+    " m^n" "mn" 2 M |v| things::matrices("m^n", v);
+    " m*p" "mp" 2 P |v| things::matrices("m*p", v);
+    " m*g" "mg" 2 G |v| things::matrices("m*g", v);
+    " cell" "mnn" 3 N |v| things::matrices("cell", v);
+    " part" "mLL" 3 M |v| things::matrices("part", v);
+
+    // angles
+    " radians" "a" 1 N |v| y(things::degrees(&v[0]).v().to_radians());
+    " degrees" "a" 1 N |v| Ok(Val::Num(things::degrees(&v[0])));
+    " angle" "n" 1 A |v| Ok(things::angle(v[0].num()));
+    " turned" "n" 1 A |v| Ok(things::angle(float(x(v, 0) * (180.0 / PI))));
+    // of a number in degrees; at full quarters exactly 0
+    " sin" "n" 1 N |v| y(turned(x(v, 0)).0);
+    " cos" "n" 1 N |v| y(turned(x(v, 0)).1);
+    " tan" "n" 1 N |v| y(turned(x(v, 0)).2);
+    " cot" "n" 1 N |v| y({ let (s, c, t) = turned(x(v, 0)); if c == 0.0 { 0.0 } else if s == 0.0 { f64::INFINITY } else { 1.0 / t } });
+    " sec" "n" 1 N |v| y({ let c = turned(x(v, 0)).1; if c == 0.0 { f64::INFINITY } else { 1.0 / c } });
+    " csc" "n" 1 N |v| y({ let s = turned(x(v, 0)).0; if s == 0.0 { f64::INFINITY } else { 1.0 / s } });
+
+    // complex numbers: each also takes numbers
+    " i" "" 0 Z |_| Ok(complex::val(complex::I));
+    " z" "z" 1 Z |v| Ok(complex::val(complex::of(&v[0])));
+    " number" "z" 1 N |v| Ok(Val::Num(complex::real(complex::of(&v[0]))));
+    " zabs" "z" 1 N |v| y(complex::size(complex::of(&v[0])));
+    " z=" "zz" 2 N |v| y((complex::of(&v[0]) == complex::of(&v[1])) as u8 as f64);
+    "real" "z" 1 N |v| y(complex::of(&v[0]).0);
+    "imag" "z" 1 N |v| y(complex::of(&v[0]).1);
+    "arg" "z" 1 N |v| y(complex::arg(complex::of(&v[0])));
+    "conj" "z" 1 Z |v| { let z = complex::of(&v[0]); Ok(complex::val((z.0, -z.1))) };
+    "real" "n" 1 N |v| Ok(v[0].clone());
+    "imag" "n" 1 N |v| y(x(v, 0) * 0.0);
+    "arg" "n" 1 N |v| y(complex::arg((x(v, 0), 0.0)));
+    "conj" "n" 1 N |v| Ok(v[0].clone());
+    " ztotal" "Z" 1 Z |v| Ok(complex::val(complex::total(&complex::all(&v[0]))));
+    " zmean" "Z" 1 Z |v| Ok(complex::val(complex::mean(&complex::all(&v[0]))));
+    " zrank" "Z" 1 L |v| Ok(complex::ranks(&v[0]));
+    " z" "n" 1 Z |v| Ok(complex::val(complex::of(&v[0])));
+    " zsort" "Z" 1 ZS |v| Ok(complex::sorted(&v[0]));
+    "var" "Z" 1 N |v| y(shared(v, 0, 1.0).0);
+    "varp" "Z" 1 N |v| y(shared(v, 0, 0.0).0);
+    "stdev" "Z" 1 N |v| y(shared(v, 0, 1.0).0.sqrt());
+    "stdevp" "Z" 1 N |v| y(shared(v, 0, 0.0).0.sqrt());
+    "mad" "Z" 1 N |v| { let l = complex::all(&v[0]); let m = complex::mean(&l); y(l.iter().map(|z| complex::size(complex::sub(*z, m))).sum::<f64>() / l.len() as f64) };
+    "cov" "ZZ" 2 Z |v| Ok(complex::val(shared(v, 1, 1.0)));
+    "covp" "ZZ" 2 Z |v| Ok(complex::val(shared(v, 1, 0.0)));
+    "corr" "ZZ" 2 Z |v| { let l = complex::all(&v[1]); let d = (shared(v, 0, 0.0).0 * complex::spread(&l, &l, 0.0).0).sqrt(); Ok(complex::val(complex::div(shared(v, 1, 0.0), (d, 0.0)))) };
+    " zsin" "z" 1 Z |v| Ok(complex::val(complex::sin(complex::of(&v[0]))));
+    " zcos" "z" 1 Z |v| Ok(complex::val(complex::cos(complex::of(&v[0]))));
+    " ztan" "z" 1 Z |v| Ok(complex::val(complex::tan(complex::of(&v[0]))));
+    " zcot" "z" 1 Z |v| Ok(complex::val(complex::cot(complex::of(&v[0]))));
+    " zsec" "z" 1 Z |v| Ok(complex::val(complex::sec(complex::of(&v[0]))));
+    " zcsc" "z" 1 Z |v| Ok(complex::val(complex::csc(complex::of(&v[0]))));
+    " zsinh" "z" 1 Z |v| Ok(complex::val(complex::sinh(complex::of(&v[0]))));
+    " zcosh" "z" 1 Z |v| Ok(complex::val(complex::cosh(complex::of(&v[0]))));
+    " ztanh" "z" 1 Z |v| Ok(complex::val(complex::tanh(complex::of(&v[0]))));
+    " zcoth" "z" 1 Z |v| Ok(complex::val(complex::coth(complex::of(&v[0]))));
+    " zsech" "z" 1 Z |v| Ok(complex::val(complex::sech(complex::of(&v[0]))));
+    " zcsch" "z" 1 Z |v| Ok(complex::val(complex::csch(complex::of(&v[0]))));
+    " zarcsin" "z" 1 Z |v| Ok(complex::val(complex::arcsin(complex::of(&v[0]))));
+    " zarccos" "z" 1 Z |v| Ok(complex::val(complex::arccos(complex::of(&v[0]))));
+    " zarctan" "z" 1 Z |v| Ok(complex::val(complex::arctan(complex::of(&v[0]))));
+    " zarccot" "z" 1 Z |v| Ok(complex::val(complex::arccot(complex::of(&v[0]))));
+    " zarcsec" "z" 1 Z |v| Ok(complex::val(complex::arcsec(complex::of(&v[0]))));
+    " zarccsc" "z" 1 Z |v| Ok(complex::val(complex::arccsc(complex::of(&v[0]))));
+    " zarcsinh" "z" 1 Z |v| Ok(complex::val(complex::arcsinh(complex::of(&v[0]))));
+    " zarccosh" "z" 1 Z |v| Ok(complex::val(complex::arccosh(complex::of(&v[0]))));
+    " zarctanh" "z" 1 Z |v| Ok(complex::val(complex::arctanh(complex::of(&v[0]))));
+    " zarcsech" "z" 1 Z |v| Ok(complex::val(complex::arcsech(complex::of(&v[0]))));
+    " zarccsch" "z" 1 Z |v| Ok(complex::val(complex::arccsch(complex::of(&v[0]))));
+    " zarccoth" "z" 1 Z |v| Ok(complex::val(complex::arccoth(complex::of(&v[0]))));
+    " zsqrt" "z" 1 Z |v| Ok(complex::val(complex::sqrt(complex::of(&v[0]))));
+    " zln" "z" 1 Z |v| Ok(complex::val(complex::ln(complex::of(&v[0]))));
+    " zlog" "z" 1 Z |v| Ok(complex::val(complex::log(complex::of(&v[0]))));
+    " zexp" "z" 1 Z |v| Ok(complex::val(complex::exp(complex::of(&v[0]))));
+    " zsign" "z" 1 Z |v| Ok(complex::val(complex::sign(complex::of(&v[0]))));
+    " zfloor" "z" 1 Z |v| Ok(complex::val(complex::floor(complex::of(&v[0]))));
+    " zceil" "z" 1 Z |v| Ok(complex::val(complex::ceil(complex::of(&v[0]))));
+    " zround" "z" 1 Z |v| Ok(complex::val(complex::round(complex::of(&v[0]))));
+    " zneg" "z" 1 Z |v| Ok(complex::val(complex::neg(complex::of(&v[0]))));
+    " z+" "zz" 2 Z |v| Ok(complex::val(complex::add(complex::of(&v[0]), complex::of(&v[1]))));
+    " z-" "zz" 2 Z |v| Ok(complex::val(complex::sub(complex::of(&v[0]), complex::of(&v[1]))));
+    " z*" "zz" 2 Z |v| Ok(complex::val(complex::mul(complex::of(&v[0]), complex::of(&v[1]))));
+    " z/" "zz" 2 Z |v| Ok(complex::val(complex::div(complex::of(&v[0]), complex::of(&v[1]))));
+    " z^" "zz" 2 Z |v| Ok(complex::val(complex::pow(complex::of(&v[0]), complex::of(&v[1]))));
+    " zlog2" "zz" 2 Z |v| Ok(complex::val(complex::log_base(complex::of(&v[0]), complex::of(&v[1]))));
+    " zround2" "zz" 2 Z |v| Ok(complex::val(complex::round_to(complex::of(&v[0]), complex::of(&v[1]))));
+    " zmod" "zz" 2 Z |v| Ok(complex::val(complex::rest(complex::of(&v[0]), complex::of(&v[1]))));
+    " zgcd" "zz" 2 Z |v| Ok(complex::val(complex::gcd(complex::of(&v[0]), complex::of(&v[1]))));
+    " zlcm" "zz" 2 Z |v| Ok(complex::val(complex::lcm(complex::of(&v[0]), complex::of(&v[1]))));
 
     // colours
     "okhsv" "nnn" 3 C |v| Ok(color(crate::colour::okhsv(x(v, 0), x(v, 1), x(v, 2))));
     "oklab" "nnn" 3 C |v| Ok(color(crate::colour::oklab(x(v, 0), x(v, 1), x(v, 2))));
     "oklch" "nnn" 3 C |v| { let (c, h) = (x(v, 1).max(0.0), x(v, 2).to_radians()); Ok(color(crate::colour::oklab(x(v, 0), c * h.cos(), c * h.sin()))) };
+}
+
+/// sine, cosine and tangent of an angle in degrees
+fn turned(x: f64) -> (f64, f64, f64) {
+    let r = x * (PI / 180.0);
+    let sin = if x % 180.0 == 0.0 { 0.0 } else { r.sin() };
+    let cos = if (x % 180.0).abs() == 90.0 { 0.0 } else { r.cos() };
+    (sin, cos, if sin == 0.0 { 0.0 } else if cos == 0.0 { f64::INFINITY } else { r.tan() })
+}
+
+/// the shared spread of list 0 and list `other` of complex numbers
+fn shared(v: &[Val], other: usize, less: f64) -> complex::Z {
+    complex::spread(&complex::all(&v[0]), &complex::all(&v[other]), less)
+}
+
+fn dist(kind: Chance, p: [f64; 3]) -> Y {
+    Ok(things::spread(kind, p))
+}
+fn of(v: &[Val], f: impl Fn(&Spread) -> f64) -> Y {
+    y(things::spread_in(&v[0]).map_or(f64::NAN, f))
+}
+fn discrete(values: &[f64], weights: Option<Vec<f64>>) -> Y {
+    if let Some(w) = &weights {
+        if w.len() != values.len() {
+            return Err("Arguments of 'discretedist' must be lists with the same length.".into());
+        }
+        if w.iter().any(|w| *w < 0.0) {
+            return Err("Weights in 'discretedist' cannot be negative.".into());
+        }
+        if w.iter().sum::<f64>() == 0.0 {
+            return Err("Total of weights in 'discretedist' must be positive.".into());
+        }
+    }
+    Ok(Val::Thing(Rc::new(crate::value::Data::Spread(Spread::of_table(values, weights.as_deref())))))
+}
+
+fn fold_all(v: &Val, op: crate::code::Bin) -> Val {
+    let l = v.nums();
+    let Some(&first) = l.first() else { return Val::Num(crate::num::NAN) };
+    Val::Num(l.iter().fold(first, |a, &b| crate::run::bin(op, a, b)))
+}
+fn root(a: f64, n: f64) -> f64 {
+    crate::run::bin(crate::code::Bin::Pow, float(a), int(1).div(float(n))).v()
 }
 
 fn color(c: [f64; 3]) -> Val {
@@ -205,6 +476,10 @@ fn quartile_at(n: usize, k: f64) -> f64 {
         _ => f64::NAN,
     }
 }
+/// first quartile, median, third quartile
+pub fn quartiles(l: &[f64]) -> [f64; 3] {
+    [1.0, 2.0, 3.0].map(|k| between(l, quartile_at(l.len(), k)))
+}
 fn between(l: &[f64], at: f64) -> f64 {
     if l.is_empty() || !(at >= 0.0) || l.iter().any(|a| a.is_nan()) {
         return f64::NAN;
@@ -237,17 +512,17 @@ fn ranks(l: &[f64]) -> Vec<f64> {
 
 // ---------------------------------------------------------------- chances
 
-fn order(a: f64, b: f64) -> (f64, f64) {
+pub(crate) fn order(a: f64, b: f64) -> (f64, f64) {
     if a > b { (b, a) } else { (a, b) }
 }
 /// what lies between two places; both on the right side: from the other side, which keeps small values exact
-fn slice(a: f64, b: f64, below: impl Fn(f64) -> f64) -> f64 {
+pub(crate) fn slice(a: f64, b: f64, below: impl Fn(f64) -> f64) -> f64 {
     if a > 0.0 { below(-a) - below(-b) } else { below(b) - below(a) }
 }
-fn normal(z: f64) -> f64 {
+pub(crate) fn normal(z: f64) -> f64 {
     libm::erfc(-z / std::f64::consts::SQRT_2) / 2.0
 }
-fn student(z: f64, n: f64) -> f64 {
+pub(crate) fn student(z: f64, n: f64) -> f64 {
     if z.is_infinite() {
         return (z > 0.0) as u8 as f64;
     }
@@ -255,14 +530,36 @@ fn student(z: f64, n: f64) -> f64 {
     let tail = if part < 0.5 { 0.5 - beta_part(part, 0.5, n / 2.0) / 2.0 } else { beta_part(n / (n + z * z), n / 2.0, 0.5) / 2.0 };
     if z > 0.0 { 1.0 - tail } else { tail }
 }
-fn squares(z: f64, k: f64) -> f64 {
+pub(crate) fn student_density(z: f64, n: f64) -> f64 {
+    (libm::lgamma((n + 1.0) / 2.0) - libm::lgamma(n / 2.0)).exp() / (n * std::f64::consts::PI).sqrt() * (1.0 + z * z / n).powf(-(n + 1.0) / 2.0)
+}
+pub(crate) fn squares_density(a: f64, k: f64) -> f64 {
+    if a < 0.0 || a == 0.0 && k > 2.0 { 0.0 } else if a == 0.0 && k == 2.0 { 0.5 } else { ((k / 2.0 - 1.0) * a.ln() - a / 2.0 - k / 2.0 * std::f64::consts::LN_2 - libm::lgamma(k / 2.0)).exp() }
+}
+pub(crate) fn squares(z: f64, k: f64) -> f64 {
     if z <= 0.0 { 0.0 } else if z.is_infinite() { 1.0 } else { gamma_part(k / 2.0, z / 2.0) }
 }
 /// n (n - 1) (n - 2) ..., k factors; k may be broken
+/// the nearest whole number; -0.5 is 0
+pub(crate) fn nearest(x: f64) -> f64 {
+    (x + 0.5).floor()
+}
+fn choose(n: f64, k: f64) -> f64 {
+    let whole = k.fract() == 0.0;
+    if whole && k < 0.0 {
+        // as in Pascal's triangle, continued upwards
+        return if n.fract() == 0.0 && n < 0.0 && k <= n { (if (n - k) % 2.0 == 0.0 { 1.0 } else { -1.0 }) * choose(-k - 1.0, n - k) } else { 0.0 };
+    }
+    let y = fall(n, k) / libm::tgamma(k + 1.0);
+    if whole && k < 1e6 && !y.is_finite() { (0..k as u64).fold(1.0, |s, i| s * (n - i as f64) / (i as f64 + 1.0)) } else { y }
+}
 fn fall(n: f64, k: f64) -> f64 {
+    if n < 0.0 && n.fract() == 0.0 && k <= n {
+        return f64::INFINITY;
+    }
     if k >= 0.0 && k.fract() == 0.0 && k < 1e6 { (0..k as u64).fold(1.0, |s, i| s * (n - i as f64)) } else { libm::tgamma(n + 1.0) / libm::tgamma(n - k + 1.0) }
 }
-fn binomial(k: f64, n: f64, p: f64) -> f64 {
+pub(crate) fn binomial(k: f64, n: f64, p: f64) -> f64 {
     let p = p.clamp(0.0, 1.0);
     if !n.is_finite() || p.is_nan() {
         f64::NAN
@@ -274,10 +571,10 @@ fn binomial(k: f64, n: f64, p: f64) -> f64 {
         (libm::lgamma(n + 1.0) - libm::lgamma(k + 1.0) - libm::lgamma(n - k + 1.0) + k * p.ln() + (n - k) * (-p).ln_1p()).exp()
     }
 }
-fn poisson(k: f64, m: f64) -> f64 {
-    if k < 0.0 { 0.0 } else { (k * m.ln() - m - libm::lgamma(k + 1.0)).exp() }
+pub(crate) fn poisson(k: f64, m: f64) -> f64 {
+    if k < 0.0 { 0.0 } else if m == 0.0 { (k == 0.0) as u8 as f64 } else { (k * m.ln() - m - libm::lgamma(k + 1.0)).exp() }
 }
-fn add_up(from: f64, to: f64, chance: impl Fn(f64) -> f64) -> f64 {
+pub(crate) fn add_up(from: f64, to: f64, chance: impl Fn(f64) -> f64) -> f64 {
     if from.is_nan() || to.is_nan() {
         return f64::NAN;
     }
@@ -289,7 +586,7 @@ fn add_up(from: f64, to: f64, chance: impl Fn(f64) -> f64) -> f64 {
     s
 }
 /// the first whole number at which the chances have added up to c
-fn first(c: f64, from: f64, to: f64, chance: impl Fn(f64) -> f64) -> f64 {
+pub(crate) fn first(c: f64, from: f64, to: f64, chance: impl Fn(f64) -> f64) -> f64 {
     if !(0.0..=1.0).contains(&c) {
         return f64::NAN;
     }
@@ -297,14 +594,14 @@ fn first(c: f64, from: f64, to: f64, chance: impl Fn(f64) -> f64) -> f64 {
         return to;
     }
     let (mut k, mut s) = (from, chance(from));
-    while s < c && k < to && k < 1e7 {
+    while s < c - 1e-15 && k < to && k < 1e7 {
         k += 1.0;
         s += chance(k);
     }
     k
 }
 /// where `below` reaches c
-fn solve(c: f64, least: f64, below: impl Fn(f64) -> f64) -> f64 {
+pub(crate) fn solve(c: f64, least: f64, below: impl Fn(f64) -> f64) -> f64 {
     if !(0.0..=1.0).contains(&c) {
         return f64::NAN;
     }

@@ -143,7 +143,7 @@ impl Num {
         float(if self.n - f >= 0.5 { f + 1.0 } else { f })
     }
     pub fn round_to(self, digits: Num) -> Num {
-        let p = Num { n: 10.0, d: 1.0 }.pow(digits);
+        let p = Num { n: 10.0, d: 1.0 }.pow(digits.round());
         self.mul(p).round().div(p)
     }
     pub fn modulo(self, b: Num) -> Num {

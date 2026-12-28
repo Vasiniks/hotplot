@@ -58,7 +58,7 @@ folder "Drawing"
 
     # One bar for every star caught: a list in a loop draws many things at once.
     "bars": [polygon((left, -6), (left + 0.4, -6), (left + 0.4, -5.7),
-        (left, -5.7)) for left in barPlaces]
+        (left, -5.7)) for left = barPlaces]
         color: green
         fillOpacity: 0.6
 

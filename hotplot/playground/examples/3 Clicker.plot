@@ -15,7 +15,7 @@ folder "Shop"
             helpers -> helpers + 1
 
 folder "Drawing"
-    "coin": polygon([(3 * cos(t) - 4, 3 * sin(t)) for t in [0, 0.1...6.3]])
+    "coin": polygon([(3 * cos(t) - 4, 3 * sin(t)) for t = [0, 0.1...6.3]])
         color: orange
         fillOpacity: 0.8
         click: earn

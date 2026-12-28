@@ -562,7 +562,7 @@ def learn_spelling(taker, project):
     def ticker(s):
         return s["expressions"].get("ticker") or {}
 
-    decls, run, rest = load_source(project)
+    decls, run, rest, _ = load_source(project)
     expand_all(decls + ([run] if run else []))
     memory = taker.memory
     b = Builder(project, decls, memory)

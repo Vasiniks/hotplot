@@ -64,6 +64,51 @@ def nested(x, inside=False):
     return x[0] == "with" and inside or any(nested(y, inside or x[0] == "with") for y in children(x))
 
 
+# ---- functions that call themselves
+def calls(x, names):
+    """does a tree call one of these functions?"""
+    return x[0] == "call" and x[1] in names or any(calls(y, names) for y in children(x))
+
+
+def endless(x, names):
+    """is one of these functions called on every way through a formula, so that it never comes to an end?"""
+    k = x[0]
+    if k == "when":                                           # without an else there is a way out: no value
+        return endless(x[1][0][0], names) or x[2] is not None and all(endless(v, names) for v in [v for _, v in x[1]] + [x[2]])
+    if k == "match":
+        return endless(x[1], names) or x[3] is not None and all(endless(v, names) for v in [v for _, v in x[2]] + [x[3]])
+    if k in ("and", "or"):
+        return endless(x[1][0], names)
+    if k == "for":                                            # a loop over an empty list runs nothing
+        return any(endless(v, names) for _, v in x[2])
+    return k == "call" and x[1] in names or any(endless(y, names) for y in children(x))
+
+
+def late(x, names):
+    """steps that call the function itself, moved from above an `if` into the branches that use them: Desmos works out a `with` before
+    it looks at what stands in it, and would never stop"""
+    around, body = [], x                                      # the names given, the first ones first
+    while body[0] == "with":
+        around.append(body[2])
+        body = body[1]
+    if body[0] == "match" and around:
+        body = ("when", [(("compare", [body[1], "=", y]), v) for ks, v in body[2] for y in ks], body[3])
+    if not around or body[0] != "when" or not any(calls(v, names) for run in around for _, v in run):
+        return over(x, lambda y: late(y, names))
+
+    def with_names(v):
+        for run in reversed(around):
+            used = [(n, y) for n, y in run if n in free(v)]
+            v = ("with", v, used) if used else v
+        return late(v, names)
+
+    def condition(c):
+        for run in reversed(around):
+            c = put_in(c, dict(run))
+        return c
+    return ("when", [(condition(c), with_names(v)) for c, v in body[1]], body[2] and with_names(body[2]))
+
+
 def merged(x, defs, inside=False):
     """x with no `with` inside another one"""
     if x[0] != "with":

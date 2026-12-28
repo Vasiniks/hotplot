@@ -3,7 +3,7 @@ program means the same: it is read again and compared."""
 import re
 
 from .signs import ALONE
-from .syntax import SYNTAX, TOKEN, TYPES, WIDE, SourceError, is_curve, lines_of, looks_defined, read, token, typed
+from .syntax import SYNTAX, TOKEN, TYPES, WIDE, SourceError, heads_part, is_curve, loops_with_equals, lines_of, looks_defined, read, token, typed
 
 TIGHT = {"^", ".", "...", "'"}
 KEYWORDS = SYNTAX
@@ -12,7 +12,9 @@ NARROW = 100                                                  # a longer row is 
 
 def signed(tokens):
     """2(a + b), 2x and (a + b)(c + d) with their *"""
-    out, said = [], typed(tokens)                             # said: point P = ...
+    if tokens[-1:] and tokens[-1] in (("name", "ms"), ("name", "s")) and len(tokens) > 2 and tokens[0] in (("name", "wait"), ("name", "period")):
+        return [*signed(tokens[:-1]), tokens[-1]]             # wait 350 ms
+    out, said = [], typed(tokens) or heads_part(tokens)       # said: point P = ..., part button(...)
     for t in tokens:
         if out and not (said and len(out) == 1) and (
                 t[0] == "name" and t[1] not in KEYWORDS and (out[-1][0] == "num" or out[-1][0] == "name" and out[-1][1] not in KEYWORDS or
@@ -200,7 +202,9 @@ def with_types(text, file, types, on):
     def walk(lines):
         for x in lines:
             ts = [t[1] for t in x.tokens or ()]
-            if ts[:1] == ["folder"] or ts[:1] == ["when"] or x.under and x.tokens and not looks_defined(x.tokens) and ts[0] != "action" and \
+            if ts[:1] == ["sequence"]:
+                continue
+            if ts[:1] == ["folder"] or ts[:1] == ["when"] or heads_part(x.tokens or ()) or x.under and x.tokens and not looks_defined(x.tokens) and ts[0] != "action" and \
                     all(t[0] in ("name", "text") for t in x.tokens) and ts[0] not in KEYWORDS | {"ticker"}:
                 walk(x.under)
                 continue
@@ -236,13 +240,13 @@ def tell_types(text, on, file="main.plot"):
 
 
 def types_into(folder):
-    """writes the missing types into all files of a project, and nothing else: [(file, how many)]. The graph stays the same"""
+    """writes the missing types into all files of a project (and `for k = list` for `for k in list`), and nothing else: [(file, how many lines)]. The graph stays the same"""
     from pathlib import Path
 
     from .build import compile_project
     from .project import Project
     _, finish, _, b = compile_project(Project(folder))
-    before, missing, old = finish(), {}, {}
+    before, missing, old = finish(), {f: [] for f, _ in b.loops}, {}
     for d, w in b.untyped():
         missing.setdefault(d["file"], []).append((d["line"], w))
     try:
@@ -252,15 +256,15 @@ def types_into(folder):
             rows = old[path].decode("utf-8").split("\n")
             for line, w in those:
                 rows[line - 1] = re.sub(r"^( *)", lambda m: m[1] + w + " ", rows[line - 1], count=1)
-            path.write_bytes("\n".join(rows).encode("utf-8"))
+            path.write_bytes(loops_with_equals("\n".join(rows)).encode("utf-8"))
         _, finish, _, b = compile_project(Project(folder))
-        if finish() != before or b.untyped():
+        if finish() != before or b.untyped() or b.loops:
             raise SourceError("the types would change the graph, so the files were left alone (please report this)", str(folder), 1)
     except BaseException:
         for path, was in old.items():
             path.write_bytes(was)
         raise
-    return [(f, len(those)) for f, those in missing.items()]
+    return [(f, sum(x != y for x, y in zip(old[Path(folder, f)].decode("utf-8").split("\n"), Path(folder, f).read_text("utf-8").split("\n")))) for f in missing]
 
 
 def shown(text, file):
@@ -304,7 +308,7 @@ def shown(text, file):
 def meaning(x):
     """declarations without their places in the file"""
     if isinstance(x, dict):
-        return {k: meaning(v) for k, v in x.items() if k not in ("line", "lines", "old", "typeWord", "bare")}
+        return {k: meaning(v) for k, v in x.items() if k not in ("line", "lines", "old", "typeWord", "bare", "loops")}
     if isinstance(x, (list, tuple)):
         return [meaning(y) for y in x]
     return x
@@ -355,7 +359,7 @@ def aired(out, stands, placed, end):
 
 def laid_out(text, file, choices, breaks):
     before = read(text, file)
-    text = shown(text, file)
+    text = shown(loops_with_equals(text), file)
     rows = [r.rstrip() for r in text.split("\n")]
     heads = {}                                                # row number -> (new indentation, old one, is it a row of a table)
     stands = {}                                               # row number of a definition -> (the one before it in its folder, is it a note, a folder)
@@ -365,7 +369,7 @@ def laid_out(text, file, choices, breaks):
         for x in lines:
             heads[x.number] = (4 * depth, x.indent, table)
             word = x.tokens[0][1] if x.tokens else ""
-            is_folder = word in ("folder", "when") or bool(x.under) and bool(x.tokens) and all(t[0] in ("name", "text") for t in x.tokens) and \
+            is_folder = word in ("folder", "when") or heads_part(x.tokens or ()) or bool(x.under) and bool(x.tokens) and all(t[0] in ("name", "text") for t in x.tokens) and \
                 word not in KEYWORDS | {"ticker"}
             option = folder and depth and len(x.tokens or ()) > 1 and x.tokens[1][1] == ":" and x.tokens[0][0] == "name"
             if folder and not option:

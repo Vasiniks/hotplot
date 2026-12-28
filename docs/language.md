@@ -2,7 +2,7 @@
 
 In a hurry, or an LLM? [One page](for-llms.md) has what is needed to write programs.
 
-Each part is marked **1**, **2** or **3**: the version it belongs to. Status, 2026-12-26: versions 1 and 2 are built and tested, version 3 is design.
+Each part is marked **1**, **2** or **3**: the version it belongs to. Status, 2026-12-27: versions 1 and 2 are built and tested, and of version 3 parts and sequences. Layers and tests are design.
 
 ## What it must do
 
@@ -118,8 +118,9 @@ folder "Round"                          # a folder; everything indented is in it
   read; `tidy` writes `ticker`.
 
 - **Types are for the reader** (see "The standard"): the compiler works them out, so they may be left out. If one is there, it must be true.
-  `var` is no type: `var money = 4` says that actions change it. It stands instead of the type, which its first value shows, and `tidy` leaves
-  it alone. One case gets a remark: an action writes to
+  **`var` stands instead of a type and says: actions change this.** What it holds may change, also from a number to a list. Write a type instead
+  (`number money = 4`) for a value that must always stay one: then an action that writes something else to it is a mistake in `check`.
+  `tidy` leaves a `var` alone. One case gets a remark: an action writes to
   a formula of other changing values (`half = money / 2`), which stops following them from then on. `var half = ...` says that is meant.
 - **Products may leave out their sign** as in Desmos: `2x`, `2(a + b)`, `a f(b)`, `(a + b)(c + d)`. `tidy` writes the `*`. `1 / 2x` is refused, it can be read in two ways.
 - **What does something is an action**, with the word `action` in front or without: `reset = money -> 0, clock -> 0`. Several actions stand on
@@ -137,7 +138,10 @@ folder "Round"                          # a folder; everything indented is in it
 - **`->` happens all at once.** Every line of an action reads the values from before it. Writing one name twice on the same path is an
   error at build time (Desmos would refuse the whole action).
 - Values: numbers, points `(1, 2)`, lists `[1, 2, 3]`, ranges `[1...n]`, `list[1]` (counting from 1), `list[list > 3]`,
-  `[f(a) for a in list]`, and every Desmos function by its usual name.
+  `[f(a) for a = list]`, and every Desmos function by its usual name. A loop has one way to be written, with `=`, as in Desmos. `for a in list` is
+  read, too, but `tidy` turns it into `=`, and `check --strict` asks for that.
+- **`in` asks:** `if 3 in owned`, `if card not in hand`, `[k in owned for k = ids]`. Left of it stands one value, right of it a list.
+- **`clamp(a, 0, 10)`** is a, but never below 0 or above 10. (Desmos gets `min(max(a, 0), 10)`.)
 - **What lies on top.** Later drawings lie over earlier ones, and pictures lie under all drawings, wherever they stand. A picture with
   `foreground: yes` takes its place among the drawings: over those before it, under those after it. (Tried in the Desmos API, v1.13.)
 - `if … then … else …` inside a formula. Without `else` the value is undefined, which is also how a picture is hidden.
@@ -158,12 +162,31 @@ More of the core, each here because a real graph needs it:
       of: k^2
   ```
 - Names may follow a condition, and count for the whole choice: `if a = b with a = 1 for b = [2, 3, 1] then 1 else 0`. After `if`, `a = b` is the
-  same as `a == b`. `for b = [...]` is the same as `for b in [...]`, and a `for` may stand in lines of its own under the value.
+  same as `a == b`. A `for` may stand in lines of its own under the value.
 - **Greek letters** are letters like any other: `φ(n) = n / 2`, `φmax = 4`. The playground turns `\phi` into φ while you type, `\le` into `<=`; in a
   file both are read. π, τ, θ and ∞ alone are what they are in Desmos.
 - `color:` takes a formula, `"#c74440"`, or red, blue, green, purple, orange, black: Desmos's own (unless a definition has that name).
-- `click:` takes one action or `name -> value` behind it, or several lines underneath.
+  In a formula these work, too: `if hot then red else "#2d70b3"`.
+- `show:` also takes a condition: `show: money > 3`. It is what a `when` around it does: the point has no value meanwhile.
+- `click:` takes one action or `name -> value` behind it, or several lines underneath. Desmos lets a point written as `(a, b)` be dragged, and then
+  ignores its click; so with a `click` Hotplot switches the dragging off.
 - `f'(x)` is the slope of `f`.
+
+## Functions that call themselves (1)
+
+```
+fcn f(x, y, n) =
+    X = f(x, y, n - 1).x
+    Y = f(x, y, n - 1).y
+    if n == 1
+        then (x, y)
+    else
+        F(X, Y)
+```
+
+It needs a branch without a call, where it ends; without one `check` says so. Steps above the `if` may call the function, too: they are only worked
+out in the branch that uses them (Desmos refuses them in front of the choice, so the compiler moves them). Functions may also call each other.
+Desmos remembers the calls it has already worked out, so `f(n - 1) + f(n - 2)` is not slow.
 
 ## What the design needed in addition (1)
 
@@ -324,19 +347,58 @@ image "Planet just used"
 
 Desmos draws in list order. With layers a picture can stand beside the code it belongs to and still be drawn at the right height.
 
+## Parts: written once, used often (3)
+
+```
+part button(text, place, does, paint = blue, seen = yes)
+    point spot = place
+        show: seen
+        label: text
+        color: paint
+        click: does
+
+button("Buy", (0, -3), buyCard)
+part sell = button("Sell", place: (2, -3), does: sellCard)
+point beside = sell.spot + (1, 0)
+```
+
+A part is a piece of source with names that are filled in. Every use puts its lines there, as if they had been written by hand.
+
+- **What can be given:** any value, an action (`money -> money - 3`, or its name), a text for a label or title, a color, and the name of a variable
+  that the part writes to, of a function, a table or a record.
+- **How:** in order, or by name with a colon (`place: (2, -3)`), first those in order. A parameter with `= ...` may be left out; what stands there may use the
+  parameters before it (`far = gap * 2`).
+- **With a name** (`part sell = ...`) what stands in it can be reached: `sell.spot`, `sell.press`. In Desmos that is `sellSpot`.
+  Without a name nothing outside can reach it, and saying so is a mistake that names the way out.
+- **What can stand in it:** everything but `ticker`, `include` and `raw`; also a folder, a `when`, a sequence, its own variables, and uses of
+  other parts (`pair.left.spot`). A part can't use itself.
+- **Names never mix.** A `k` in the part and a `k` in a given value stay two things.
+- A mistake inside a part is told once, with the line in the part and the line of the use.
+- Use a function where one value is wanted, and a part where several things belong together: something seen, its click, its variables.
+
 ## Things that take time (3)
 
 ```
-sequence payHeldCards
-    for card in goldCards
-        money -> money + 3
-        popup -> card
-        wait 350 ms
-    goTo(screen.cashOut)
+sequence pay
+    money -> money + 3
+    popup -> 1
+    wait 350 ms
+    popup -> 0
+
+point button = (0, -3)
+    show: yes
+    click: pay
 ```
 
-The compiler makes the step counter and the clock that are otherwise written by hand for each animation. Each sequence has its own clock,
-which is also the fast way.
+The lines happen from top to bottom, and `wait` makes a pause, in `ms` or `s` (a formula works, too: `wait 100 * speed ms`). The lines between two waits happen
+at once, like in an action. The compiler makes the step counter and the clock that are otherwise written by hand for each animation.
+
+- `pay` in a click or an action starts it, from the top if it is already running.
+- `pay.running` is a yes/no value, `pay.stop` ends it, `pay.step` is the number of the step (0: not running), `pay.clock` the milliseconds in it.
+- `repeat: yes` under its name: again and again until `pay.stop`. `repeat: money > 3`: again as long as that holds at its end.
+- `wait` can't stand inside an `if`, and a sequence takes no values. Put it into a part for that.
+- It runs by the ticker; without one in the program it gets its own. Each sequence has its own clock, and several may run at once. When a step is due, the
+  ticker's own lines wait for the next run, which then gets the time of both: so a sequence and the ticker may write the same variable.
 
 ## Tests (3)
 
@@ -373,7 +435,10 @@ A warning doesn't stop a build, and the compiler changes nothing by itself: the 
 - **Braces.** Indentation shows the same thing with less.
 - **Types that must always be there.** They are the standard, and `check --strict` asks for them, but a sketch runs without.
 - **`=` for writing a variable.** `=` is always true, `->` happens once. Mixing them hides that all writes happen at the same moment.
-- **Text values, classes, modules with their own names.** Desmos has nothing to build them from; they would leak.
+- **Text values, classes, modules with their own names.** Desmos has nothing to build them from; they would leak. A part covers what a class would be
+  used for here: several things of one kind, each with its own values.
+- **`+=`.** `money -> money + 3` is one way, and it shows that the value from before is read.
+- **Loops that repeat.** A list with `for` does it for values, `repeat` in a sequence for things that happen.
 - **Hidden cleverness.** A shorthand that can't be printed as plain Desmos by `explain` doesn't go in.
 
 ## The engine

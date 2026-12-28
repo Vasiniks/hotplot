@@ -1,4 +1,6 @@
 //! Draws a `Sheet` with the graphics card, into a window or into a file.
+use crate::glyphs::SIDE;
+use crate::panel::Side;
 use crate::pictures::Picture;
 use crate::scene::{Paint, Sheet, Vertex};
 use wgpu::util::DeviceExt;
@@ -15,10 +17,12 @@ pub struct Gpu {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     how: wgpu::Sampler,
-    screen: wgpu::Buffer,
-    screen_group: wgpu::BindGroup,
+    /// how large the graph is, and the whole window
+    screens: [(wgpu::Buffer, wgpu::BindGroup); 2],
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
+    /// the list beside the graph: its triangles, and the picture with its letters; None until there is a list
+    side: Option<(wgpu::Buffer, wgpu::Buffer, wgpu::Texture, wgpu::BindGroup)>,
     white: wgpu::BindGroup,
     pictures: Vec<wgpu::BindGroup>,
     words: Vec<Option<wgpu::BindGroup>>,
@@ -34,7 +38,7 @@ impl Gpu {
         let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
         let screen_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
-            entries: &[entry(0, wgpu::ShaderStages::VERTEX, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None })],
+            entries: &[entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None })],
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
@@ -70,14 +74,17 @@ impl Gpu {
             cache: None,
         });
         let how = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
-        let screen = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let screen_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &screen_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: screen.as_entire_binding() }] });
+        let screens = [(); 2].map(|_| {
+            let b = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &screen_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: b.as_entire_binding() }] });
+            (b, group)
+        });
         let (vertices, indices) = (room(&device, 1 << 20, wgpu::BufferUsages::VERTEX), room(&device, 1 << 18, wgpu::BufferUsages::INDEX));
         let info = adapter.get_info();
         let mut g = Gpu {
             white: Gpu::texture(&device, &queue, &layout, &how, &Picture { width: 1, height: 1, pixels: vec![255; 4] }, false),
             name: format!("{} ({})", info.name, info.backend),
-            device, queue, pipeline, layout, how, screen, screen_group, vertices, indices, pictures: vec![], words: vec![], smooth: None,
+            device, queue, pipeline, layout, how, screens, vertices, indices, side: None, pictures: vec![], words: vec![], smooth: None,
         };
         g.device.on_uncaptured_error(std::sync::Arc::new(|e| {
             eprintln!("hotplot-engine: the graphics card: {e}");
@@ -116,15 +123,60 @@ impl Gpu {
         Ok(())
     }
 
-    /// hand a sheet to the card; `clear` is the colour of the paper
-    pub fn draw(&mut self, sheet: &mut Sheet, target: &wgpu::TextureView, width: u32, height: u32) {
+    /// the triangles of the list to the card, if they are new
+    fn bring(&mut self, side: &mut Side) {
+        if !std::mem::take(&mut side.changed) || side.indices.is_empty() {
+            return;
+        }
+        let (v, i): (&[u8], &[u8]) = (bytemuck::cast_slice(&side.vertices), bytemuck::cast_slice(&side.indices));
+        let (device, queue) = (&self.device, &self.queue);
+        let s = self.side.get_or_insert_with(|| {
+            let t = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d { width: SIDE, height: SIDE, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            let view = t.create_view(&Default::default());
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.how) }] });
+            (room(device, v.len() * 2, wgpu::BufferUsages::VERTEX), room(device, i.len() * 2, wgpu::BufferUsages::INDEX), t, group)
+        });
+        for p in side.patches.drain(..) {
+            let to = wgpu::TexelCopyTextureInfo { texture: &s.2, mip_level: 0, origin: wgpu::Origin3d { x: p.at[0], y: p.at[1], z: 0 }, aspect: wgpu::TextureAspect::All };
+            queue.write_texture(to, &p.pixels, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(p.size[0] * 4), rows_per_image: None }, wgpu::Extent3d { width: p.size[0], height: p.size[1], depth_or_array_layers: 1 });
+        }
+        if v.len() as u64 > s.0.size() {
+            s.0 = room(device, v.len() * 2, wgpu::BufferUsages::VERTEX);
+        }
+        if i.len() as u64 > s.1.size() {
+            s.1 = room(device, i.len() * 2, wgpu::BufferUsages::INDEX);
+        }
+        queue.write_buffer(&s.0, 0, v);
+        queue.write_buffer(&s.1, 0, i);
+    }
+
+    /// Hand a sheet to the card, and what stands beside it: the graph begins at `side.left`. Width and height are those of the whole window.
+    pub fn draw(&mut self, sheet: &mut Sheet, mut side: Option<&mut Side>, target: &wgpu::TextureView, width: u32, height: u32) {
+        if let Some(s) = &mut side {
+            self.bring(s);
+        }
+        let left = side.as_ref().map_or(0, |s| s.left.min(width));
+        let high = side.as_ref().map_or(height, |s| if s.high == 0 { height } else { s.high.min(height) });
+        let graph = width - left;
         for (i, p) in sheet.new_words.drain(..) {
             if self.words.len() <= i {
                 self.words.resize_with(i + 1, || None);
             }
             self.words[i] = Some(Gpu::texture(&self.device, &self.queue, &self.layout, &self.how, &p, false));
         }
-        self.queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&[width as f32, height as f32, 0.0, 0.0]));
+        for (k, (w, h)) in [(graph, high), (width, height)].into_iter().enumerate() {
+            self.queue.write_buffer(&self.screens[k].0, 0, bytemuck::cast_slice(&[w as f32, h as f32, sheet.inverted as u32 as f32, 0.0]));
+        }
         let (v, i): (&[u8], &[u8]) = (bytemuck::cast_slice(&sheet.vertices), bytemuck::cast_slice(&sheet.indices));
         if v.len() as u64 > self.vertices.size() {
             self.vertices = room(&self.device, v.len() * 2, wgpu::BufferUsages::VERTEX);
@@ -151,7 +203,7 @@ impl Gpu {
             self.smooth = Some((width, height, t.create_view(&Default::default())));
         }
         let mut e = self.device.create_command_encoder(&Default::default());
-        let [r, g, b] = sheet.paper;
+        let [r, g, b] = if sheet.inverted { sheet.paper.map(|c| 1.0 - c) } else { sheet.paper };
         let mut pass = e.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -163,11 +215,15 @@ impl Gpu {
             ..Default::default()
         });
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.screen_group, &[]);
+        pass.set_bind_group(0, &self.screens[0].1, &[]);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+        if (left > 0 || high < height) && graph > 0 {
+            pass.set_viewport(left as f32, 0.0, graph as f32, high as f32, 0.0, 1.0);
+            pass.set_scissor_rect(left, 0, graph, high);
+        }
         let mut from = 0;
-        for &(paint, to) in &sheet.parts {
+        for &(paint, to) in sheet.parts.iter().filter(|_| graph > 0) {
             let group = match paint {
                 Paint::Plain => &self.white,
                 Paint::Picture(i) => &self.pictures[i],
@@ -176,6 +232,15 @@ impl Gpu {
             pass.set_bind_group(1, group, &[]);
             pass.draw_indexed(from..to, 0, 0..1);
             from = to;
+        }
+        if let (Some(s), Some((vertices, indices, _, letters))) = (side.filter(|s| !s.indices.is_empty()), &self.side) {
+            pass.set_bind_group(0, &self.screens[1].1, &[]);
+            pass.set_bind_group(1, letters, &[]);
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+            pass.set_scissor_rect(0, 0, width, height);
+            pass.draw_indexed(0..s.indices.len() as u32, 0, 0..1);
         }
         drop(pass);
         self.queue.submit([e.finish()]);
@@ -191,7 +256,7 @@ impl Gpu {
         let view = self.canvas(width, height).create_view(&Default::default());
         let mut all: Vec<f64> = (0..runs).map(|_| {
             let start = std::time::Instant::now();
-            self.draw(sheet, &view, width, height);
+            self.draw(sheet, None, &view, width, height);
             self.wait();
             start.elapsed().as_secs_f64() * 1e3
         }).collect();
@@ -213,10 +278,10 @@ impl Gpu {
     }
 
     /// what the sheet looks like: red, green, blue, opacity
-    pub fn picture_of(&mut self, sheet: &mut Sheet, width: u32, height: u32) -> Vec<u8> {
+    pub fn picture_of(&mut self, sheet: &mut Sheet, side: Option<&mut Side>, width: u32, height: u32) -> Vec<u8> {
         let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
         let t = self.canvas(width, height);
-        self.draw(sheet, &t.create_view(&Default::default()), width, height);
+        self.draw(sheet, side, &t.create_view(&Default::default()), width, height);
         let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let b = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * height) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         let mut e = self.device.create_command_encoder(&Default::default());

@@ -23,5 +23,5 @@ folder "Picture"
         color: red
         label: "the middle"
 
-    "flower": [(r * cos(t), r * sin(t)) with r = size * cos(waves * t / 2) for t in [0, 0.02...6.28]]
+    "flower": [(r * cos(t), r * sin(t)) with r = size * cos(waves * t / 2) for t = [0, 0.02...6.28]]
         color: purple

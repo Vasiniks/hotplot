@@ -4,7 +4,7 @@ Write Desmos graphs as readable files, and run them fast.
 
 - **Language** (`.plot` files): names, folders, conditions, tables and actions instead of LaTeX inside JSON.
 - **Compiler**: `hotplot build` turns a project into the JSON that desmos.com loads. `hotplot import graph.json` goes the other way, for any graph.
-- **Engine** (Rust, not started): `hotplot run` opens the same JSON in a program of its own, made for speed.
+- **Engine** (Rust): `hotplot run` opens the same JSON in a program of its own that looks and works like Desmos, made for speed. See [docs/engine.md](docs/engine.md).
 
 ```
 folder "Round"

@@ -17,6 +17,9 @@ lyon_tessellation = "1"
 tiny-skia = "0.11"
 ab_glyph = "0.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# the clipboard, and the windows of the system that ask for a file
+arboard = { version = "3", default-features = false }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 
 [profile.release]

@@ -13,7 +13,7 @@ def names_in(x, out=None):
 
 def children(x):
     k = x[0]
-    if k in ("num", "name", "word", "json", "row"):
+    if k in ("num", "name", "word", "json", "row", "text"):
         return []
     if k == "latex":
         return [p for p in x[1] if not isinstance(p, str)]
@@ -29,7 +29,7 @@ def children(x):
         return [x[1]]
     if k == "match":
         return [x[1]] + [y for ks, v in x[2] for y in (*ks, v)] + ([x[3]] if x[3] else [])
-    if k == "differs":
+    if k in ("differs", "in"):
         return [x[1], x[2]]
     if k == "range":
         return [x[1]] + ([x[2]] if x[2] else [])
@@ -59,7 +59,7 @@ def bound_in(x, out=None):
 def over(x, f):
     """the tree with f(y) in place of each child y"""
     k = x[0]
-    if k in ("num", "name", "word", "json", "latex", "row"):
+    if k in ("num", "name", "word", "json", "latex", "row", "text"):
         return x
     if k in ("call", "slope", "at"):
         return (k, f(x[1]) if k == "at" else x[1], [f(y) for y in x[2]])
@@ -71,7 +71,7 @@ def over(x, f):
         return (k, f(x[1]), x[2])
     if k in ("list", "group", "and", "or"):
         return (k, [f(y) for y in x[1]])
-    if k in ("range", "differs"):
+    if k in ("range", "differs", "in"):
         return (k, f(x[1]), x[2] and f(x[2]))
     if k == "when":
         return (k, [(f(c), f(v)) for c, v in x[1]], x[2] and f(x[2]))

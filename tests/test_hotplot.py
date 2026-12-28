@@ -592,7 +592,7 @@ class Language(Folder):
     def test_products_without_a_sign(self):
         from hotplot.tidy import tidy
         short = "a = 2\nb = 2(random(), random()) - (1, 1)\nc = 2a\nd = -3a^2 + 2sin(a) / 3\nf = (a + 1)(a - 1)\ng = 2(a)(a)\nh = 4 * 2pi\nk = [2a for a2 in [1...3a]]\nm = if 2a > 3 then 2a else 3(a)\n"
-        long = "a = 2\nb = 2 * (random(), random()) - (1, 1)\nc = 2 * a\nd = -3 * a^2 + 2 * sin(a) / 3\nf = (a + 1) * (a - 1)\ng = 2 * a * a\nh = 4 * 2 * pi\nk = [2 * a for a2 in [1...3 * a]]\n\nm =\n    if 2 * a > 3\n        then 2 * a\n    else\n        3 * a\n"
+        long = "a = 2\nb = 2 * (random(), random()) - (1, 1)\nc = 2 * a\nd = -3 * a^2 + 2 * sin(a) / 3\nf = (a + 1) * (a - 1)\ng = 2 * a * a\nh = 4 * 2 * pi\nk = [2 * a for a2 = [1...3 * a]]\n\nm =\n    if 2 * a > 3\n        then 2 * a\n    else\n        3 * a\n"
         self.assertEqual(self.built(short), self.built(long))
         self.assertEqual(tidy(short), long)
 
@@ -758,7 +758,7 @@ class Language(Folder):
         from pathlib import Path
         from hotplot.tidy import tell_types
         blocks = re.findall(r"```\n(.*?)```", (Path(__file__).parents[1] / "docs" / "for-llms.md").read_text("utf-8"), re.S)
-        self.assertEqual(len(blocks), 3)
+        self.assertEqual(len(blocks), 4)
         for text in blocks:
             self.assertEqual(tell_types(text, True), text)
 

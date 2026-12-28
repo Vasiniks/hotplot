@@ -1,7 +1,8 @@
 //! Values in and out: for people, and as JSON the way the comparison with Desmos reads them.
 use crate::graph::Graph;
 use crate::num::{float, literal, Num};
-use crate::value::{Point, Ty, Val};
+use crate::parse::{Ast, Names};
+use crate::value::{Data, Fact, Point, Thing, Ty, Val};
 use serde_json::{json, Value as Json};
 use std::rc::Rc;
 
@@ -22,8 +23,17 @@ pub fn code_of(ty: Ty) -> u32 {
         Ty::Segments => 19,
         Ty::Turn => 32,
         Ty::Turns => 33,
-        Ty::Cond | Ty::Conds => 0,
+        Ty::Cond => 2,
+        Ty::Conds => 8,
+        Ty::Thing(t) => of_thing(t),
+        Ty::Things(t) => of_thing(t) + 1,
     }
+}
+const THINGS: [(Thing, u32); 19] = [(Thing::Complex, 38), (Thing::Matrix, 42), (Thing::Angle, 46), (Thing::Tone, 50), (Thing::Spread, 58), (Thing::Interval, 60), (Thing::MeanT, 62), (Thing::MeansT, 64),
+    (Thing::MeanZ, 66), (Thing::MeansZ, 68), (Thing::PartZ, 70), (Thing::PartsZ, 72), (Thing::Fit, 78), (Thing::Independence, 80), (Thing::ZTest, 82), (Thing::TTest, 84), (Thing::SlopeT, 76), (Thing::Space, 100),
+    (Thing::Space, 100)];
+fn of_thing(t: Thing) -> u32 {
+    THINGS.iter().find(|x| x.0 == t).map_or(0, |x| x.1)
 }
 
 fn number(n: Num) -> Json {
@@ -43,6 +53,16 @@ pub fn to_json(v: &Val) -> Json {
         Val::Points(l) | Val::Polygon(l) => points(l),
         Val::Polygons(l) => l.iter().map(|p| points(p)).collect(),
         Val::Colors(l) => l.iter().map(|p| p.iter().map(|&n| number(n)).collect::<Json>()).collect(),
+        Val::Thing(d) => thing_to_json(d),
+        Val::Things(l) => l.iter().map(|d| thing_to_json(d)).collect(),
+    }
+}
+fn thing_to_json(d: &Data) -> Json {
+    match d {
+        Data::Facts(Thing::Angle, f) => f.iter().map(|f| if let Fact::One(n) = f { number(*n) } else { Json::Null }).next().unwrap_or(Json::Null),
+        Data::Facts(_, f) => f.iter().map(|f| match f { Fact::One(n) => number(*n), Fact::Many(l) => l.iter().map(|&x| number(float(x))).collect() }).collect(),
+        Data::Matrix { wide, cells } => cells.chunks((*wide).max(1)).map(|r| r.iter().map(|&n| number(n)).collect::<Json>()).collect(),
+        Data::Spread(_) | Data::Fitted(_) | Data::None => Json::Null,
     }
 }
 
@@ -114,6 +134,68 @@ pub fn latex(v: &Val) -> String {
         Val::Points(l) => list(l.iter().map(point).collect()),
         Val::Polygons(l) => list(l.iter().map(|p| polygon(p)).collect()),
         Val::Colors(l) => list(l.iter().map(color).collect()),
+        Val::Thing(d) => thing_text(d),
+        Val::Things(l) => list(l.iter().map(|d| thing_text(d)).collect()),
+    }
+}
+
+fn thing_text(d: &Data) -> String {
+    match d {
+        Data::Facts(Thing::Angle, _) => format!("{}\\degree", number_text(d.fact(0))),
+        Data::Facts(Thing::Complex, _) => complex_text(d.fact(0).v(), d.fact(1).v(), &|x| number_text(float(x))),
+        Data::Matrix { wide, cells } => {
+            let rows: Vec<String> = cells.chunks((*wide).max(1)).map(|r| r.iter().map(|&n| number_text(n)).collect::<Vec<_>>().join("&")).collect();
+            format!("\\begin{{bmatrix}}{}\\end{{bmatrix}}", rows.join("\\\\"))
+        }
+        _ => String::new(),
+    }
+}
+/// a number in a cell of a table, as LaTeX: 8 digits, or 7 with a power of ten
+pub fn cell(v: &Val) -> String {
+    let one = |x: f64| -> String {
+        if !x.is_finite() {
+            return "\\mathrm{undefined}".into();
+        }
+        let trimmed = |s: String| if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s };
+        if x != 0.0 && !(1e-3..=1e6).contains(&x.abs()) {
+            let s = format!("{x:.6e}");
+            let (m, e) = s.split_once('e').unwrap();
+            return format!("{}\\times10^{{{e}}}", trimmed(m.to_string()));
+        }
+        let whole = if x == 0.0 { 0 } else { x.abs().log10().floor() as i32 };
+        trimmed(format!("{x:.*}", (7 - whole).max(0) as usize))
+    };
+    match v {
+        Val::Thing(d) if d.is_complex() => complex_text(d.fact(0).v(), d.fact(1).v(), &one),
+        v => one(v.num().v()),
+    }
+}
+/// 1+2i, from its two numbers and a way to write one of them
+pub fn complex_text(a: f64, b: f64, one: &dyn Fn(f64) -> String) -> String {
+    if !a.is_finite() || !b.is_finite() {
+        return one(f64::NAN);
+    }
+    let (re, im) = (one(a), one(b.abs()));
+    let im = if im == "1" { "i".to_string() } else { im + "i" };
+    match (a == 0.0, b == 0.0) {
+        (_, true) => re,
+        (true, _) => if b < 0.0 { format!("-{im}") } else { im },
+        _ => format!("{re}{}{im}", if b < 0.0 { "-" } else { "+" }),
+    }
+}
+/// a_{1} as "a_1"
+#[cfg(test)]
+pub fn shown_plain(n: &str) -> String {
+    n.replace(['{', '}'], "")
+}
+/// a small formula as people write it, for hints in mistakes
+pub fn plain(a: &Ast, names: &Names) -> String {
+    match a {
+        Ast::Num(n) => shown(n.v()),
+        Ast::Neg(a) => format!("-{}", plain(a, names)),
+        Ast::Name(n) => crate::parse::shown_name(&names.list[*n as usize]),
+        Ast::Call(f, xs) => format!("{}({})", crate::parse::shown_name(&names.list[*f as usize]), xs.iter().map(|x| plain(x, names)).collect::<Vec<_>>().join(",")),
+        _ => "...".into(),
     }
 }
 
@@ -139,7 +221,19 @@ pub fn as_written(v: Val) -> (Val, Ty) {
         Val::Points(l) => (Val::Points(Rc::new(points(&l))), Ty::Points),
         Val::Polygons(l) => (Val::Polygons(Rc::new(l.iter().map(|p| Rc::new(points(p))).collect())), Ty::Polygons),
         Val::Colors(l) => (Val::Colors(Rc::new(l.iter().map(color).collect())), Ty::Colors),
+        Val::Thing(d) => {
+            let ty = Ty::Thing(kind_of_data(&d));
+            (Val::Thing(d), ty)
+        }
+        Val::Things(l) => {
+            let ty = Ty::Things(kind_of_data(&l[0]));
+            (Val::Things(l), ty)
+        }
     }
+}
+
+fn kind_of_data(d: &Data) -> Thing {
+    match d { Data::Facts(t, _) => *t, Data::Spread(_) => Thing::Spread, _ => Thing::Matrix }
 }
 
 /// a value as Desmos's own kind number and JSON -> kind and value
@@ -270,8 +364,11 @@ impl Graph {
                 _ => name.to_string(),
             };
             let Some(n) = self.names.find(&whole).filter(|&n| self.defs.get(n as usize).is_some_and(|d| d.item != usize::MAX && d.params.is_none())) else {
-                // no name of the graph: it stays as it is written
-                out += &format!("${{{name}}}");
+                // what can't be a name stays as it is written
+                let first = name.strip_prefix('\\').map_or(1, |n| n.chars().take_while(|c| c.is_alphabetic()).count() + 1);
+                let rest: String = name.chars().skip(first).collect();
+                let could = name.starts_with(|c: char| c.is_alphabetic() || c == '\\') && (rest.is_empty() || rest.starts_with('_'));
+                out += &match name { "e" => shown(std::f64::consts::E), "\\pi" => shown(std::f64::consts::PI), _ if could => "?".into(), _ => format!("${{{name}}}") };
                 continue;
             };
             self.fresh(n);

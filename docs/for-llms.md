@@ -5,7 +5,7 @@ For anyone, person or LLM, who writes a `.plot` file without the editor. Hotplot
 ## Rules
 
 1. One definition a line: `type name = value`. What belongs to it stands under it, four spaces further in.
-2. **Write the type in front of every name.** Types are static: a name never changes its type. A wrong or missing word is an error in `check --strict`.
+2. **Write the type in front of every name,** or `var` if actions change it. A type is a promise: the value always stays that. A wrong or missing word is an error in `check --strict`.
 
    | word | is |
    |---|---|
@@ -14,11 +14,12 @@ For anyone, person or LLM, who writes a `.plot` file without the editor. Hotplot
    | `list` | an empty list, or any list |
    | `fcn` | takes values in brackets |
    | `action` | makes something happen: has `->` in it |
-   | `var` | instead of a type: actions change it. `var open = no` can only be `yes` or `no` |
+   | `var` | instead of a type: actions change it, and it may change from a number to a list. `var open = no` can only be `yes` or `no` |
+   | `part` | a piece used several times, see below |
 
 3. The order of definitions doesn't matter. Nothing is assigned with `=`: a formula is always up to date. Only an action changes a value, with `->`,
    and all the changes of one action happen at once, with the values from before.
-4. Lists count from 1. Angles are in radians. There are no loops that repeat, no texts as values, and nothing is `true`: use `yes` and `no`.
+4. Lists count from 1. Angles are in radians. A list is made with `[k^2 for k = list]`, always with `=`. `in` only asks: `if 3 in bought`, `3 not in bought`. There are no loops that repeat, no texts as values, and nothing is `true`: use `yes` and `no`.
 5. Write `2 * x`, not `2x`. Compare with `==` `!=` `<` `<=` `>` `>=`, combine with `and` `or` `not`.
 6. Names: letters and digits, camelCase, no `_`. Not `x`, `y`, `e`, and not the name of a Desmos function (`total`, `count`, `area` ...).
 
@@ -30,7 +31,7 @@ number coins = 4
     step: 1
 
 point middle = (0, 0)
-numbers squares = [k^2 for k in [1...5]]
+numbers squares = [k^2 for k = [1...5]]
 number third = squares[3]
 numbers large = squares[squares > 5]
 fcn circleArea(r) = pi * r^2
@@ -63,7 +64,7 @@ number sumOfSquares =
 
 ## Things to see
 
-A point, shape or list is only seen with `show: yes`. A curve (`y = ...`) or a thing with a title in quotes is always seen.
+A point, shape or list is only seen with `show: yes`, or `show: money > 3` for only then. A curve (`y = ...`) or a thing with a title in quotes is always seen.
 
 ```
 number size = 3
@@ -86,9 +87,9 @@ point ball = (1, size)
 
 ```
 Game
-    number money = 4
-    numbers bought = [0]
-    number clock = 0
+    var money = 4
+    var bought = [0]
+    var clock = 0
 
     action buy =
         if money >= 3
@@ -110,6 +111,42 @@ ticker
 ```
 
 `Game` alone on a line is a folder. Folders can't stand in folders. `ticker` runs again and again; `dt` is the milliseconds since its last run.
+
+## Written once, used often; one after the other
+
+```
+var money = 9
+var popup = 0
+
+part button(text, place, does, paint = blue)
+    point spot = place
+        show: yes
+        label: text
+        color: paint
+        click: does
+
+button("Buy", (0, -3), money -> money - 3)
+part sell = button("Sell", (2, -3), does: pay)
+
+point beside = sell.spot + (1, 0)
+    show: sell.spot.x > 1
+
+sequence pay
+    money -> money + 3
+    popup -> 1
+    wait 350 ms
+    popup -> 0
+
+# a function that calls itself needs a branch where it ends
+fcn fact(n) =
+    if n <= 1
+        then 1
+    else
+        n * fact(n - 1)
+```
+
+Use a function for one value, a part for several things that belong together. A part is given values, actions, texts or names, in order or as `name: value`.
+`pay` starts the sequence, `pay.stop` ends it, `if pay.running` asks. `repeat: yes` under its name runs it again and again. `wait` stands in a sequence only, not inside an `if`.
 
 ## Check your work
 

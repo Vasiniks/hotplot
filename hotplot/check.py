@@ -4,6 +4,7 @@ import difflib
 from .fragile import FRAGILE
 from .graphs import FORMULAS, INSIDE
 from .names import desmos
+from .steps import endless, late
 from .syntax import BUILTINS, COLORS
 from .tree import bound_in, children, each_formula, is_action, names_in, over, rename
 
@@ -23,6 +24,14 @@ ON_FOLDERS = {"open", "hidden", "showInFront", "hideFromStudents", "readonly", "
 MEANT = {"labelon": "showLabel", "labelvisible": "showLabel", "size": "pointSize", "radius": "pointSize", "text": "label", "colour": "color",
          "visible": "show", "draw": "show", "image": "picture", "onclick": "click", "thickness": "lineWidth", "fontsize": "labelSize",
          "textsize": "labelSize", "rotation": "angle", "secret": "hideFromStudents", "infrontofeverything": "showInFront", "collapsed": "open"}
+
+
+ELSEWHERE = {"len": "write list.length", "size": "write list.length for the length of a list", "append": "write join(list, value)", "push": "write join(list, value)",
+             "concat": "write join(a, b)", "pow": "write a^b", "atan2": "write arctan(y, x)", "atan": "write arctan(x)", "asin": "write arcsin(x)",
+             "acos": "write arccos(x)", "return": "leave it out, the last line of a function is its value", "lerp": "write a + (b - a) * t", "range": "write [1...n]", "avg": "write mean(list)", "average": "write mean(list)",
+             "rand": "write random()", "randint": "write floor(random() * n) + 1", "null": "leave out the else for no value", "none": "leave out the else for no value",
+             "None": "leave out the else for no value", "undefined": "leave out the else for no value", "True": "write yes", "False": "write no",
+             "print": "show a value with a label: \"${name}\""}      # how other languages say it; a definition of that name comes first
 
 
 def option(x, kind=None):
@@ -105,7 +114,7 @@ def check(decls, builder=None, new_names=True):
     kept = builder.names if builder and not new_names else {}
 
     def say(d, message, what=None):
-        bad.append(f"{d['file']}:{d.get('lines', {}).get(what, d['line'])}: {message}")
+        bad.append(f"{d['file']}:{d.get('lines', {}).get(what, d['line'])}: {message}" + (f" (used in {d['used']})" if d.get("used") else ""))
 
     graph = {}
     for d in decls:
@@ -128,7 +137,7 @@ def check(decls, builder=None, new_names=True):
     actions = {n: d for n, d in defs.items() if d["kind"] == "action"}
     fns = {n: len(d["params"]) for n, d in defs.items() if d.get("params") is not None}
 
-    reads = {}
+    reads, told = {}, set()
     for d in decls:
         own = d.get("params") or []
         if len(set(own)) != len(own):
@@ -162,11 +171,20 @@ def check(decls, builder=None, new_names=True):
             if act:
                 twice = sets_of(x, actions)[2]
                 for n in sorted(twice):
-                    say(d, f"{what if what == 'click' else d.get('name', 'the ticker')} sets {n} twice in one go; Desmos would "
+                    if d["kind"] == "every" and (n, "") in told:      # the ticker plays the sequence that was named already
+                        continue
+                    if d.get("sequence"):
+                        told.add((n, ""))
+                    say(d, f"{what if what == 'click' else d.get('sequence') or d.get('own') or d.get('name', 'the ticker')} sets {n} twice in one go; Desmos would "
                            "refuse the whole action and say nothing")
 
     for ring in rings(reads):
         d = defs[ring[0]]
+        if all(defs[n]["kind"] == "define" and defs[n].get("params") is not None for n in ring):      # functions may call themselves and each other
+            if all(endless(late(defs[n]["body"], set(ring)), set(ring)) for n in ring):
+                say(d, f"{' and '.join(ring)} {'calls itself' if len(ring) == 1 else 'call each other'} every time and never come{'s' * (len(ring) == 1)} to an end: "
+                       "start with a case that doesn't, like `if n == 0 then 1`")
+            continue
         say(d, "these need each other: " + " -> ".join(ring + ring[:1]))
     return bad
 
@@ -336,6 +354,8 @@ def count(x, fns, say):
 def unknown(n, defs, say):
     if n in ("true", "false"):
         return say(f"write {'yes' if n == 'true' else 'no'} instead of {n}")
+    if n in ELSEWHERE:
+        return say(f"nothing is called {n}: {ELSEWHERE[n]}")
     f = next((f for f in sorted(BUILTINS, key=len, reverse=True) if len(f) > 1 and n.startswith(f) and (n[len(f):] in defs or n[len(f):] in ("x", "y"))), None)
     if f:                                                     # tanhx
         return say(f"nothing is called {n} (write {f}({n[len(f):]}))")

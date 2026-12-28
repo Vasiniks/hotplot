@@ -14,17 +14,18 @@ from pathlib import Path
 
 from .signs import LETTER, for_desmos, write_greek
 from . import syntax
-from .check import check, overwritten, slow
+from .check import check, overwritten, rings, slow
 from .formula import normal, read, show
 from .fragile import FRAGILE
 from .graphs import FORMULAS, Kinds, save, spots
-from .groups import apart, joined
+from .groups import apart, doings, joined
 from .names import Locals, desmos
+from .parts import put_in_place
 from .project import Project
 from .rename import rename
-from .short import expand_all
-from .steps import Cannot, merged, nested
-from .tree import children, each_formula, is_action, over
+from .short import expand_all, writes
+from .steps import Cannot, late, merged, nested
+from .tree import children, each_formula, is_action, names_in, over
 from .tree import rename as rename_tree
 
 FIELD_OF = {"color": "colorLatex", "hideFromStudents": "secret", "showInFront": "inFrontOfEverything"}                            # the property of the source that Desmos calls otherwise
@@ -64,11 +65,32 @@ def unseen(decls):
     """notes: a look for something that isn't shown, and the old way to say that it is"""
     out = [f"{d['file']}:{d['line']}: {d['name']} has a {k}, but isn't shown: `show: yes` under it shows it" for d in decls
            if d["kind"] == "define" and not d.get("shown") and "label" not in d["fields"] for k in LOOK if k in d["fields"]]
+    out += [f"{d['file']}:{d['line']}: Desmos ignores the click of a point that can be dragged: leave out dragMode" for d in decls
+            if d["kind"] in ("define", "draw") and "click" in d["fields"] and d["body"][0] == "group" and d["fields"].get("dragMode", "NONE") != "NONE"]
     return out + [f"{d['file']}:{d['line']}: instead of `draw`, write `show: yes` under the name (Tidy up does it)" for d in decls if d.get("old")][:1]
+
+
+def rings_of(defs):
+    """[functions that call themselves, or each other]"""
+    fns = {n for n, d in defs.items() if d.get("params") is not None}
+    return rings({n: {m for m in names_in(defs[n]["body"]) if m in fns and m not in defs[n]["params"]} for n in fns})
 
 
 class Refused(SystemExit):
     pass
+
+
+def told(d, message):
+    """a message with its place; of a part: also where that is used"""
+    return f"{d['file']}:{d['line']}: {message}" + (f" (used in {d['used']})" if d.get("used") else "")
+
+
+def once(messages):
+    """a mistake in a part is one mistake, however often the part is used"""
+    out = {}
+    for m in messages:
+        out.setdefault(re.sub(r" \(used in [^()]*\)$", "", m), m)
+    return list(out.values())
 
 
 def named(d):
@@ -98,27 +120,24 @@ def written_in(x):
 
 
 def load(project):
-    """every declaration of the source in order (d["home"]: its folder or None); the ticker or None; graph.json"""
+    """every declaration of the source in order (d["home"]: its folder or None); the ticker or None; graph.json; its parts (parts.py)"""
     decls, tickers = [], []
 
     def file(name, asked):
+        """[declaration] of a file and those it includes"""
         path = project.path(name)
         if name in seen or not os.path.exists(path):
             raise Refused(f"{asked}: " + ("included twice: " if name in seen else "no such file: ") + name)
         seen.add(name)
-        try:
-            walk([y for d in syntax.read(Path(path).read_text("utf-8"), name) for y in apart(d)], None)
-        except syntax.SourceError as e:
-            raise Refused(str(e))
+        return [y for d in syntax.read(Path(path).read_text("utf-8"), name)
+                for y in (file(d["name"], f"{d['file']}:{d['line']}") if d["kind"] == "include" else [d])]
 
     def walk(ds, home):
         for d in ds:
             at = f"{d['file']}:{d['line']}"
             if d["kind"] == "include":
-                if home:
-                    raise Refused(f"{at}: include stands outside of folders")
-                file(d["name"], at)
-            elif d["kind"] == "every":
+                raise Refused(f"{at}: include stands outside of folders")
+            if d["kind"] == "every":
                 tickers.append(d)
                 if len(tickers) > 1:
                     raise Refused(f"{at}: a second `ticker` (Desmos has one; the first: {tickers[0]['file']}:{tickers[0]['line']})")
@@ -131,9 +150,16 @@ def load(project):
                     walk(d["items"], d)
 
     seen = set()
-    file("main.plot", "project")
+    try:
+        items = file("main.plot", "project")
+        loops = sorted({(d["file"], n) for d in items for n in d.get("loops", ())})
+        items, parts = put_in_place(items)
+        parts.loops = loops
+        walk([y for d in items for y in apart(d)], None)
+    except syntax.SourceError as e:
+        raise Refused(str(e))
     defined = {d["name"] for d in decls if named(d)}
-    ours = defined & set(FRAGILE)
+    ours = defined & {*FRAGILE, *syntax.OWN}
     if ours:                                                  # a definition called hypot: hypot(3, 4) means that one
         def give_back(x):
             x = over(x, give_back) if isinstance(x, tuple) else x
@@ -144,6 +170,16 @@ def load(project):
         c = d.get("fields", {}).get("color")
         if c and c[0] == "name" and c[1] in syntax.COLORS and c[1] not in defined:
             d["fields"]["color"] = syntax.COLORS[c[1]]
+    words = syntax.COLORS.keys() - defined
+
+    def paint(x, own):                                        # and inside a formula, too: if hot then red else blue
+        if x[0] == "name" and x[1] in words and x[1] not in own:
+            return syntax.colored(syntax.COLORS[x[1]])
+        if x[0] in ("for", "with"):
+            return (x[0], paint(x[1], own | {n for n, _ in x[2]}), [(n, paint(v, own)) for n, v in x[2]])
+        return over(x, lambda y: paint(y, own))
+    for d in decls + tickers:
+        each_formula(d, lambda x, own=frozenset(d.get("params") or ()): paint(x, own))
     actions, found = {d["name"] for d in decls if d["kind"] == "action" and named(d)}, True
     while found:                                              # stop = reset   does something when reset does
         found = [d for d in decls if d["kind"] == "define" and not d.get("shown") and is_action(d["body"], actions - set(d.get("params") or ()))]
@@ -167,7 +203,7 @@ def load(project):
         rest = json.loads(Path(path).read_text("utf-8"))
     else:
         rest = {"version": 11, "graph": {"viewport": {"xmin": -10, "ymin": -10, "xmax": 10, "ymax": 10}}, "expressions": None}
-    return decls, tickers[0] if tickers else None, rest
+    return decls, tickers[0] if tickers else None, rest, parts
 
 
 class Builder:
@@ -292,6 +328,8 @@ class Builder:
             if "label" in fields and "showLabel" not in fields:
                 e["showLabel"] = True
         if "click" in fields:
+            if k in ("define", "draw") and d["body"][0] == "group" and "dragMode" not in fields and "order" not in w:
+                e["dragMode"] = "NONE"                        # Desmos lets a point written as (a, b) be dragged, and then ignores its click
             e["clickableInfo"] = {"enabled": True, "latex": show(rename_tree(fields.pop("click"), f))}
         for x, into in (("clickOptions", "clickableInfo"), ("sliderOptions", "slider")):
             if x in fields:
@@ -415,23 +453,48 @@ class Builder:
             out.append((d, None if is_ in (None, "equation") else "action" if is_ == "action" else "fcn" if params is not None else "list" if d["body"] == ("list", []) else is_ + "s" * bool(many)))
         return out
 
+    def words_by_line(self, file):
+        """{line: the word for what is defined there}, for one file. A line of a part that gives different things in its uses has none"""
+        found = {}
+        for d, w in self.type_words():
+            if w and d.get("file") == file and not d.get("made") and not (d["kind"] == "action" and d["name"] in {s["name"] for s in self.parts.sequences}):
+                found.setdefault(d["line"], set()).add(w)
+        return {**{n: next(iter(ws)) for n, ws in found.items() if len(ws) == 1}, **{d["line"]: "part" for d in self.parts.named if d["file"] == file}}
+
     def untyped(self):
         """[(declaration, the word that is missing in front of it)]"""
-        return [(d, w) for d, w in self.type_words() if w and d.get("bare")]
+        found = {}
+        for d, w in self.type_words():
+            if w and d.get("bare"):
+                found.setdefault((d["file"], d["line"]), []).append((d, w))
+        out = [ws[0] for ws in found.values() if len({w for _, w in ws}) == 1]        # a part that is used for a number and for a list says neither
+        return out + [(d, "part") for d in self.parts.named if d.get("bare")]
 
     def missing_types(self):
-        """for check --strict: every definition says its type"""
-        return [f"{d['file']}:{d['line']}: {d['name']} doesn't say its type: write {w} {d['name']}" for d, w in self.untyped()]
+        """for check --strict: every definition says its type, and a loop is written in one way"""
+        return [f"{f}:{n}: write a loop with =, `for k = list`, not `for k in list` (`in` asks: 3 in list)" for f, n in self.loops] + [told(d, f"{d.get('own') or d['name']} doesn't say its type: write {w} {d.get('own') or d['name']}") for d, w in self.untyped()]
 
     def wrong_types(self):
         """point P = 3 is a mistake: a type that is written must be right"""
         out = []
+        a = lambda w: "a list" + (" of " + w if w != "list" else "") if w.endswith("s") or w == "list" else ("an " if w[0] == "a" else "a ") + w  # noqa: E731
         for d, right in self.type_words() if any(d.get("typeWord") for d in self.decls) else ():
             said = d.get("typeWord")
             if said and right and said != right and not (said == "list" and right.endswith("s") or right == "list" and said.endswith("s")):
-                a = lambda w: "a list" + (" of " + w if w != "list" else "") if w.endswith("s") or w == "list" else ("an " if w[0] == "a" else "a ") + w
-                out.append(f"{d['file']}:{d['line']}: {d['name']} is called {a(said)}, but it is {'a function: write fcn' if right == 'fcn' else f'{a(right)}: write {right}'}")
-        return out
+                out.append(told(d, f"{d.get('own') or d['name']} is called {a(said)}, but it is {'a function: write fcn' if right == 'fcn' else f'{a(right)}: write {right}'}"))
+        words = {d["name"]: d for d in self.decls if d.get("typeWord") not in (None, "action") and d["kind"] == "define"}
+        kinds = Kinds({d["name"]: d["body"] for d in self.decls if d["kind"] == "define"}, {d["name"]: d.get("params") for d in self.decls if d["kind"] == "define"})
+        for d in self.decls if words else ():                 # number a = 1, and an action writes a list to it
+            for x in doings(d):
+                for n, v, own in writes(x):
+                    own = own | set(d.get("params") or ())
+                    said = words[n]["typeWord"] if n in words and n not in own else None
+                    if said is None or v[0] == "latex" or kinds.unsure(v) or own & set(names_in(v)):
+                        continue
+                    now = "list" if v == ("list", []) else kinds.kind(v) + "s" * bool(kinds.many(v))
+                    if now != said and not (now == "list" and said.endswith("s") or said == "list" and now.endswith("s")):
+                        out.append(told(words[n], f"{words[n].get('own') or n} is called {a(said)}, but {d['file']}:{d['line']} writes {a(now)} to it: write var {words[n].get('own') or n}, which may change its type"))
+        return once(out)
 
     def types(self):
         """{name: [what it is or gives (graphs.Kinds), is it a list, parameters or None]} of every definition"""
@@ -511,26 +574,34 @@ def in_source_order(state, order, builder, plain):
 def compile_project(project, memory=None):
     """(graph in its old order with kept names, function that gives the finished graph, Builder)"""
     memory = memory or project.memory()
-    decls, ticker, rest = load(project)
+    decls, ticker, rest, parts = load(project)
     b = Builder(project, decls, memory)
+    b.parts, b.loops = parts, parts.loops
     b.folder_ids = {x["id"]: x for x in memory["items"] if x.get("key", "").startswith("folder:")}
     new_names = project.set["graphNames"] == "source"
     every = decls + ([ticker] if ticker else [])
-    bad = [f"{d['file']}:{d['line']}: {m}" for d, m in expand_all(every)]
+    bad = [told(d, m) for d, m in expand_all(every)]
     bad += check(every, b, new_names)
     if not bad:
         defs = {d["name"]: d for d in every if d["kind"] == "define" and d.get("body")}
 
+        rings = [set(r) for r in rings_of(defs)]
+
         def one_with(d):
             try:
+                own = set().union(*(r for r in rings if d.get("name") in r)) if d["kind"] == "define" else ()
+                if own:
+                    d["body"] = late(d["body"], own)
                 each_formula(d, lambda x: merged(x, defs) if nested(x) else x)
             except Cannot as e:
-                bad.append(f"{d['file']}:{d['line']}: {e}")
+                bad.append(told(d, e))
         for d in every:
             one_with(d)
     b.slow = [] if bad else slow(every)
     b.notes = [] if bad else overwritten(every) + unseen(b.decls)
+    b.notes += [] if bad else parts.notes()
     b.hidden = hidden_used(every)
+    bad = once(bad)
     if bad:
         raise Refused("\n".join(bad) + f"\n{len(bad)} mistake" + "s" * (len(bad) > 1))
     state, order = b.build(ticker, rest)
@@ -593,6 +664,16 @@ def explain(project, name):
     if re.fullmatch(r"[A-Za-z0-9]+\.[A-Za-z0-9]+", name) and joined(*name.split(".")) in b.names:
         name = joined(*name.split("."))                       # jokers.cost
     found = [d for d in b.decls if d.get("name") == name or name in d.get("defines", ())]
+    if re.fullmatch(r"\w+(\.\w+)+", name) and not found:       # sell.spot, dialog.ok.spot
+        first, *more = name.split(".")
+        for n in more:
+            first = b.parts.holds.get(first, {}).get(n) or joined(first, n)
+        found = [d for d in b.decls if d.get("name") == first]
+    if not found and (name in b.parts.parts or name in b.parts.holds):
+        d = b.parts.parts.get(name)
+        if d:
+            return f"{d['file']}:{d['line']}\n\n{syntax.write_one(d, 0)}\n\nused {b.parts.uses.get(name, 0)} times"
+        return f"{name} holds " + ", ".join(f"{name}.{n}" for n in b.parts.holds[name])
     if not found:
         import difflib
         near = difflib.get_close_matches(name, list(b.names), 3, 0.6)

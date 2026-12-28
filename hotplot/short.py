@@ -15,11 +15,12 @@ expand() turns the left into the right; a formula without short forms comes out 
 an imported graph: it only writes a short form where expand() gives exactly the same formula again.
 """
 from .check import sets_of
+from .graphs import Kinds
 from .groups import resolve, uneven
 from .tree import children, names_in, over
 
 ONE, ZERO = ("num", "1"), ("num", "0")
-LOGIC = ("and", "or", "not", "differs")
+LOGIC = ("and", "or", "not", "differs", "in")
 SAME = {"join", "sort", "shuffle", "unique", "random", "repeat", "max", "min"}           # their result is made of their values
 COUNTS = ("total", "max", "min", "join", "sort", "shuffle", "unique", "floor", "ceil", "round", "count", "sign")
 PLAIN = ("name", "call", "at")
@@ -140,8 +141,13 @@ class Expand:
         k = x[0]
         if k == "compare":
             return (k, [p if isinstance(p, str) else self.value(p, env) for p in x[1]])
+        if k == "in":                                         # how many of the list are it: more than none
+            return self.cond(("compare", [("call", "\\total", [("compare", [x[2], "=", x[1]])]), ">", ZERO]), env)
         if k == "latex":
             return x
+        if k == "not" and x[1][0] == "in":
+            c, sign, _ = self.cond(x[1], env)[1]
+            return ("compare", [c, "=", ZERO])
         if k == "not" and x[1][0] in PLAIN:
             self.sure(x[1], env)
             return ("compare", [self.value(x[1], env), "=", ZERO])
@@ -162,6 +168,14 @@ class Expand:
             return {"yes": ONE, "no": ZERO}.get(x[1], x)
         if k == "compare":
             return ("when", [(self.cond(x, env), ONE)], ZERO)
+        if k == "in":
+            return ("when", [(self.cond(x, env), ONE)], ZERO)
+        if k == "call" and x[1] == "\\clamp":
+            if len(x[2]) != 3:
+                self.problems.append((f"clamp takes 3 values, not {len(x[2])}: clamp(value, lowest, highest)", None))
+                return ZERO
+            v, low, high = (self.value(y, env) for y in x[2])
+            return ("call", "\\min", [("call", "\\max", [v, low]), high])
         if k == "differs":
             return ("when", [(("compare", [self.value(x[1], env), "=", self.value(x[2], env)]), ZERO)], ONE)
         if k == "not":
@@ -356,10 +370,33 @@ def places(d):
     return out + [(d["fields"], k, False) for k, v in d.get("fields", {}).items() if not isinstance(v, str) and v[0] != "json"]
 
 
+def searched(x, kinds, own):
+    """[message]: `a in b` where a isn't one number or b isn't a list. own: names that are no definitions: is it a list? None: not known"""
+    k, out = x[0], []
+    if k in ("for", "with"):
+        inner = {**own, **{n: k == "with" and kinds.many(v, own) for n, v in x[2]}}
+        return searched(x[1], kinds, inner) + [m for _, v in x[2] for m in searched(v, kinds, own)]
+    if k == "in":
+        from .syntax import show
+        a, b = show(x[1], 3), show(x[2], 3)
+        sure = lambda y: not any(n in own and own[n] is None for n in names_in(y))  # noqa: E731
+        if x[1][0] in ("compare", "and", "or", "not", "in", "differs"):
+            out.append(f"{a} is yes or no: `in` looks for a number")
+        elif sure(x[1]) and kinds.many(x[1], own):
+            out.append(f"{a} is a list, and `in` asks about one value: [k in {b} for k = {a}] asks about each")
+        elif sure(x[1]) and kinds.kind(x[1], set(own)) not in ("number", "action"):
+            out.append(f"{a} is a {kinds.kind(x[1], set(own))}: `in` can only look for a number")
+        if sure(x[2]) and not kinds.many(x[2], own):
+            out.append(f"after `in` stands a list, and {b} is not one")
+    return out + [m for y in children(x) for m in searched(y, kinds, own)]
+
+
 def expand_all(decls):
     """every short form of a source into its formula, in place (d["said"]: what stood there); returns [(declaration, message)]"""
     bad = resolve(decls)
     flags = flags_of(decls)
+    kinds = Kinds({d["name"]: d["body"] for d in decls if d["kind"] in ("define", "action") and d.get("body")},
+                  {d["name"]: d.get("params") for d in decls if d["kind"] in ("define", "action") and d.get("body")})
     defined = {d["name"] for d in decls if d["kind"] in ("define", "action") and d.get("name")}
     for d in decls:
         e = Expand(flags)
@@ -371,6 +408,7 @@ def expand_all(decls):
             d["fields"] = dict(d["fields"])
         for where, k, drawn in places(d):
             x = where[k]
+            bad += [(d, m) for m in searched(x, kinds, dict.fromkeys(d.get("params") or ()))]
             where[k] = e.whole(x, env, drawn)
             for n, v, own in writes(x):
                 if n in flags.given and n not in own and not flags.grade(v, {**env, **dict.fromkeys(own, 0)}):

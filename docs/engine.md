@@ -3,8 +3,8 @@
 `engine/` is a Rust program that loads the JSON of a Desmos graph (`Calc.getState()`, or what `hotplot build` writes) and works it
 out without Desmos. It knows nothing of the Hotplot source and nothing of any one graph.
 
-Status, 2026-12-27: values, actions, the ticker, clicks and a window are there. Everything was compared with the real Desmos (v1.13); see
-"What is proven".
+Status, 2026-12-27: values, actions, the ticker, clicks and a window in which graphs are made and changed as in Desmos are there. Values, actions, clicks and pictures were
+compared with the real Desmos (v1.13); see "What is proven".
 
 ## Build and use
 
@@ -13,7 +13,7 @@ cd engine
 cargo build --release -j 6
 cargo test --release
 
-target/release/hotplot-engine run graph.json                    # a window: draws the graph, runs the ticker, takes clicks
+target/release/hotplot-engine run graph.json                    # the window: list, graph, menus, as in Desmos
 target/release/hotplot-engine shot graph.json picture.png       # the same picture into a file
 target/release/hotplot-engine values graph.json                 # every definition with its value
 target/release/hotplot-engine frame graph.json                  # what is on the screen, in order, as JSON
@@ -26,20 +26,39 @@ target/release/hotplot-engine draws graph.json                  # definitions th
 | Option | |
 |---|---|
 | `--size 1000x600` | size of the graph in pixels; a window without it has the proportions the graph was saved with |
-| `--pictures folder` | where downloaded pictures are kept (otherwise `hotplot-pictures` in the system's temporary folder). A picture is downloaded once for each address |
+| `--pictures folder` | where downloaded pictures are kept (otherwise `hotplot-pictures` in the system's temporary folder). A picture is downloaded once for each address; the window opens at once and shows each when it has come |
 | `--json out.json` | `values`, `frame`: for programs; `play`: the values at the end, and `out.name.json` at each `save` |
 | `--each` | `play`: one line for each step with what it wrote |
 | `--slow 1` | `play`: which definitions took the time in ticks of 1 ms and more |
 | `--state new.json` | `play`: the graph as it stands at the end, to be loaded by the engine or by Desmos |
 | `--shot end.png` | `play`, `run`: the picture at the end |
-| `--script s.json` | `run`: do these steps while the window is open, tell the times by scene, close |
+| `--script s.json` | `run`: do these steps while the window is open, tell the times by scene, close. `shot --panel`: do them before the picture is taken |
+| `--panel yes`, `--panel no` | `run`: with the list of the items (as it is without the option) or without it. `--panel` with `shot`: a picture of the whole window, list and all; with `bench`: the times of the list as well |
+| `--names joined` | names in the list as words, *money* for `m_{oney}`, where nothing is typed. Without it (or `index`) with an index, as Desmos shows them |
+| `--window 1200x800` | `shot --panel yes`: the size of the whole window |
+| `--scale 1.25` | `shot`: as on a screen that Windows enlarges to 125% |
 | `--seconds 10` | `run`: close after that time and tell the times |
 | `--runs 5` | `bench`: how often; `shot`: draw it so often and tell how long the graphics card took |
 | `--set values.json` | give names other values first: `{"S_{core}": {"type": 1, "value": 5}}`, `type` as Desmos counts kinds (print.rs) |
+| `--mouse '[["move",400,250],["down"]]'` | `shot`: do this with the mouse first ([same-paper.md](same-paper.md)) |
 | `--partly` | run although the graph uses something the engine doesn't have |
 
-In the window the space bar stops and starts the ticker, Escape closes it. The graph keeps its width; the window decides how much of its height is
-seen.
+### The window
+
+The window is Desmos's calculator: on the left the list, on the right the graph, with the same menus, fields, sliders, tables, keypad, undo and
+settings. What is there and what isn't, feature by feature, is in [same-list.md](same-list.md) (list, menus, files), [same-field.md](same-field.md)
+(formulas, typing, keypad) and [same-paper.md](same-paper.md) (graph and mouse). What Desmos's page leaves to its website works on files:
+
+| | |
+|---|---|
+| Ctrl + S, Ctrl + Shift + S | saves the graph as JSON, as `Calc.getState()` gives it. The first time it asks where: the file the program was started with is never overwritten unasked |
+| Ctrl + O, a file dropped on the window | opens a graph. Changes that aren't saved are asked about first, and when the window is closed, too |
+| Ctrl + Alt + N | an empty graph |
+| Ctrl + / | the list of all these keys |
+
+With `--panel no` there is only the graph, as games are opened: Space stops and starts the ticker, Escape closes the window.
+
+Names are shown as Desmos shows them, `m_{oney}` with an index; with `--names joined` as *money* where nothing is typed.
 
 A script is a list of steps:
 
@@ -53,13 +72,37 @@ A script is a list of steps:
  {"save": "name"}]
 ```
 
-**What it can't do it says.** An unknown function or notation is an error at load, with the item's name. An item that has values but can't be
-drawn (a table), a label with a formula in it, a slider that moves on its own and a picture that can't be had are named too. A mistake that Desmos
+With the list there (`run`, `shot --panel`, `bench --panel`) also these. Places are pixels of the window.
+
+```
+[{"panel": false}, {"width": 300},                      fold it away or bring it back; its width
+ {"scroll": 500}, {"search": "money"},
+ {"fold": "Shop"}, {"fold": "all"}, {"unfold": "all"},  a folder by title or id
+ {"show": "m_{oney}"},                                  the item at the top of the list: by name or id
+ {"whole": "m_{oney}"}, {"hide": "m_{oney}"},           all elements of its long list; its dot clicked
+ {"slide": "m_{oney}", "to": 0.5},                      the knob, from 0 to 1
+ {"press": [500, 300]}, {"press": "Graph Settings"},    a click, at a place or on a button by its name (that of Desmos for screen readers)
+ {"press": "key 7"},                                    a key of the keypad
+ {"hold": [18, 76], "for": 1300}, {"move": [9, 9]},     held down so many milliseconds; the mouse moved there
+ {"mouse": [[500, 300], [540, 300]]},                   pressed at the first place, let go at the last; with "held": true not let go
+ {"key": "ctrl+z", "times": 2}, {"type": "y=x"},        keys; text sign by sign
+ {"paste": "1\t2"}, {"wait": 400},                      text from outside; so many milliseconds pass
+ {"picture": "a"}, {"state": "a"},                      `shot`: writes a.png and a.json (the graph as it would be saved) beside the picture
+ {"wheel": [500, 300, 2]}, {"home": true}]              two steps of the wheel there; the first view
+```
+
+**Functions that call themselves** work as in Desmos: the branch that ends says what kind the function gives, 10,000 calls may be open at once
+(more is undefined), a `with` around the call counts inside, too, and what the function gave for the same numbers is remembered. A list that
+decides whether it ends is worked out element by element. They run on the processor, also in curves and areas.
+
+**What it can't do it says.** An unknown function or notation is an error at load, with the item's name. An item that can't be
+drawn and a picture that can't be had are named too. A mistake that Desmos
 reports as well ("Cannot add a point and a number") is no such error: the definition is in error, as it is there.
 
-Not there: tables, regressions, simulations, points in space, matrices, `stats`, degrees, logarithmic axes, slopes of slopes and of some
-functions (`hypot`, `normalcdf`, `arctan(y,x)`, statistics), clicks on curves, dragging points, zooming, `numberToString`, `directedAngleMarker`,
-`polygonInteriorDirectedAngles`, `polygonInteriorUndirectedAngles`, `distanceThreeD`.
+Not there: simulations, points in space, `numberToString`, `directedAngleMarker`, `polygonInteriorDirectedAngles`,
+`polygonInteriorUndirectedAngles`, `distanceThreeD`. What is known to come out differently is in [same-values.md](same-values.md).
+
+What the window doesn't have is named in the four lists above; sound, Braille and the website's own parts (accounts, sharing) are left out on purpose.
 
 There, and compared: names in Greek letters, `\sum`, `\prod`, `\int`, `n!`, `rgb`, `hsv`, `okhsv`, `oklab`, `oklch`, 55 of the 60 functions Desmos has but
 doesn't list (`hotplot`'s hidden functions), statistics and chances (`quantile`, `corr`, `normalcdf`, `binompdf` ...).
@@ -73,13 +116,33 @@ doesn't list (`hotplot`'s hidden functions), statistics and chances (`quantile`,
 | `run.rs` | works out values; a definition only when something reads it, and again only when something it read has changed |
 | `graph.rs` | items, definitions, who reads what |
 | `num.rs` | numbers |
-| `slope.rs` | `f'(x)` |
+| `slope.rs`, `longer.rs` | slopes; `longer.rs` first writes statistics and distributions out in simpler functions |
+| `fold.rs` | what falls away before names are asked for: `{2>7:q,-1}` |
+| `check.rs`, `complain.rs` | what an item says about itself: mistakes in Desmos's words, names to define |
+| `table.rs`, `fit.rs` | tables; regressions |
+| `things.rs`, `complex.rs` | distributions, tests, matrices; complex numbers |
+| `plots.rs`, `shown.rs` | histograms and the like as data for the paper; what stands below a formula |
+| `versions.rs` | files read and written; t-tests as older files write them |
+| `doc.rs` | the graph's JSON, which is the truth in the window: every change goes through it, the engine loads what comes out; undo and redo |
+| `pool.rs` | memory for small things, many at a time: loading takes a quarter less |
 | `extra.rs`, `colour.rs` | the functions Desmos doesn't list, integrals; `okhsv` and the like |
 | `play.rs` | actions, ticks, clicks, scripts, and the comparison with a run recorded in Desmos |
 | `frame.rs` | what is on the screen, and what a click meets |
 | `curves.rs` | lines and areas given by formulas |
 | `scene.rs`, `words.rs` | from there to triangles: graph paper, shapes, labels |
 | `gpu.rs`, `shader.wgsl`, `window.rs`, `pictures.rs` | the graphics card (wgpu), the window (winit), downloads |
+| `desk.rs` | what the mouse and the keys do in the window; knows nothing of winit, so the tests can use it |
+| `mouse.rs`, `interest.rs`, `labels.rs` | the mouse on the graph; points of interest; labels and boxes with coordinates |
+| `panel.rs` | the list: which rows are seen, the bar above them, what a click meets |
+| `rows.rs`, `below.rs`, `models.rs` | one row; what stands below a formula, and a table's regression; the ready-made kinds of regressions |
+| `menus.rs` | the menus, the settings, the ticker's row, the search |
+| `pen.rs`, `boxes.rs`, `edit.rs` | what they are drawn with; boxes and shadows; plain text that is typed |
+| `formula.rs` | LaTeX as a tree, and back |
+| `maths.rs` | the tree set as Desmos sets it |
+| `field.rs` | a formula that is typed: the cursor in the tree, every key, the mouse |
+| `keypad.rs` | the keypad on the screen |
+| `icons.rs` | the small signs of the buttons |
+| `glyphs.rs` | letters and signs in one picture on the graphics card, so that the whole list is one draw |
 
 Found by asking the API (v1.13), and copied:
 
@@ -108,6 +171,12 @@ Found by asking the API (v1.13), and copied:
   clicked.
 - **Pictures** drawn less than half as large as they are come from a copy halved again and again, the smallest that is still large enough, with the four
   nearest colours: that is how the browser does it, and the only way to get the same pixels.
+- **Dragging points** (`dragMode` AUTO or none): `(a,b)` writes both, `(a,2)` and `(a,f(a))` only a. `(1,2)` can't be dragged, but `P=(1,2)` can, and
+  `(1,2)` with XY too: the numbers are rewritten. Hidden points and those with a condition stay. A clickable point that is moved isn't clicked. What is written
+  has the fewest digits that are right to half a pixel, and keeps to the slider's limits and steps.
+- **Sliders**: every definition that is just a number has one. `min` and `max` count only with `hardMin` and `hardMax`; otherwise it goes from -10 to 10, or as far as
+  the value lies. Without a step the value is rounded to the power of ten nearest to a pixel's worth.
+- **The wheel**: a step makes the view 16/17 as wide, or 17/16, around the mouse. With `userLockedViewport` neither zoom nor moving; points can still be dragged.
 - Labels lie on top of everything. The green `#388c46` is drawn as `#348543`.
 **Random numbers differ from Desmos's.** There they are fixed by the graph's `randomSeed`, the item's id, which draw of the item it is, the
 seed given and, with `includeFunctionParametersInRandomSeed`, the parameters of the function around it. How the number comes from these was
@@ -123,6 +192,7 @@ The tools need Playwright's Chromium and one browser at a time.
 | `record.mjs graph.json script.json run.json` | plays a script in Desmos: what each click hit, what each step wrote, all values at each `save` |
 | `compare.mjs graph.json ref.json`, `compare.mjs graph.json run.json --run` | the engine beside it. Numbers drawn by chance are taken from Desmos, so that all that is computed from them is checked too |
 | `drawn.mjs` | the places, sizes, angles, opacities, masks and order of the pictures Desmos hands to its canvas, beside `frame` |
+| `looks.mjs`, `keys.mjs`, `presses.mjs`, `keypad.mjs` | where Desmos puts the letters of formulas; formula and cursor after every key and mouse press; the keypad's buttons: the tests `looks.json`, `keys.json`, `presses.json`, `keypad.json` |
 | `look.mjs graph.json out --raw` | a screenshot of Desmos and every call to its canvas |
 
 **Runs** (every written value and every click, then all values at the end and in between):
@@ -140,16 +210,16 @@ network within 4e-12 after 60 steps of training.
 **Pictures**: nine states of the game, 1200 x 696, beside Chromium's screenshot: on average 0.4 to 0.8 of 255 off, 0.6 to 1.8% of the pixels by more than 8, 0.01 to 0.3% by more than 32 (edges of masks). The eight
 examples: 0.6 to 1.2 on average; there the letters differ a little, and Desmos's own mark in the corner is counted.
 
-**Small tests**, `cargo test`: 1,560 formulas, 136 graphs with clicks, 52 actions with Desmos's answers; sliders; curves.
+**Small tests**, `cargo test`: 16,296 formulas with everything Desmos says of them ([same-values.md](same-values.md)), 1,560 older ones, 136 graphs with clicks, 52 actions with Desmos's answers; sliders; curves; the list and the window's mouse and
+keys (the 136 graphs with clicks again with the list closed, open and at several widths, at 100, 125 and 150%); 138 rows of clicks and keys in the window, after which
+the graph's JSON is that of Desmos (`window.json`, asked by `tools/window-cases.mjs`).
 
 Known to be different:
 
 - Random numbers (above).
 - Integrals have a method of their own: the last digits differ (`\int_{0}^{1}\frac{1}{\sqrt{x}}dx` is 2, in Desmos 1.9999999928).
 - `okhsv` at the very edge of the colours a screen has: up to 0.5 of 255 in one channel.
-- A label without a place of its own stands to the right of its point, or in the first free place; Desmos chooses by rules that were not found.
-  Coordinates as labels and formulas in labels are written in plain letters.
-- Lines that cross themselves with an opacity below 1 can be darker where they overlap.
+- What is left on the graph paper is in [same-paper.md](same-paper.md): a label may take another of two equally empty places.
 
 ## How fast
 
@@ -169,7 +239,7 @@ is on the screen afterwards.
 | opening a pack of cards | 236 | 0.049 | 3.250 | 1.322 | 1.417 | 44.8 |
 | opening a pack of jokers | 236 | 0.031 | 1.236 | 1.257 | 1.484 | 43.6 |
 
-Loading takes 46 ms. On desmos.com an update of the game takes 90 to 100 ms while a hand is played.
+Loading takes 31 ms (median of 15; 41 before `pool.rs`). In the window every change of a formula loads the graph anew, so that is what a sign typed into a graph this large costs. On desmos.com an update of the game takes 90 to 100 ms while a hand is played.
 
 In the window, one run after another, three runs; the processor's part of a frame is asking what is shown, making the triangles and handing them
 over; the graphics card's part lasts until it reports that it is done.
@@ -190,3 +260,14 @@ over; the graphics card's part lasts until it reports that it is done.
 "median / worst": the median of the three medians, the worst of all. The card's part is an upper bound: two other programs were using the card (91%
 busy when looked at right after). The 772 triangles of a round in 37 calls took it 6 to 7.7 ms then, no matter how large the picture; earlier, with
 the card less busy, the median in the window was 1.5 ms. A picture is drawn only when something on it has changed: at rest that is every 300 ms, during a hand every 11 ms.
+
+**With the list** (`bench --panel`): bringing it up to date takes less than 0.001 ms in the middle; the first time after opening 11 to 14 ms; folded away it costs nothing that can be measured. Only rows in sight are set, and again only when their value is a new one. In the window, one run each of
+three scenes (two of the list folded away), the processor's part of a frame, median in ms (measured with the older, simpler list; not repeated since):
+
+| scene | list folded away | list open | list open on rows that change |
+|---|---|---|---|
+| nothing happens | 0.61, 0.72 | 0.72 | 1.04 |
+| cards picked and put back | 0.38, 0.38 | 0.47 | 0.83 |
+| playing a hand | 0.35, 0.38 | 0.39 | 0.70 |
+
+With rows that change the worst frame of these scenes was 14.8 ms, without them 1.4 ms.

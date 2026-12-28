@@ -18,4 +18,4 @@ hotplot = "hotplot.__main__:main"
 packages = ["hotplot", "hotplot.playground"]
 
 [tool.setuptools.package-data]
-"hotplot.playground" = ["page.html", "examples/*.plot", "examples/pictures/*"]
+"hotplot.playground" = ["*.html", "*.js", "examples/*.plot", "examples/pictures/*"]

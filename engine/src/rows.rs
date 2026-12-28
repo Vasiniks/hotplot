@@ -1,0 +1,1336 @@
+//! One item of the list, written as Desmos writes it. y = 0 is the line above it, its own space begins at 1.
+use crate::curves::Shape;
+use crate::doc::Doc;
+use crate::edit::Line;
+use crate::glyphs::{Face, Icon, Ink};
+use crate::graph::{Graph, Kind};
+use crate::panel::{Edit, Focus, Ui};
+use crate::parse::{Ast, Fun};
+use crate::pen::*;
+use crate::scene::color_of;
+use crate::value::{Ty, Val};
+use serde_json::{json, Value as Json};
+
+/// formulas are written in this size, what they are worth in the second, limits and labels in the third
+pub const MATHS: f32 = 20.24;
+const VALUE: f32 = 17.48;
+pub const SMALL: f32 = 15.2;
+/// how wide the edge with the number and the sign is
+pub const GUTTER: f32 = 38.0;
+/// how much further in the items of a folder stand
+const INDENT: f32 = 20.0;
+
+pub struct Row<'a, 'g> {
+    pub pen: Pen<'g>,
+    pub g: &'a mut Graph,
+    pub doc: &'a Doc,
+    pub ui: &'a mut Ui,
+    pub i: usize,
+    pub id: Id,
+    /// as wide as the list
+    pub w: f32,
+    /// the definitions it shows (false: only whether they are in error)
+    pub used: Vec<(u32, bool)>,
+    /// it has a button that makes the paper fit what it draws
+    pub zoom: bool,
+}
+
+/// what stands in the gutter
+enum Mark {
+    Nothing,
+    Warning,
+    Color(Color, Icon, f32),
+    Hidden,
+    Slider,
+    Action,
+    Fraction(bool),
+}
+
+impl Row<'_, '_> {
+    pub fn json(&self) -> &Json {
+        &self.doc.list[self.i]
+    }
+    fn text(&self, k: &str) -> String {
+        self.json()[k].as_str().unwrap_or("").to_string()
+    }
+    pub fn chosen(&self) -> bool {
+        self.ui.chosen.as_ref() == Some(&self.id)
+    }
+    fn hover(&self, act: &Act) -> bool {
+        self.ui.hover.as_ref() == Some(act)
+    }
+    fn kind(&self) -> &'static str {
+        match self.doc.kind(self.i) {
+            "folder" => "Folder",
+            "text" => "Note",
+            "table" => "Table",
+            "image" => "Image",
+            "simulation" => "Simulation",
+            _ => "Expression",
+        }
+    }
+    fn named(&self, what: &str) -> String {
+        format!("{what}: {} {}", self.kind(), self.i + 1)
+    }
+    fn place(&self, path: &str) -> Place {
+        Place { id: self.id.clone(), path: path.into() }
+    }
+
+    /// writes it; how high it is
+    pub fn write(&mut self) -> f32 {
+        let inside = self.doc.folder(self.i).is_some();
+        let x = if inside { INDENT } else { 0.0 };
+        // what is behind comes first: room is left for it
+        let behind = self.pen.marks.len();
+        let (h, mark) = match self.doc.kind(self.i) {
+            "folder" => (self.folder(), Mark::Nothing),
+            "text" => (self.note(x), Mark::Nothing),
+            "table" => (self.table(x), Mark::Nothing),
+            "image" => (self.image(x), Mark::Nothing),
+            _ => self.formula(x),
+        };
+        let front = self.pen.marks.split_off(behind);
+        let frames: Vec<_> = self.pen.frames.drain(..).collect();
+        self.gutter(h, mark, inside);
+        let by = self.pen.marks.len();
+        self.pen.marks.extend(front);
+        // first the frames of what stands behind (none), then those of the text
+        self.pen.frames.extend(frames.into_iter().map(|(k, f)| (k - behind + by, f)));
+        self.pen.frame(None);
+        self.corner();
+        if self.chosen() {
+            let w = self.w;
+            for at in [[0.0, 0.0, w - 1.0, 2.0], [w - 2.0, 0.0, 1.0, h]] {
+                self.pen.rect(at, BLUE);
+            }
+        }
+        h
+    }
+
+    // ---------------------------------------------------------------- the edge
+
+    fn gutter(&mut self, h: f32, mark: Mark, inside: bool) {
+        let (sel, w, id) = (self.chosen(), self.w, self.id.clone());
+        self.pen.rect([0.0, 0.0, w, h], WHITE);
+        self.pen.rect([0.0, 1.0, GUTTER, h - 1.0], if sel { BLUE } else { grey(238) });
+        if !sel {
+            self.pen.rect([GUTTER - 1.0, 1.0, 1.0, h - 1.0], ink(0.06));
+        }
+        self.pen.rect([0.0, 0.0, w - 1.0, 1.0], EDGE);
+        if self.doc.kind(self.i) == "folder" && self.json()["collapsed"] != true && self.doc.end_of(self.i) > self.i + 1 {
+            self.pen.rect([56.0, 34.0, 1.0, h - 39.0], grey(206));
+        } else if inside {
+            self.pen.rect([56.0, 6.0, 1.0, h - 11.0], grey(206));
+        }
+        let number = (self.i + 1).to_string();
+        self.pen.text(Face::Plain, &number, 10.4, if sel { WHITE } else { ink(0.65) }, 2.0, 2.0 + foot(11.0, 10.4));
+        // hits that were set for the row's own things lie over these
+        let own = std::mem::take(&mut self.pen.hits);
+        let name = format!("{} {}", self.kind(), self.i + 1);
+        self.pen.hit([GUTTER, 0.0, w - GUTTER, h], Act::Row(id.clone()), name);
+        self.pen.hit([0.0, 0.0, GUTTER, h], Act::Grip(id.clone()), "");
+        self.pen.hits.last_mut().unwrap().cursor = Cursor::Grab;
+        let (x, y) = (18.5, 29.0);
+        let hot = [x - 14.5, y - 14.5, 29.0, 29.0];
+        let hidden = self.json()["hidden"] == true;
+        let show = self.named(if self.ui.edit { "Show Options" } else if hidden { "Show" } else { "Hide" });
+        let over = self.hover(&Act::Icon(id.clone(), 0));
+        match self.doc.kind(self.i) {
+            "folder" => {
+                self.outline(x, y, over, sel, hidden);
+                if !hidden {
+                    self.pen.icon(Icon::Folder, 11.44, x, y, if sel { faint(WHITE, 0.9) } else { ink(if over { 0.8 } else { 0.5 }) });
+                }
+                self.pen.hit(hot, Act::Icon(id.clone(), 0), show);
+            }
+            "text" => self.pen.icon(Icon::Quote, 14.56, 18.8, (h + 1.0) / 2.0, faint(if sel { WHITE } else { ink(0.65) }, if sel { 0.6 } else { 0.25 })),
+            "image" => {
+                if hidden {
+                    self.hidden(x, y);
+                } else {
+                    self.pen.disc(x, y, 14.5, WHITE);
+                    if let Some(&which) = self.ui.thumbs.get(self.json()["image_url"].as_str().unwrap_or("")) {
+                        self.pen.mark(x, y, Ink::Thumb { which, size: 29.0 }, WHITE);
+                    }
+                    self.pen.ring(x, y, 14.5, 1.0, ink(0.2));
+                }
+                self.pen.hit(hot, Act::Icon(id.clone(), 0), show);
+            }
+            "table" => {
+                let c = if sel { WHITE } else { ink(0.6) };
+                if self.json()["regression"].is_null() {
+                    self.pen.icon(Icon::Points, 20.0, 18.5, 25.5, if sel { faint(WHITE, 0.75) } else { ink(0.49) });
+                    self.pen.turned(Icon::Slash, 22.5, 18.5, 25.0, 20.0, c);
+                    self.pen.hit([4.0, 12.0, 29.0, 28.0], Act::Regression(id.clone()), "Add Regression");
+                    self.pen.tip("Add Regression");
+                }
+                self.pen.icon(Icon::ZoomIn, 20.0, 18.5, h - 21.0, if sel { faint(WHITE, 0.75) } else { ink(0.49) });
+                self.pen.hit([4.0, h - 35.0, 29.0, 28.0], Act::ZoomFit(id.clone()), "Zoom Fit");
+                self.pen.tip("Zoom Fit");
+            }
+            _ => match mark {
+                Mark::Nothing => {}
+                Mark::Warning => {
+                    self.pen.icon(Icon::Warning, 22.0, 17.7, 24.5, if sel { WHITE } else { rgb(230, 107, 60) });
+                    self.pen.hit(hot, Act::Warning(id.clone()), "Error");
+                }
+                Mark::Hidden => {
+                    self.hidden(x, y);
+                    self.pen.hit(hot, Act::Icon(id.clone(), 0), show);
+                }
+                Mark::Color(c, sign, size) => {
+                    self.colored(x, y, c, if self.ui.edit { None } else { Some((sign, size)) }, over);
+                    self.pen.hit(hot, Act::Icon(id.clone(), 0), show);
+                }
+                Mark::Slider => {
+                    let y = y - 1.0;
+                    let plays = self.json()["slider"]["isPlaying"] == true;
+                    let over = self.hover(&Act::Play(id.clone()));
+                    self.outline(x, y, over, sel, false);
+                    let c = if sel { faint(WHITE, 0.9) } else { ink(if over { 0.8 } else { 0.5 }) };
+                    self.pen.icon(if plays { Icon::Pause } else { Icon::Play }, 10.4, x + if plays { 0.0 } else { 1.5 }, y, c);
+                    let name = self.left();
+                    self.pen.hit(hot, Act::Play(id.clone()), format!("{} {name} Animation", if plays { "Pause" } else { "Play" }));
+                    let c = if sel { WHITE } else { ink(0.65) };
+                    let over = self.hover(&Act::Modes(id.clone()));
+                    self.pen.icon(mode_icon(self.json()), 14.56, 18.5, 58.0, faint(c, if over { 1.0 } else { 0.75 }));
+                    self.pen.hit([6.5, 47.5, 24.0, 24.0], Act::Modes(id.clone()), "Animation Properties");
+                }
+                Mark::Action => {
+                    let over = self.hover(&Act::Run(id.clone()));
+                    self.outline(x, y, over, sel, false);
+                    let c = if sel { faint(WHITE, 0.9) } else { ink(if over { 0.8 } else { 0.5 }) };
+                    self.pen.icon(Icon::Minus, 9.0, x - 2.0, y, c);
+                    self.pen.icon(Icon::ChevronRight, 11.5, x + 3.0, y, c);
+                    self.pen.hit(hot, Act::Run(id.clone()), "Run Action");
+                }
+                Mark::Fraction(on) => {
+                    let act = Act::Put(id.clone(), "displayEvaluationAsFraction", if on { Json::Null } else { json!(true) });
+                    let over = self.hover(&act);
+                    if on {
+                        self.pen.disc(x, y, 14.5, grey(if sel { 255 } else { 68 }));
+                    } else {
+                        self.outline(x, y, over, sel, false);
+                    }
+                    let c = if on { if sel { BLUE } else { WHITE } } else if sel { faint(WHITE, 0.9) } else { ink(if over { 0.8 } else { 0.5 }) };
+                    self.pen.rim([x - 2.5, y - 7.5, 5.0, 6.0], [1.0; 4], 1.0, c);
+                    self.pen.rect([x - 4.0, y, 8.0, 1.0], c);
+                    self.pen.rim([x - 2.5, y + 2.5, 5.0, 6.0], [1.0; 4], 1.0, c);
+                    self.pen.hit(hot, act, "Convert to fraction");
+                    self.pen.tip(if on { "Convert to decimal" } else { "Convert to fraction" });
+                }
+            },
+        }
+        if self.zoom {
+            let act = Act::ZoomFit(id);
+            let c = if sel { WHITE } else { ink(if self.hover(&act) { 0.65 } else { 0.49 }) };
+            self.pen.icon(Icon::ZoomIn, 20.0, 18.5, h - 21.0, c);
+            self.pen.hit([3.5, h - 36.0, 30.0, 30.0], act, "Zoom Fit");
+            self.pen.tip("Zoom Fit");
+        }
+        self.pen.hits.extend(own);
+    }
+    fn outline(&mut self, x: f32, y: f32, over: bool, sel: bool, hidden: bool) {
+        let c = if sel { faint(WHITE, 0.9) } else { ink(if hidden { 0.2 } else if over { 0.8 } else { 0.5 }) };
+        self.pen.ring(x, y, 14.5, 2.0, c);
+    }
+    pub fn hidden(&mut self, x: f32, y: f32) {
+        self.pen.ring(x, y, 14.5, 5.0, grey(214));
+        self.pen.ring(x, y, 14.5, 1.0, ink(0.06));
+    }
+    /// a coloured circle with a sign, or two of which the first is pale
+    pub fn colored(&mut self, x: f32, y: f32, c: Color, sign: Option<(Icon, f32)>, over: bool) {
+        self.pen.disc(x, y, 14.5, c);
+        self.pen.ring(x, y, 14.5, 1.0, ink(0.15));
+        self.pen.ring(x, y, 13.5, 1.0, ink(0.06));
+        let (area, first) = (Icon::ShadeBelow, |s: &mut Self, icon, c: Color| s.pen.mark(x, y, Ink::InCircle { icon }, faint(c, 0.5)));
+        if let Some((icon, size)) = sign {
+            let light = c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11 > 0.85;
+            let c = if light { grey(80) } else { WHITE };
+            // what is filled is pale below its edge
+            match icon {
+                Icon::ShadeLine => first(self, area, c),
+                Icon::Histogram => first(self, Icon::HistogramFilled, c),
+                Icon::Bell if self.json()["cdf"]["show"] == true || self.json()["fill"] == true => first(self, Icon::BellFilled, c),
+                Icon::Polygon | Icon::PolygonDashed | Icon::PolygonDotted if self.json()["fill"] != false => first(self, Icon::PolygonFilled, c),
+                Icon::PolygonFilled => return first(self, icon, c),
+                Icon::Points if self.json()["lines"] == true => self.pen.icon(Icon::LinesSolid, 23.8, x, y, c),
+                _ => {}
+            }
+            if size == 35.0 { self.pen.mark(x, y, Ink::InCircle { icon }, c) } else { self.pen.icon(icon, size, x, y, c) }
+        }
+        if over {
+            self.pen.disc(x, y, 14.5, [1.0, 1.0, 1.0, 0.12]);
+        }
+    }
+
+    /// the cross at the right, or the buttons of the edit mode
+    fn corner(&mut self) {
+        let (w, id) = (self.w, self.id.clone());
+        if !self.ui.edit {
+            let over = self.hover(&Act::Delete(id.clone()));
+            self.pen.icon(Icon::Clear, 18.4, w - 18.5, 17.5, ink(if over { 0.6 } else { 0.2 }));
+            let name = self.named("Delete");
+            self.pen.hit([w - 32.4, 1.0, 30.4, 34.4], Act::Delete(id), name);
+            return;
+        }
+        let y = 27.0;
+        let table = self.can_be_table();
+        let mut one = |x: f32, icon: Icon, act: Act, name: String| {
+            let over = self.ui.hover.as_ref() == Some(&act);
+            self.pen.icon(icon, 20.0, x, y, ink(if over { 0.9 } else { 0.6 }));
+            self.pen.hit([x - 22.0, y - 22.0, 44.0, 44.0], act, name);
+        };
+        let names = ["Delete", "Duplicate", "Create Table"].map(|n| format!("{n}: {} {}", match self.doc.kind(self.i) { "folder" => "Folder", "text" => "Note", "table" => "Table", "image" => "Image", _ => "Expression" }, self.i + 1));
+        let [a, b, c] = names;
+        one(w - 31.0, Icon::Clear, Act::Delete(id.clone()), a);
+        one(w - 77.0, Icon::Duplicate, Act::Duplicate(id.clone()), b);
+        if table {
+            one(w - 123.0, Icon::Table, Act::MakeTable(id), c);
+        }
+    }
+    fn can_be_table(&mut self) -> bool {
+        self.doc.kind(self.i) == "expression" && table_of(self.g, self.i).is_some()
+    }
+
+    // ---------------------------------------------------------------- fields
+
+    /// something that can be typed: its words' corner at (x, y), seen from `x - 2` for `room`; what its hit covers; how high it is, where it ends
+    #[allow(clippy::too_many_arguments)]
+    pub fn field(&mut self, path: &str, latex: &str, size: f32, color: Color, x: f32, y: f32, room: f32, hit: Rect, name: &str) -> [f32; 2] {
+        let place = self.place(path);
+        field(&mut self.pen, self.ui, place, latex, size, color, x, y, room, hit, name)
+    }
+    /// the same with a line below it, 37 wide or more, and what stands there while it is empty
+    #[allow(clippy::too_many_arguments)]
+    fn small(&mut self, path: &str, latex: &str, or: &str, x: f32, y: f32, least: f32, name: &str) -> f32 {
+        let place = self.place(path);
+        small(&mut self.pen, self.ui, place, latex, or, SMALL, x, y, least, 24.2, name)
+    }
+
+    /// how large something is, and how large in the large display
+    pub fn z(&self, usual: f32, large: f32) -> f32 {
+        if self.ui.large { large } else { usual }
+    }
+
+    // ---------------------------------------------------------------- folders, notes, pictures
+
+    fn folder(&mut self) -> f32 {
+        let closed = self.json()["collapsed"] == true;
+        let act = Act::Caret(self.id.clone());
+        let c = if self.hover(&act) { grey(100) } else { grey(148) };
+        self.pen.icon(Icon::CaretDown, 16.72, 56.5, 24.5, c);
+        if closed {
+            // the same triangle, turned
+            self.pen.marks.pop();
+            for k in 0..9 {
+                self.pen.rect([52.0 + k as f32, 16.0 + k as f32 * 0.94, 1.0, 17.0 - k as f32 * 1.88], c);
+            }
+        }
+        let title = self.text("title");
+        let count = self.doc.end_of(self.i) - self.i - 1;
+        let room = self.w - 73.0 - 38.0;
+        let hit = [70.0, 1.0, self.w - 72.0, 42.0];
+        let name = format!("Folder {} has {count} items", self.i + 1);
+        let (size, line) = (self.z(15.84, 17.9), self.z(18.0, 21.0));
+        plain(&mut self.pen, self.ui, self.doc, Place { id: self.id.clone(), path: "title".into() }, &title, "Untitled folder", size, line, 73.0, 16.0, room, hit, &name);
+        let name = self.named(if closed { "Expand" } else { "Collapse" });
+        self.pen.hit([38.0, 1.0, 32.0, 48.0], act, name);
+        self.z(49.0, 52.0)
+    }
+    fn note(&mut self, x: f32) -> f32 {
+        let text = self.text("text");
+        let room = self.w - x - 53.0 - if self.ui.edit { 106.0 } else { 45.0 };
+        let hit = [x + 38.0, 1.0, self.w - x - 40.0, 30.0];
+        let name = self.named("Edit Title");
+        let (size, line) = (self.z(15.84, 17.9), self.z(18.0, 21.0));
+        let at = self.pen.hits.len();
+        let place = self.place("text");
+        let lines = plain(&mut self.pen, self.ui, self.doc, place, &text, "Empty note", size, line, x + 53.0, 16.0, room, hit, &name);
+        let h = line * lines as f32 + 31.0;
+        self.pen.hits[at].at[3] = h - 1.0;
+        h
+    }
+    fn image(&mut self, x: f32) -> f32 {
+        let right = self.w;
+        let name = self.text("name");
+        let room = right - x - 53.0 - 60.0;
+        let wide = self.pen.width(&name, 14.96).min(room - 90.0).max(20.0);
+        let hit = [x + 50.0, 14.0, wide + 6.0, 22.0];
+        let place = self.place("name");
+        plain(&mut self.pen, self.ui, self.doc, place, &name, "Untitled image", 14.96, 17.0, x + 53.0, 17.0, 1e6, hit, "Image Title");
+        let from = x + 53.0 + wide + 13.0;
+        let end = self.pen.line("Change Image", 14.08, ink(0.6), from, 17.0, 16.0);
+        self.pen.rect([from, 31.0, end - from, 1.0], ink(0.6));
+        self.pen.hit([from, 14.0, end - from, 25.0], Act::Picture(self.id.clone()), "Change Image");
+        let half = x + 53.0 + (right - x - 53.0 - 2.0 + 6.8) * 0.585;
+        let mut one = |label: &str, path: &str, or: &str, x: f32, y: f32, room: f32| {
+            let end = self.pen.line(label, 14.08, ink(0.6), x, y, 16.0).max(x + 49.6);
+            let latex = self.text(path);
+            let latex = if latex.is_empty() { or.to_string() } else { latex };
+            let to = self.field(path, &latex, 16.19, ink(0.6), end + 6.0, y - 2.5, room - 60.0, [end, y - 5.0, room - 50.0, 26.0], label.trim_end_matches(':'));
+            if path == "angle" {
+                self.pen.line(if self.doc.head["graph"]["degreeMode"] == true { "°" } else { "rad" }, 14.57, ink(0.6), to[1] + 4.0, y, 16.0);
+            }
+        };
+        let left = x + 53.0;
+        one("Center:", "center", "\\left(0,0\\right)", left, 48.5, half - left);
+        one("Width:", "width", "10", half, 48.5, right - half);
+        one("Angle:", "angle", "0", left, 77.9, half - left);
+        one("Height:", "height", "10", half, 77.9, right - half);
+        one("Opacity:", "opacity", "1", left, 107.3, half - left);
+        143.95
+    }
+
+    // ---------------------------------------------------------------- tables
+
+    fn table(&mut self, x: f32) -> f32 {
+        let (left, top) = (x + 53.0, 16.0);
+        let columns: Vec<Json> = self.json()["columns"].as_array().cloned().unwrap_or_default();
+        let rows = columns.iter().map(|c| c["values"].as_array().map_or(0, |v| { v.iter().rposition(|v| v != "").map_or(0, |k| k + 1) })).max().unwrap_or(0);
+        let rows = rows.max(if let Some(Focus { place, .. }) = &self.ui.focus { if place.id == self.id { cell(&place.path).map_or(0, |c| c.1) } else { 0 } } else { 0 });
+        let w0 = self.w;
+        let seen = w0 - left - 37.0;
+        let mut off = self.ui.sideways.get(&self.id).copied().unwrap_or(0.0);
+        let says = self.g.table_says(self.i);
+        // as high as the highest name
+        let head = columns.iter().map(|c| self.pen.measure(c["latex"].as_str().unwrap_or(""), 17.02).1 + 13.0).fold(42.0, f32::max);
+        // where each row begins, and where the last one ends
+        let mut tops = vec![head];
+        for r in 0..=rows {
+            let high = columns.iter().filter_map(|c| c["values"][r].as_str()).filter(|l| l.contains(['\\', '^', '_'])).map(|l| self.pen.measure(l, 14.72).1 + 13.0).fold(34.0, f32::max);
+            tops.push(tops[r] + high);
+        }
+        let h = tops[rows + 1] + 1.0;
+        // how wide the columns are
+        let mut wide = vec![];
+        let mut full = vec![];
+        for (c, col) in columns.iter().enumerate() {
+            let icon = if c == 0 || col["latex"].as_str().is_none_or(str::is_empty) { 0.0 } else { 34.0 };
+            let mut w = 58.0f32;
+            let shown = self.pen.measure(col["latex"].as_str().unwrap_or(""), 17.02).0;
+            w = w.max(icon + shown + if icon > 0.0 { 25.8 } else { 22.0 });
+            let mut texts = vec![];
+            for r in 0..rows {
+                let t = cell_text(&columns, &says, c, r);
+                w = w.max(self.pen.measure(&t.0, 14.72).0 + 22.0);
+                texts.push(t);
+            }
+            full.push(texts);
+            wide.push(w + 3.0);
+        }
+        let all: f32 = wide.iter().sum::<f32>() + 60.0;
+        let start = left + 15.0;
+        off = off.min((all + 15.0 - seen).max(0.0)).max(0.0);
+        self.pen.frame(Some([left, top, seen, h]));
+        let clear = [1.0, 1.0, 1.0, 0.0];
+        let edge = |last: bool| if last { grey(204) } else { ink(0.2) };
+        let mut at = start - off;
+        for c in 0..=columns.len() {
+            let new = c == columns.len();
+            let w = if new { 60.0 } else { wide[c] };
+            // lines: black below the names and behind the first column
+            let computed = !new && says.get(c).is_some_and(|s| s.computed && s.error.is_none());
+            if computed {
+                self.pen.rect([at, top + head, w, h - head], grey(240));
+            }
+            self.pen.rect([at, top + head - 1.0, w, 1.0], BLACK);
+            for r in 0..rows {
+                self.pen.rect([at, top + tops[r + 1] - 1.0, w, 1.0], edge(false));
+            }
+            if !new {
+                self.pen.rect([at + w - 1.0, top, 1.0, h], if c == 0 { BLACK } else { edge(false) });
+            }
+            let path = |r: usize| if r == 0 { format!("columns/{c}/latex") } else { format!("columns/{c}/values/{}", r - 1) };
+            let col = columns.get(c);
+            let latex = col.and_then(|c| c["latex"].as_str()).unwrap_or("").to_string();
+            let icon = if c == 0 || latex.is_empty() { 0.0 } else { 34.0 };
+            let (mw, _) = self.pen.measure(&latex, 17.02);
+            let room = w - 3.0 - icon;
+            let x0 = if icon > 0.0 { at + 42.0 } else { at + 1.0 + ((room - mw) / 2.0).max(2.0) };
+            self.field(&path(0), &latex, 17.02, BLACK, x0, top + 9.0, room - 4.0, [at + icon, top, w - icon, 42.0], "Column Header");
+            if icon > 0.0 {
+                let col = col.unwrap();
+                let color = col["color"].as_str().and_then(color_of).unwrap_or(BLACK);
+                let (cx, cy) = (at + 20.5, top + 20.5);
+                let wrong = says.get(c).and_then(|s| s.error.clone());
+                if let Some(t) = wrong {
+                    self.pen.icon(Icon::Warning, 22.0, at + 19.5, top + 17.0, rgb(230, 107, 60));
+                    self.pen.hit([cx - 14.5, cy - 14.5, 29.0, 29.0], Act::Wrong(self.id.clone(), t.into()), "Error");
+                } else if col["hidden"] == true { self.hidden(cx, cy) } else {
+                    let lines = col["lines"] == true;
+                    self.colored(cx, cy, color, Some(if lines && col["points"] == false { (Icon::LinesSolid, 35.0) } else { (Icon::Points, 23.8) }), false);
+                }
+                if says.get(c).is_none_or(|s| s.error.is_none()) {
+                    self.pen.hit([cx - 14.5, cy - 14.5, 29.0, 29.0], Act::Icon(self.id.clone(), c), if col["hidden"] == true { "Show Column" } else { "Hide Column" });
+                }
+            }
+            for r in 1..=rows + 1 {
+                let y = top + tops[r - 1];
+                let high = tops[r] - tops[r - 1];
+                if new || computed {
+                    if let Some((text, _)) = full.get(c).and_then(|f| f.get(r - 1)) {
+                        if text.contains("undefined") {
+                            self.pen.middle("undefined", 12.8, ink(0.6), [at, y + (high - 15.0) / 2.0, w - 2.0, 15.0]);
+                            continue;
+                        }
+                        let (tw, th) = self.pen.measure(text, 14.72);
+                        self.pen.maths(text, 14.72, BLACK, at + 1.0 + (w - 3.0 - tw) / 2.0, y + 6.5 + (high - 15.28 - th) / 2.0);
+                    }
+                    continue;
+                }
+                let latex = col.and_then(|c| c["values"][r - 1].as_str()).unwrap_or("").to_string();
+                let (tw, th) = self.pen.measure(&latex, 14.72);
+                let x0 = at + 1.0 + ((w - 3.0 - tw) / 2.0).max(2.0);
+                self.field(&path(r), &latex, 14.72, BLACK, x0, y + 6.5 + (high - 15.28 - th) / 2.0, w - 7.0, [at, y, w, high], "Cell");
+                if let Some(t) = says.get(c).and_then(|s| s.cells.get(r - 1)).and_then(|t| t.clone()) {
+                    self.pen.icon(Icon::Warning, 14.0, at + 13.2, y + high / 2.0 - 1.8, rgb(230, 107, 60));
+                    self.pen.hit([at + 5.0, y + high / 2.0 - 9.0, 16.5, 16.5], Act::Wrong(self.id.clone(), t.into()), "Error");
+                }
+                if self.ui.focused(&self.id, &path(r)) {
+                    self.pen.rim([at, y, w - 1.0, high - 1.0], [0.0; 4], 2.0, BLUE);
+                }
+            }
+            if self.ui.focused(&self.id, &path(0)) {
+                self.pen.rim([at + icon, top, w - 1.0 - icon, 41.0], [0.0; 4], 2.0, BLUE);
+            }
+            at += w;
+        }
+        // fades below and at the right
+        self.pen.fade([left, top + h - 21.0, seen, 21.0], clear, WHITE, 21);
+        if all + 15.0 - off > seen {
+            self.pen.fade_across([left + seen - 20.0, top, 20.0, h], clear, WHITE, 20);
+        }
+        self.pen.frame(None);
+        self.ui.sideways.insert(self.id.clone(), off);
+        if columns.is_empty() || self.json()["regression"].is_null() { top + h + 16.0 } else { top + h + 5.0 + self.regression(left, w0 - 18.0, top + h + 5.0) }
+    }
+    // ---------------------------------------------------------------- formulas
+
+    /// the name before "="
+    fn left(&self) -> String {
+        self.json()["latex"].as_str().and_then(|l| l.split_once('=')).map_or(String::new(), |l| l.0.trim().to_string())
+    }
+
+    fn formula(&mut self, x: f32) -> (f32, Mark) {
+        let i = self.i;
+        let w = self.w;
+        let right = w - 7.0;
+        let left = x + 53.0;
+        let mut said = Said::of(self.g, i, if self.ui.whole.contains(&self.id) { 1000 } else { 15 }, &mut self.used);
+        // while it is typed the field has the word
+        let latex = if self.ui.focused(&self.id, "latex") { self.text("latex") } else { said.formula.clone() };
+        let trouble = trouble(self.g, i, &mut self.used);
+        let end = if self.ui.edit { if self.can_be_table() { w - 146.0 } else { w - 100.0 } } else { w - 38.0 };
+        let hit = [x + 38.0, 1.0, w - x - 40.0, 48.2];
+        let size = self.z(MATHS, 26.4);
+        let at = self.pen.hits.len();
+        let [high, _] = self.field("latex", &latex, size, BLACK, left, 16.0, end - left, hit, "Expression");
+        let main = high.max(size + 4.0) + 24.0;
+        self.pen.hits[at].at[3] = main;
+        let b = 1.0 + main;
+        let blank = self.json()["latex"].as_str().unwrap_or("").trim().is_empty();
+        if let Some(t) = &trouble {
+            if !blank {
+                self.ui.errors.insert(self.id.clone(), t.text.clone());
+                if t.names.is_empty() {
+                    return (b + 6.0, Mark::Warning);
+                }
+                self.add_sliders(left, b - 2.0, &t.names.clone());
+                return (b + 33.0, Mark::Warning);
+            }
+        }
+        self.ui.errors.remove(&self.id);
+        if blank {
+            return (b + 6.0, Mark::Nothing);
+        }
+        if self.g.slider(i).is_some() {
+            let line = self.g.items[i].curve.is_some();
+            let (h, bad) = self.slider(x, b);
+            if bad {
+                return (b + h + 6.0, Mark::Nothing);
+            }
+            let mark = if line { self.mark() } else { Mark::Slider };
+            return (b + h + 6.0, mark);
+        }
+        let mark = match self.plot_sign() {
+            Some((sign, size)) => {
+                self.zoom = !self.ui.edit;
+                if self.json()["hidden"] == true { Mark::Hidden } else { Mark::Color(color(self.g, i, &mut self.used), sign, size) }
+            }
+            None => self.mark(),
+        };
+        let mut y = b;
+        if let Some(c) = self.g.items[i].curve.as_ref().map(|c| c.shape) {
+            if let Some((path, name, or)) = match c {
+                Shape::Polar => Some(("polarDomain", "θ", ["0", "12π"])),
+                Shape::Path => Some(("parametricDomain", "t", ["0", "1"])),
+                _ => None,
+            } {
+                let (min, max) = (format!("{path}/min"), format!("{path}/max"));
+                let get = |s: &Self, k: &str| s.json()[path][k].as_str().or(s.json()["domain"][k].as_str()).unwrap_or("").to_string();
+                let or = if c == Shape::Polar { self.turns() } else { or.map(String::from) };
+                let (a, z) = (get(self, "min"), get(self, "max"));
+                let to = left + self.small(&min, &a, &or[0], left, y, 37.0, "Domain Minimum");
+                let to = self.between(name, to, y);
+                self.small(&max, &z, &or[1], to, y, 37.0, "Domain Maximum");
+                y += 24.2;
+            }
+        }
+        let run = self.on_click(left, right, y);
+        y += run;
+        let names = self.arguments(left, b);
+        if names {
+            y += 15.0;
+        }
+        let domain = y > b && !names;
+        // points can have a label
+        let points = matches!(self.ty(), Some(Ty::Point | Ty::Points)) && !self.ui.edit;
+        if points && run > 0.0 {
+            y += 9.0;
+        }
+        let mut label = 0.0;
+        if points {
+            let on = self.json()["showLabel"] == true;
+            let (box_, size, line) = (self.z(14.08, 17.59), self.z(12.8, 16.0), self.z(15.0, 18.0));
+            self.pen.check(left, y + 2.0, box_, on);
+            let act = Act::Put(self.id.clone(), "showLabel", if on { Json::Null } else { json!(true) });
+            let to = self.pen.line(if on { "Label:" } else { "Label" }, size, ink(0.6), left + box_ + 5.0, y + 1.5, line);
+            self.pen.hit([left, y, to - left, line + 3.0], act, "Label");
+            label = to - left + 8.0;
+            if on {
+                let from = left + self.z(58.95, 71.19);
+                // a field of one line leaves out where the label is broken
+                let text = self.text("label").replace('\n', "");
+                let place = self.place("label");
+                self.pen.rect([from, y + line + 2.0, right - 1.0 - from, 1.0], if self.ui.focused(&self.id, "label") { BLUE } else { grey(187) });
+                plain(&mut self.pen, self.ui, self.doc, place, &text, "", size, line, from + 1.0, y + 1.0, right - from - 4.0, [from, y, right - 1.0 - from, line + 3.0], "Label Text");
+                label = 1e6;
+            }
+        }
+        if self.ui.edit {
+            return (y + 6.0, mark);
+        }
+        if domain && !points && !matches!(said.value, Value::Nothing) {
+            y += 9.0;
+        }
+        if matches!(said.value, Value::Nothing) {
+            use crate::shown::Below;
+            let what = self.g.below(i, if self.ui.whole.contains(&self.id) { 1000 } else { 15 });
+            match &what {
+                Below::Words(t) => said.value = Value::Words(t.clone()),
+                Below::Values(all, n) => said.value = Value::Boxes(all.clone(), *n),
+                _ => {}
+            }
+            if let Some(to) = self.below(what, left, right, y) {
+                return (to + 6.0, mark);
+            }
+        }
+        if let Some(h) = self.values(&said, left, right, y, label, points) {
+            return (h + 6.0, mark);
+        }
+        if points {
+            y += self.z(18.0, 21.0);
+        }
+        let mut unknown: Vec<String> = vec![];
+        for (part, d) in self.g.items[i].parts.clone() {
+            if part == "click" || crate::graph::FORMULA_PARTS.contains(&part) && !matches!(part, "colorLatex" | "fillOpacity") {
+                let l = if part == "click" { self.json()["clickableInfo"]["latex"].as_str() } else { self.json()[part].as_str() }.unwrap_or("").to_string();
+                for n in names_unknown(self.g, d, &l) { if !unknown.contains(&n) { unknown.push(n) } }
+            }
+        }
+        if !unknown.is_empty() {
+            self.add_sliders(left, y + 6.5, &unknown);
+            y += 36.0;
+        }
+        (y + 6.0, mark)
+    }
+    fn ty(&mut self) -> Option<Ty> {
+        let d = self.g.items[self.i].def.filter(|_| self.g.items[self.i].curve.is_none())?;
+        self.g.ready(d);
+        let d = &self.g.defs[d as usize];
+        (d.error.is_none() && d.params.is_none()).then_some(d.ty)
+    }
+    /// from where to where a polar line goes, as the empty fields say
+    fn turns(&mut self) -> [String; 2] {
+        let mut used = vec![];
+        let ends = self.g.round(self.i, &mut used).unwrap_or([0.0, 12.0 * std::f64::consts::PI]);
+        self.used.extend(used.into_iter().map(|d| (d, true)));
+        ends.map(|v| {
+            let n = v / std::f64::consts::PI;
+            match n.round() as i32 {
+                k if k != 0 && (n - k as f64).abs() < 1e-9 => format!("{}\\pi", if k == 1 { String::new() } else { k.to_string() }),
+                _ => {
+                    let t = format!("{v:.*}", (5 - v.abs().max(1e-9).log10().floor().min(5.0) as i32).max(0) as usize);
+                    if t.contains('.') { t.trim_end_matches('0').trim_end_matches('.').to_string() } else { t }
+                }
+            }
+        })
+    }
+
+    fn mark(&mut self) -> Mark {
+        let i = self.i;
+        let e = self.json().clone();
+        let color = color(self.g, i, &mut self.used);
+        let style = |solid: Icon, dashed: Icon, dotted: Icon| match e["lineStyle"].as_str() { Some("DASHED") => dashed, Some("DOTTED") => dotted, _ => solid };
+        let hidden = e["hidden"] == true;
+        if let Some(c) = &self.g.items[i].curve {
+            // a condition fills
+            let area = c.parts.iter().any(|p| p.1 != crate::parse::Cmp::Eq) || c.polar_area;
+            if hidden { return Mark::Hidden }
+            return if area { Mark::Color(color, Icon::ShadeLine, 35.0) } else { Mark::Color(color, style(Icon::Curve, Icon::CurveDashed, Icon::CurveDotted), 35.0) };
+        }
+        let ty = self.ty();
+        match ty {
+            Some(Ty::Point | Ty::Points | Ty::Polygon | Ty::Polygons | Ty::Segment | Ty::Segments) if hidden => Mark::Hidden,
+            Some(Ty::Point) => match self.g.moves(i) {
+                [true, true] => Mark::Color(color, Icon::Move, 19.25),
+                [true, false] => Mark::Color(color, Icon::MoveAcross, 19.25),
+                [false, true] => Mark::Color(color, Icon::MoveUpDown, 19.25),
+                _ => Mark::Color(color, match Some(crate::menus::point_style(&e)) {
+                    Some("OPEN") => Icon::PointOpen, Some("CROSS") => Icon::PointCross, Some("SQUARE") => Icon::PointSquare, Some("PLUS") => Icon::PointPlus,
+                    Some("TRIANGLE") => Icon::PointTriangle, Some("DIAMOND") => Icon::PointDiamond, Some("STAR") => Icon::PointStar, _ => Icon::Point,
+                }, 26.25),
+            },
+            Some(Ty::Points) if e["lines"] == true && e["points"] == false => Mark::Color(color, Icon::LinesSolid, 23.8),
+            Some(Ty::Points) => Mark::Color(color, Icon::Points, 23.8),
+            Some(Ty::Polygon | Ty::Polygons | Ty::Segment | Ty::Segments) if e["lines"] == false => Mark::Color(color, Icon::PolygonFilled, 35.0),
+            Some(Ty::Polygon | Ty::Polygons | Ty::Segment | Ty::Segments) => Mark::Color(color, style(Icon::Polygon, Icon::PolygonDashed, Icon::PolygonDotted), 35.0),
+            Some(Ty::Action) => Mark::Action,
+            Some(Ty::Num | Ty::Nums) => {
+                let d = self.g.items[i].def.unwrap() as usize;
+                let part = is_fraction;
+                if match &self.g.defs[d].val { Val::Num(n) => part(n), Val::Nums(l) => l.iter().any(part), _ => false } { Mark::Fraction(e["displayEvaluationAsFraction"] == true) } else { Mark::Nothing }
+            }
+            _ => Mark::Nothing,
+        }
+    }
+
+    /// "≤ a ≤" behind a small field; where the next one begins
+    fn between(&mut self, name: &str, x: f32, y: f32) -> f32 {
+        let l = self.pen.maths(&format!("\\le {name}\\le"), VALUE, BLACK, x, y + 0.3);
+        x + l.set.end
+    }
+
+    /// how high it is, and whether a limit is in error
+    fn slider(&mut self, x: f32, b: f32) -> (f32, bool) {
+        let s = self.g.slider(self.i).unwrap();
+        self.used.extend(s.used.iter().map(|&d| (d, true)));
+        let id = self.id.clone();
+        let left = x + 53.0;
+        let e = self.json()["slider"].clone();
+        let get = |k: &str| e[k].as_str().unwrap_or("").to_string();
+        let typed = |k: &str| if k == "step" || e[if k == "min" { "hardMin" } else { "hardMax" }] == true { get(k) } else { String::new() };
+        let name = self.left();
+        // a limit nobody can work out
+        let mut unknown = vec![];
+        let bad: Vec<&str> = ["min", "max", "step"].into_iter().filter(|k| {
+            let l = typed(k);
+            if l.trim().is_empty() || l.trim().parse::<f64>().is_ok() {
+                return false;
+            }
+            let n = self.g.beside(&format!("slider {} {k} {l}", self.i), &l);
+            self.g.ready(n);
+            let bad = self.g.defs[n as usize].error.is_some();
+            if bad {
+                unknown.extend(names_unknown(self.g, n, &l));
+            }
+            bad
+        }).collect();
+        let typing = self.ui.focus.as_ref().is_some_and(|f| f.place.id == id);
+        if self.ui.edit || typing || !bad.is_empty() {
+            let y = b - 2.6;
+            let red = |r: &mut Self, k: &str, x: f32, w: f32| if bad.contains(&k) { r.pen.rect([x, y + 22.2, w, 2.0], rgb(224, 61, 56)) };
+            let w = self.small("slider/min", &typed("min"), "", left, y, 37.0, "Slider Minimum");
+            red(self, "min", left, w);
+            let to = self.between(&name, left + w, y);
+            let w = self.small("slider/max", &typed("max"), "", to, y, 37.0, "Slider Maximum");
+            red(self, "max", to, w);
+            let to = self.pen.line("Step:", 13.6, BLACK, to + w + 10.0, y + 3.4, 15.0);
+            let w = self.small("slider/step", &get("step"), "", to, y, 37.0, "Slider Step");
+            red(self, "step", to, w);
+            if unknown.is_empty() {
+                return (21.6, !bad.is_empty());
+            }
+            unknown.dedup();
+            self.add_sliders(left, b + 26.0, &unknown);
+            return (21.6 + 33.0, true);
+        }
+        let show = |v: f64, k: &str| { let t = typed(k); if t.is_empty() || t.parse::<f64>().is_ok() { evaluated(v, 8) } else { t } };
+        let (min, max) = (show(s.from, "min"), show(s.to, "max"));
+        let (low, high) = (self.pen.limit(&min, self.z(12.8, 24.0), ink(0.6)), self.pen.limit(&max, self.z(12.8, 24.0), ink(0.6)));
+        // as high as the higher of them
+        let tall = low.height.max(high.height).max(22.0);
+        let top = b;
+        let b = (top + (tall - 22.0) / 2.0).round();
+        let right = self.w - 2.0;
+        let wide = (low.end + 12.0).max(26.0);
+        self.pen.put(&low, x + 38.0 + (wide - low.end + 4.0) / 2.0, top + (tall - low.height) / 2.0);
+        self.pen.hit([x + 38.0, b - 8.5, wide, 39.0], Act::Limits(id.clone()), format!("Edit \"{name}\" Limits"));
+        let from = x + 38.0 + wide + 7.0;
+        let wide = (high.end + 12.0).max(26.0);
+        self.pen.put(&high, right - wide + (wide - high.end - 4.0) / 2.0, top + (tall - high.height) / 2.0);
+        self.pen.hit([right - wide, b - 8.5, wide, 39.0], Act::Limits(id.clone()), format!("Slider Maximum: {max}"));
+        let to = right - wide - 7.0;
+        let long = to - from;
+        if long > 10.0 {
+            // nowhere to go
+            let pale = if s.to > s.from { 1.0 } else { 0.3 };
+            self.pen.round([from, b + 8.0, long, 6.0], 3.0, ink(0.1 * pale));
+            let part = |v: f64| if s.to > s.from { ((v - s.from) / (s.to - s.from)).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            if let Some(step) = s.step {
+                let count = ((s.to - s.from) / step).floor();
+                let apart = (long as f64 * step / (s.to - s.from)) as f32;
+                if apart >= 6.0 && count < 200.0 {
+                    let first = if e["hardMin"] == true { 0.0 } else { ((s.from / step).ceil() * step - s.from) as f32 / (s.to - s.from) as f32 * long };
+                    let mut at = first;
+                    while at < long - 1.0 {
+                        if at > 1.0 {
+                            self.pen.rect([from + at - 1.0, b + 10.0, 2.0, 2.0], WHITE);
+                        }
+                        at += apart;
+                    }
+                }
+            }
+            if s.from < 0.0 && s.to > 0.0 {
+                self.pen.rect([from + part(0.0) * long - 1.0, b + 10.0, 2.0, 2.0], ink(0.35));
+            }
+            let knob = from + part(s.now) * long;
+            let held = matches!(&self.ui.thumb, Some((t, true)) if *t == id);
+            self.pen.disc(knob, b + 11.0, 11.0, faint(BLUE, 0.35 * pale));
+            self.pen.disc(knob, b + 11.0, if held { 11.0 } else { 2.75 }, faint(BLUE, pale));
+            self.pen.hit([from, b, long, 22.0], Act::Track(id.clone(), from, to), String::new());
+            self.pen.hit([knob - 19.0, b - 8.0, 38.0, 33.0], Act::Knob(id, from, to), format!("\"{name}\""));
+        }
+        (tall, false)
+    }
+
+    fn add_sliders(&mut self, x: f32, y: f32, names: &[String]) {
+        self.pen.line("add slider:", 12.8, ink(0.6), x, y + 7.0, 15.0);
+        let mut at = x + 64.06;
+        let one = names.len() == 1;
+        for n in names.iter().take(4) {
+            let (tw, th) = self.pen.measure(n, 14.72);
+            let w = (tw + 12.0).max(35.0);
+            let act = Act::AddSlider(self.id.clone(), Some(n.as_str().into()));
+            let over = self.hover(&act);
+            let r = [at, y + 1.5, w, 26.0];
+            if one { self.pen.blue_button(r, over) } else { self.pen.button(r, over) }
+            self.pen.maths(n, 14.72, if one { WHITE } else { BLACK }, at + (w - tw) / 2.0, y + 1.5 + (26.0 - th) / 2.0 - 1.0);
+            self.pen.hit(r, act, n.as_str());
+            at += w + 3.0;
+        }
+        if !one {
+            let act = Act::AddSlider(self.id.clone(), None);
+            let r = [at, y + 1.5, 35.0, 26.0];
+            let over = self.hover(&act);
+            self.pen.blue_button(r, over);
+            let w = self.pen.g.width(Face::Upright, "all", 13.6);
+            self.pen.text(Face::Upright, "all", 13.6, WHITE, at + (35.0 - w) / 2.0, y + 1.5 + 17.5);
+            self.pen.hit(r, act, "all");
+        }
+    }
+
+    // ---------------------------------------------------------------- what it is worth
+
+    /// the boxes at the right; `label`: how much of the line is taken; where they end
+    fn values(&mut self, said: &Said, left: f32, right: f32, y: f32, label: f32, points: bool) -> Option<f32> {
+        let value = self.z(VALUE, 22.8);
+        let equals = |r: &mut Self, x: f32, base: f32| {
+            let l = r.pen.maths("=", value, ink(0.55), if points { -0.1 * value } else { 0.0 }, 0.0);
+            for m in r.pen.marks.iter_mut().rev().take(l.set.marks.len()) {
+                (m.x, m.y) = (m.x + x, m.y + base - l.set.foot);
+            }
+        };
+        let words = |r: &mut Self, t: &str, y: f32| {
+            let w = r.pen.width(t, SMALL) + 15.0;
+            let at = [right - w, y - 4.0, w, 25.0];
+            r.pen.round(at, 4.0, grey(245));
+            r.pen.rim(at, [4.0; 4], 1.0, EDGE);
+            r.pen.line(t, SMALL, BLACK, at[0] + 8.0, at[1] + 4.0, 17.0);
+            y + 20.8
+        };
+        let (pad, over, sign) = if points { (4.0, 3.0, self.z(21.06, 26.25)) } else { (6.0, 4.0, self.z(24.56, 30.81)) };
+        if let (Value::Boxes(all, _), true) = (&said.value, self.ui.whole.contains(&self.id)) {
+            let top = if points && label > 0.0 { y + self.z(23.0, 26.0) } else { y - 4.0 };
+            return Some(self.all_values(all, left, right, top, pad, points));
+        }
+        match &said.value {
+            Value::Nothing => None,
+            Value::Words(t) => Some(words(self, t, if label > 1e5 { y + 27.0 } else { y })),
+            Value::Colors(all, n) => {
+                let w = 38.0;
+                let at = [right - w, y - 4.0, w, 38.0];
+                self.pen.round(at, 4.0, grey(245));
+                self.pen.rim(at, [4.0; 4], 1.0, EDGE);
+                let one = 30.0 / all.len() as f32;
+                for (k, c) in all.iter().enumerate() {
+                    self.pen.rect([at[0] + 4.0 + one * k as f32, at[1] + 4.0, one, 30.0], [c[0], c[1], c[2], 0.95 * c[3]]);
+                }
+                let _ = n;
+                Some(y + 34.0)
+            }
+            Value::Boxes(all, count) => {
+                let single = *count == 1 && matches!(self.g.items[self.i].def.map(|d| self.g.defs[d as usize].ty), Some(Ty::Nums | Ty::Points));
+                let pad = if single { 8.0 } else { pad };
+                let shown: Vec<_> = all.iter().map(|t| { let plain = t == "undefined"; let (w, h) = if plain { (self.pen.width(t, SMALL), 17.0) } else if points { let l = self.pen.tuple(t, value, BLACK); (l.end, l.height) } else { self.pen.measure(t, value) }; (t, plain, w + 2.0 * pad, h) }).collect();
+                let high = shown.iter().map(|s| s.3).fold(value + 4.0, f32::max) + if points { 4.0 } else { 6.0 };
+                let wide: f32 = shown.iter().map(|s| s.2 + 4.0).sum::<f32>() - 4.0;
+                let whole = shown.len() == *count && wide + sign <= right - left;
+                // beside the label if there is room
+                let y = if points && (label > 1e5 || !whole || right - wide - sign < left + label) { y + if label > 1e5 { self.z(23.0, 26.0) } else { 23.0 } } else { y - 4.0 };
+                let mut x = if whole { right - wide } else { left + sign };
+                let feet: Vec<f32> = all.iter().map(|t| if t == "undefined" { 0.0 } else { self.pen.foot(t, value) }).collect();
+                let base = y + over + feet.iter().copied().fold(0.0, f32::max);
+                equals(self, x - sign, base);
+                let link = (!whole).then(|| {
+                    let t = format!("{count} element list");
+                    (self.pen.width(&t, SMALL), t)
+                });
+                let stop = link.as_ref().map_or(right, |l| right - 5.0 - l.0);
+                if link.is_some() {
+                    self.pen.frame(Some([left, y - 2.0, stop - left, high + 4.0]));
+                }
+                for (t, plain, w, _) in shown {
+                    if x >= stop {
+                        break;
+                    }
+                    let at = [x, y, w, high];
+                    self.pen.round(at, 4.0, grey(245));
+                    self.pen.rim(at, [4.0; 4], 1.0, EDGE);
+                    if single {
+                        // a list of one is told by its brackets
+                        for (x, from) in [(x + 4.0, 0.0), (x + w - 5.0, -3.0)] {
+                            self.pen.rect([x, y + 5.0, 1.0, high - 10.0], ink(0.345));
+                            for y in [y + 4.0, y + high - 5.0] {
+                                self.pen.rect([x + from, y, 4.0, 1.0], ink(0.345));
+                            }
+                        }
+                    }
+                    if plain { self.pen.line(t, SMALL, BLACK, x + pad, y + (high - 17.0) / 2.0, 17.0); } else {
+                        let l = self.pen.tuple(t, value, BLACK);
+                        self.pen.put(&l, x + pad, y + over);
+                    }
+                    x += w + 4.0;
+                }
+                if let Some((w, t)) = link {
+                    self.pen.fade_across([stop - 12.0, y, 12.0, high], [1.0, 1.0, 1.0, 0.0], WHITE, 12);
+                    self.pen.frame(None);
+                    let from = right - 5.0 - w;
+                    let y = y + self.z(5.2, 8.2);
+                    self.pen.line(&t, SMALL, BLUE, from, y, 17.0);
+                    self.pen.rect([from, y + 15.5, w, 1.0], BLUE);
+                    self.pen.hit([from, y - 5.2, w, high], Act::MoreValues(self.id.clone()), t);
+                }
+                Some(y + high)
+            }
+        }
+    }
+
+    /// every value of a list, in as many lines as they need
+    fn all_values(&mut self, all: &[String], left: f32, right: f32, top: f32, pad: f32, points: bool) -> f32 {
+        let value = self.z(VALUE, 22.8);
+        let high = value + 4.0 + if points { 7.47 } else { 6.0 };
+        let over = if points { 3.0 } else { 4.0 };
+        let (mut x, mut y) = (left + if points { 21.06 } else { 24.56 }, top);
+        self.pen.maths("=", value, ink(0.55), left - if points { 0.1 * value } else { 0.0 }, y + over);
+        for t in all {
+            let plain = t == "undefined";
+            let l = self.pen.tuple(t, value, BLACK);
+            let w = if plain { self.pen.width(t, SMALL) } else { l.end } + 2.0 * pad;
+            if x + w > right && x > left {
+                (x, y) = (left, y + high + 4.0);
+            }
+            let at = [x, y, w, high];
+            self.pen.round(at, 4.0, grey(245));
+            self.pen.rim(at, [4.0; 4], 1.0, EDGE);
+            if plain { self.pen.line(t, SMALL, BLACK, x + pad, y + (high - 17.0) / 2.0, 17.0); } else {
+                self.pen.put(&l, x + pad, y + over);
+            }
+            x += w + 4.0;
+        }
+        self.pen.hit([left, top, right - left, y + high - top], Act::MoreValues(self.id.clone()), "Show Less");
+        y + high
+    }
+}
+
+/// what a cell shows, and whether it was worked out
+fn cell_text(columns: &[Json], says: &[crate::table::ColumnSays], c: usize, r: usize) -> (String, bool) {
+    match says.get(c) {
+        Some(s) if s.computed => (s.shown.get(r).cloned().unwrap_or_default(), true),
+        _ => (columns[c]["values"][r].as_str().unwrap_or("").to_string(), false),
+    }
+}
+
+// ---------------------------------------------------------------- fields, used by the menus as well
+
+/// where it lies in a table: column, row (0 is the name)
+pub fn cell(path: &str) -> Option<(usize, usize)> {
+    let mut p = path.strip_prefix("columns/")?.split('/');
+    let c = p.next()?.parse().ok()?;
+    match p.next()? {
+        "latex" => Some((c, 0)),
+        "values" => Some((c, p.next()?.parse::<usize>().ok()? + 1)),
+        _ => None,
+    }
+}
+pub fn is_name(l: &str) -> bool {
+    crate::parse::split_define(&format!("{l}=1")).is_some_and(|d| d.1.is_none())
+}
+
+/// A formula that can be typed. (x, y): the upper left corner of its words, `room`: how much is seen; how high it is and where it ends.
+#[allow(clippy::too_many_arguments)]
+pub fn field(pen: &mut Pen, ui: &mut Ui, place: Place, latex: &str, size: f32, color: Color, x: f32, y: f32, room: f32, hit: Rect, name: &str) -> [f32; 2] {
+    let mut grip = None;
+    let mut focus = ui.focus.take();
+    let here = focus.as_mut().filter(|f| f.place == place);
+    let ends = match here {
+        Some(Focus { edit: Edit::Maths(f), .. }) => {
+            let l = f.lay(pen.g, size, color, room, ui.blink);
+            for c in &l.chosen {
+                pen.rect([x + c[0], y + c[1], c[2], c[3]], rgb(180, 213, 254));
+            }
+            pen.put(&l.set, x, y);
+            if let Some(c) = l.cursor {
+                pen.rect([x + c[0], y + c[1], c[2].max(1.0), c[3]], BLACK);
+            }
+            if let Some(m) = l.matrix {
+                grip = Some(m);
+            }
+            [l.set.height, x + l.set.end]
+        }
+        _ => {
+            let set = pen.still_with(latex, size, color, room, &place.words());
+            pen.put(&set, x, y);
+            [set.height, x + set.end]
+        }
+    };
+    ui.focus = focus;
+    pen.hit(hit, Act::Field(place.clone(), [x, y], size), name);
+    if let Some(m) = grip {
+        // the cell with the cursor has a line below it, the corner a handle that adds and takes rows and columns
+        let [cx, cy, cw, ch] = m.cell;
+        pen.rect([x + cx, y + cy + ch - 2.0, cw, 2.0], BLUE);
+        let (cx, cy) = (x + m.at[0] + m.at[2] - 4.0, y + m.at[1] + m.at[3] - 2.0);
+        if cx < x + room + 4.0 {
+            let act = Act::Matrix(place, m.rows, m.columns);
+            if ui.hover.as_ref() == Some(&act) || ui.pulled {
+                pen.disc(cx, cy, 9.0, BLUE);
+            } else {
+                pen.disc(cx, cy, 9.0, faint(BLUE, 0.2));
+                pen.disc(cx, cy, 5.0, BLUE);
+            }
+            pen.hit([cx - 11.0, cy - 11.0, 22.0, 22.0], act, "Matrix size");
+        }
+    }
+    ends
+}
+
+/// a small one with a line below it, at least so wide; how wide it is
+#[allow(clippy::too_many_arguments)]
+pub fn small(pen: &mut Pen, ui: &mut Ui, place: Place, latex: &str, or: &str, size: f32, x: f32, y: f32, least: f32, high: f32, name: &str) -> f32 {
+    let focused = ui.focused(&place.id, &place.path);
+    let now = match &ui.focus { Some(Focus { place: p, edit: Edit::Maths(f), .. }) if *p == place => f.latex(), _ => latex.to_string() };
+    let wide = (pen.measure(&now, size).0 + 1.0).max(least);
+    if now.is_empty() && !or.is_empty() {
+        pen.maths(or, 14.44, ink(0.47), x + 2.0, y + 2.8);
+    }
+    field(pen, ui, place, latex, size, BLACK, x + 1.0, y + 1.0, 1e6, [x, y, wide, high], name);
+    pen.rect(if focused { [x, y + high - 2.0, wide, 2.0] } else { [x, y + high - 1.0, wide, 1.0] }, if focused { BLUE } else { ink(0.2) });
+    wide
+}
+
+/// Plain text that can be typed, in lines; how many there are.
+#[allow(clippy::too_many_arguments)]
+pub fn plain(pen: &mut Pen, ui: &mut Ui, _doc: &Doc, place: Place, text: &str, or: &str, size: f32, high: f32, x: f32, y: f32, room: f32, hit: Rect, name: &str) -> usize {
+    let mut focus = ui.focus.take();
+    let on = ui.blink;
+    let note = &*place.path == "text";
+    let mut shown = Line::new(text);
+    let here = focus.as_mut().filter(|f| f.place == place);
+    let focused = here.is_some();
+    let mut scroll = 0.0;
+    let line = match here {
+        Some(Focus { edit: Edit::Plain(l), scroll: s, .. }) => {
+            if !note {
+                l.lay(pen.g, size, high, 1e6);
+                let at = pen.g.width(Face::Plain, &l.text[..l.at], size);
+                *s = s.min(at).max(at + 2.0 - room).max(0.0);
+                scroll = *s;
+            }
+            l
+        }
+        _ => &mut shown,
+    };
+    let (lines, cursor, chosen) = line.lay(pen.g, size, high, if note { room } else { 1e6 });
+    let text = line.text.clone();
+    ui.focus = focus;
+    pen.hit(hit, Act::Field(place, [x - scroll, y], size), name);
+    if text.is_empty() {
+        pen.line(or, size, grey(117), x, y, high);
+    }
+    if !note {
+        pen.frame(Some([x - 1.0, y - 4.0, room + 1.0, high + 8.0]));
+    }
+    for c in chosen {
+        pen.rect([x - scroll + c[0], y + c[1], c[2], high], rgb(180, 213, 254));
+    }
+    let links = if note { links(&text) } else { vec![] };
+    for (k, l) in lines.iter().enumerate() {
+        let top = y + k as f32 * high;
+        let mut at = x - scroll;
+        let mut from = l.0;
+        for (a, b) in links.iter().copied().filter(|r| r.0 < l.1 && r.1 > l.0) {
+            let (a, b) = (a.max(l.0), b.min(l.1));
+            at = pen.line(&text[from..a], size, BLACK, at, top, high);
+            let to = pen.line(&text[a..b], size, BLUE, at, top, high);
+            if !focused {
+                pen.hit([at, top, to - at, high], Act::Link(text[a..b].into()), &text[a..b]);
+            }
+            (at, from) = (to, b);
+        }
+        pen.line(&text[from..l.1.max(from)], size, BLACK, at, top, high);
+    }
+    if focused && on {
+        pen.rect([x - scroll + cursor[0], y + cursor[1], 1.0, high], BLACK);
+    }
+    if !note {
+        pen.frame(None);
+    }
+    lines.len()
+}
+/// where addresses stand in a text
+fn links(text: &str) -> Vec<(usize, usize)> {
+    let mut all = vec![];
+    let mut at = 0;
+    while let Some(k) = ["http://", "https://"].iter().filter_map(|h| text[at..].find(h)).min() {
+        let from = at + k;
+        let end = text[from..].find(char::is_whitespace).map_or(text.len(), |e| from + e);
+        let end = from + text[from..end].trim_end_matches(['.', ',', ')', ';', ':', '!', '?', '"', '\'']).len();
+        all.push((from, end));
+        at = end.max(from + 1);
+    }
+    all
+}
+
+pub fn mode_icon(e: &Json) -> Icon {
+    match e["slider"]["loopMode"].as_str() {
+        Some("LOOP_FORWARD") => Icon::LoopOneWay,
+        Some("PLAY_ONCE") => Icon::PlayOnce,
+        Some("PLAY_INDEFINITELY") => Icon::PlayOn,
+        _ => Icon::LoopBothWays,
+    }
+}
+
+// ---------------------------------------------------------------- what an item says
+
+pub enum Value {
+    Nothing,
+    /// "undefined", "empty list", "3 element list"
+    Words(String),
+    /// numbers and points in LaTeX, and how many there are of them
+    Boxes(Vec<String>, usize),
+    Colors(Vec<Color>, usize),
+}
+/// the formula as it is now, and what it is worth
+pub struct Said {
+    pub formula: String,
+    pub value: Value,
+}
+
+/// a number as Desmos shows what something is worth: `digits` is 12 alone and in lists, 8 in a point, 4 in a list of points
+pub fn evaluated(x: f64, digits: i32) -> String {
+    if !x.is_finite() {
+        return "undefined".into();
+    }
+    if x == 0.0 {
+        return "0".into();
+    }
+    let short = |t: String| if t.contains('.') { t.trim_end_matches('0').trim_end_matches('.').to_string() } else { t };
+    let size = x.abs();
+    let (most, few, least) = match digits { 12 => (1e9, 10, 1e-6), 8 => (1e6, 4, 1e-4), _ => (1e4, 2, 1e-6) };
+    let least = if digits == 12 { least * (1.0 - 1e-9) } else { least };
+    if size > most || size < least {
+        let t = format!("{x:.*e}", few as usize);
+        let (m, e) = t.split_once('e').unwrap();
+        return format!("{}\\times 10^{{{e}}}", short(m.into()));
+    }
+    let e = size.log10().floor() as i32;
+    let places = match digits { 12 => 11 - e, 8 => (8 - e).min(8), _ => 3 - e };
+    short(format!("{x:.*}", places.max(0) as usize))
+}
+/// larger ones Desmos only knows as decimals
+fn is_fraction(n: &crate::num::Num) -> bool {
+    n.d > 1.0 && n.n.abs() * n.d < 1e12
+}
+fn fraction(n: &crate::num::Num) -> String {
+    if is_fraction(n) { format!("{}\\frac{{{}}}{{{}}}", if n.n < 0.0 { "-" } else { "" }, n.n.abs(), n.d) } else { evaluated(n.v(), 12) }
+}
+
+impl Said {
+    /// `most`: how many values of a list are asked for
+    pub fn of(g: &mut Graph, i: usize, most: usize, used: &mut Vec<(u32, bool)>) -> Said {
+        let mut y = Said { formula: g.items[i].json["latex"].as_str().unwrap_or("").to_string(), value: Value::Nothing };
+        let curve = g.items[i].curve.as_ref().and_then(|c| c.parts.first()).map(|p| p.0);
+        let Some(own) = g.items[i].def.or(curve) else { return y };
+        let mut d = own;
+        if curve.is_some() || g.defs[d as usize].params.is_some() {
+            // y=1+1 is worth 2, and so is a function that never changes
+            used.push((d, false));
+            if g.slider(i).is_some() || g.value_shown(i).is_none() {
+                return y;
+            }
+            let Some(n) = g.names.find(&format!("value of item {} ", g.items[i].id)) else { return y };
+            d = n;
+        } else if g.defs[d as usize].item != i {
+            return y;
+        }
+        let k = d as usize;
+        g.ready(d);
+        if g.defs[k].error.is_some() || g.defs[k].params.is_some() || matches!(g.defs[k].ty, Ty::Action | Ty::Conds) {
+            used.push((d, false));
+            return y;
+        }
+        used.push((d, true));
+        g.fresh(d);
+        let def = &g.defs[k];
+        let named = d == own && !g.names.list[k].ends_with(' ');
+        if def.fixed && named || matches!(def.ast.as_deref(), Some(Ast::Slider(_))) {
+            // the value has taken the formula's place
+            let text = crate::print::latex(&def.val);
+            // a list that long is not read, and it would take long to set
+            y.formula = format!("{}={}", g.names.list[k], if text.len() > 2000 { text[..text.char_indices().map(|c| c.0).take_while(|&c| c <= 2000).last().unwrap_or(0)].to_string() } else { text });
+        }
+        if def.failed.is_some() {
+            return y;
+        }
+        let as_fraction = g.items[i].json["displayEvaluationAsFraction"] == true;
+        let plain = def.fixed && named || def.ast.as_deref().is_some_and(literal);
+        let undefined = || Value::Words("undefined".into());
+        let count = |n: usize| Value::Words(if n == 1 { "1 element list".into() } else { format!("{n} element list") });
+        let number = |n: &crate::num::Num| if as_fraction { fraction(n) } else { evaluated(n.v(), 12) };
+        let point = |p: &[crate::num::Num; 2], digits: i32| if p.iter().any(|n| !n.v().is_finite()) { "undefined".to_string() } else { format!("\\left({},{}\\right)", evaluated(p[0].v(), digits), evaluated(p[1].v(), digits)) };
+        y.value = match (def.ty, &def.val) {
+            (Ty::Empty, _) => Value::Words("empty list".into()),
+            (Ty::Cond, Val::Num(n)) => Value::Words(if n.v() == 1.0 { "true" } else { "false" }.into()),
+            (_, Val::Num(n)) if !n.v().is_finite() => undefined(),
+            (_, Val::Num(_) | Val::Point(_)) if plain => Value::Nothing,
+            (_, Val::Num(n)) => Value::Boxes(vec![number(n)], 1),
+            (_, Val::Point(p)) => { let t = point(p, 8); if t == "undefined" { undefined() } else { Value::Boxes(vec![t], 1) } }
+            (_, v @ (Val::Nums(_) | Val::Points(_))) if v.len() == 0 => Value::Words("empty list".into()),
+            (_, Val::Nums(l)) if plain => count(l.len()),
+            (_, Val::Nums(l)) => Value::Boxes(l.iter().take(most).map(number).collect(), l.len()),
+            (_, Val::Points(l)) if plain && l.len() > 30 => Value::Nothing,
+            (_, Val::Points(l)) => Value::Boxes(l.iter().take(most).map(|p| point(p, 4)).collect(), l.len()),
+            (_, Val::Color(c)) => if !named { Value::Nothing } else if c.iter().any(|n| n.v().is_nan()) { undefined() } else { Value::Colors(colors(&def.val), 1) },
+            (_, Val::Colors(l)) if l.is_empty() => Value::Words("empty list".into()),
+            (_, Val::Colors(_)) if !named => undefined(),
+            (_, Val::Colors(l)) => Value::Colors(colors(&def.val), l.len()),
+            _ => Value::Nothing,
+        };
+        y
+    }
+}
+/// nothing to work out: its value is what is written
+fn literal(a: &Ast) -> bool {
+    match a {
+        Ast::Num(_) => true,
+        Ast::Neg(a) => matches!(**a, Ast::Num(_)),
+        Ast::List(l) | Ast::Group(l) | Ast::Fn(Fun::Polygon, l, _) => l.iter().all(literal),
+        _ => false,
+    }
+}
+pub fn colors(v: &Val) -> Vec<Color> {
+    let one = |c: &crate::value::Color| { let [r, g, b] = [0, 1, 2].map(|k| (c[k].v() / 255.0).clamp(0.0, 1.0) as f32); [r, g, b, 1.0] };
+    match v {
+        Val::Color(c) if c.iter().all(|n| !n.v().is_nan()) => vec![one(c)],
+        Val::Colors(l) => l.iter().take(15).map(one).collect(),
+        _ => vec![],
+    }
+}
+
+/// the colour of an item
+pub fn color(g: &mut Graph, i: usize, used: &mut Vec<(u32, bool)>) -> Color {
+    let part = g.items[i].parts.iter().find(|p| p.0 == "colorLatex").map(|p| p.1);
+    if let Some(d) = part {
+        used.push((d, true));
+        if let Some(c) = g.part_value(i, "colorLatex").and_then(|v| colors(&v).first().copied()) {
+            return c;
+        }
+    }
+    g.items[i].json["color"].as_str().and_then(color_of).unwrap_or(BLACK)
+}
+
+pub struct Trouble {
+    pub text: String,
+    /// names that aren't known: they could be sliders
+    pub names: Vec<String>,
+}
+/// what is wrong with an item
+pub fn trouble(g: &mut Graph, i: usize, used: &mut Vec<(u32, bool)>) -> Option<Trouble> {
+    if let Kind::NotYet(what) = g.items[i].kind {
+        // (a list of conditions is a value)
+        if g.items[i].json["type"] != "expression" || matches!(g.value_shown(i), Some((Ty::Conds, _))) {
+            return None;
+        }
+        let says = g.says(i);
+        return Some(match says.error {
+            Some(text) => Trouble { text, names: says.offers },
+            None => Trouble { text: format!("The engine doesn't draw this yet ({what})."), names: vec![] },
+        });
+    }
+    if let Some(d) = g.items[i].def {
+        used.push((d, false));
+    }
+    let says = g.says(i);
+    let mut found = says.error;
+    // (what is wrong with its looks or with a click says nothing: names nobody defines are offered)
+    for (name, d) in g.items[i].parts.clone() {
+        if g.items[i].json["type"] == "expression" && (name == "click" || crate::graph::FORMULA_PARTS.contains(&name)) {
+            continue;
+        }
+        g.ready(d);
+        used.push((d, false));
+        if found.is_none() {
+            found = g.defs[d as usize].error.as_ref().map(|e| e.text.clone());
+        }
+    }
+    Some(Trouble { text: found?, names: says.offers })
+}
+/// names in a formula that nothing defines, in the order they stand there
+fn names_unknown(g: &mut Graph, d: u32, latex: &str) -> Vec<String> {
+    let Some(ast) = g.defs[d as usize].ast.clone() else { return vec![] };
+    let mut all = vec![];
+    let mut bound = std::collections::HashSet::new();
+    crate::graph::names_in(&ast, &mut g.defs[d as usize].params.clone().unwrap_or_default(), &mut bound);
+    ast.walk(&mut |a| if let crate::parse::Ast::Set(n, _) = a { bound.insert(*n); });
+    for n in bound {
+        let def = &g.defs[n as usize];
+        let name = g.names.list[n as usize].clone();
+        if def.ast.is_none() && !def.fixed && def.error.is_none() && !matches!(name.as_str(), "x" | "y" | "t" | "r" | "\\theta") && !name.starts_with("\\dt") && !name.starts_with("\\index") {
+            all.push((latex.find(&name).unwrap_or(usize::MAX), name));
+        }
+    }
+    all.sort();
+    all.into_iter().map(|n| n.1).collect()
+}
+
+/// the columns of the table an item would become
+pub fn table_of(g: &Graph, i: usize) -> Option<(String, String)> {
+    let item = &g.items[i];
+    let latex = item.json["latex"].as_str()?;
+    let c = item.curve.as_ref()?;
+    if c.shape != Shape::Up {
+        return None;
+    }
+    match crate::parse::split_define(latex) {
+        Some((name, Some(p), _)) if p.len() == 1 => Some(("x".into(), format!("{name}\\left(x\\right)"))),
+        Some((name, None, _)) if name != "y" => None,
+        _ if latex.contains(['<', '>']) || latex.contains("\\le") || latex.contains("\\ge") => None,
+        _ => {
+            // (a name alone would be a new one)
+            let body = latex.trim().strip_prefix("y=").unwrap_or(latex).trim();
+            Some(("x".into(), if body == "x" || is_name(body) { format!("1{body}") } else { body.to_string() }))
+        }
+    }
+}

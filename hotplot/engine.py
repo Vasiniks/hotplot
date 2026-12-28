@@ -9,14 +9,31 @@ BUILT = Path(__file__).parents[1] / "engine" / "target" / "release" / ("hotplot-
 running = None                                                # the window that is open: a new one takes its place
 
 
+def close(program):
+    """as if its cross was pressed: a graph with changes asks whether to save them, and stays until that is answered"""
+    if os.name != "nt":
+        return program.terminate()
+    import ctypes
+    from ctypes import wintypes
+    user = ctypes.WinDLL("user32")
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(window, _):
+        owner = wintypes.DWORD()
+        user.GetWindowThreadProcessId(window, ctypes.byref(owner))
+        if owner.value == program.pid and user.IsWindowVisible(window):
+            user.PostMessageW(window, 0x10, 0, 0)             # WM_CLOSE
+        return True
+    user.EnumWindows(each, 0)
+
+
 def show(graph):
     """graph: a file, or the graph itself. Returns None, or what is wrong in words"""
     global running
     if not BUILT.exists():
         return "The engine isn't built yet: cargo build --release in the folder engine"
     if running and running.poll() is None:
-        running.terminate()
-        running.wait()
+        close(running)
     folder = Path(tempfile.gettempdir(), "hotplot-engine")
     folder.mkdir(exist_ok=True)
     if isinstance(graph, dict):

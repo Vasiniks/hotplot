@@ -17,8 +17,9 @@ from ..check import OPTIONS
 from ..fragile import FRAGILE
 from ..functions import about
 from ..signs import GREEK, LETTER, SIGNS
-from ..syntax import BUILTINS, COLORS, WORDS, SourceError
+from ..syntax import BUILTINS, COLORS, OWN, WORDS, SourceError
 from ..tidy import tell_types, tidy
+from . import manual
 
 HERE = Path(__file__).parent
 EXAMPLES = HERE / "examples"
@@ -44,7 +45,7 @@ def compile_text(text):
         except Exception as e:
             traceback.print_exc()
             return {"mistakes": [{"line": None, "text": f"The compiler itself failed ({type(e).__name__}: {e}). That is a bug in Hotplot, not in your program."}]}
-        return {"graph": graph, "places": b.places(graph), "types": b.types(), "said": {d["line"]: w for d, w in b.type_words() if w and d.get("file") == "main.plot"}, "count": len(graph["expressions"]["list"]),
+        return {"graph": graph, "places": b.places(graph), "types": b.types(), "said": b.words_by_line("main.plot"), "parts": b.parts.cards("main.plot"), "count": len(graph["expressions"]["list"]),
                 "hidden": b.hidden, "notes": [re.sub(r"^main\.plot:", "line ", str(m)) for m in b.notes], "warnings": [re.sub(r"^main\.plot:", "line ", str(m)) for m in b.slow if len(graph["expressions"]["list"]) > 300]}
 
 
@@ -105,11 +106,14 @@ def handler(folder, port, under="", base=BaseHTTPRequestHandler, graphs=None):
                 return super().do_GET()
             path = self.path[len(under):].split("?")[0]
             if path == "/":
-                words = json.dumps({"desmos": sorted(BUILTINS), "hidden": sorted(FRAGILE), "about": {n: a["text"] for n, a in about().items() if a["kind"] == "hidden"}, "cards": about(), "options": sorted(OPTIONS | {"lower", "upper", "of", "period"}), "values": sorted(WORDS | set(COLORS)), "letters": LETTER,
+                words = json.dumps({"desmos": sorted({*BUILTINS, *OWN}), "hidden": sorted(FRAGILE), "about": {n: a["text"] for n, a in about().items() if a["kind"] == "hidden"}, "cards": about(), "options": sorted(OPTIONS | {"lower", "upper", "of", "period", "repeat"}), "values": sorted(WORDS | set(COLORS)), "letters": LETTER,
                                     "signs": {**{w: w for w in BUILTINS}, **SIGNS, **GREEK, "infty": "∞"}}, ensure_ascii=False)        # for the colours
                 return self.answer((HERE / "page.html").read_text("utf-8").replace('"WORDS"', words).encode(), "text/html")
             if path == "/tools.js":
                 return self.answer((HERE / "tools.js").read_bytes(), "text/javascript")
+            if re.fullmatch(r"/manual(/[\w-]+)?", path):
+                text = manual.page(path[8:] or "language", under)
+                return self.answer(text.encode(), "text/html") if text else self.answer({"error": "not found"}, code=404)
             if path == "/files":
                 return self.answer(files())
             return self.answer({"error": "not found"}, code=404)

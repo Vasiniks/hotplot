@@ -63,20 +63,38 @@ impl Graph {
     /// a click at a point of the graph: what it landed on (item and element, from 1) and what that did
     pub fn click(&mut self, x: f64, y: f64) -> (Option<(usize, u32)>, Done) {
         let Some((i, index)) = self.hit(x, y) else { return (None, Done { writes: vec![], error: None }) };
+        (Some((i, index)), self.click_on(i, index))
+    }
+    /// a click on an element (from 1) of an item that can be clicked, as `hit` says it
+    pub fn click_on(&mut self, i: usize, index: u32) -> Done {
         let d = self.items[i].parts.iter().find(|p| p.0 == "click").unwrap().1;
         self.now += 1;
         self.set_value(self.index, Val::Num(crate::num::int(index as usize)), Ty::Num);
         let done = self.carry_out(d);
         self.set_value(self.index, Val::Num(crate::num::NAN), Ty::Num);
-        (Some((i, index)), done)
+        done
+    }
+
+    /// the action an item is
+    pub fn run_action(&mut self, d: Name) -> Done {
+        self.now += 1;
+        self.carry_out(d)
     }
 
     /// the graph as it stands: what was written is in its formulas, as Desmos would save it
     pub fn state(&self, loaded: &Json) -> Json {
         let mut out = loaded.clone();
         for (d, def) in self.defs.iter().enumerate() {
+            if self.columns.contains(&(d as u32)) {
+                continue;
+            }
             if let Some(e) = out["expressions"]["list"].get_mut(def.item).filter(|_| def.fixed) {
                 e["latex"] = json!(format!("{}={}", self.names.list[d], latex(&def.val)));
+            }
+        }
+        for (i, item) in self.items.iter().enumerate().filter(|i| i.1.kind == crate::graph::Kind::Table) {
+            for k in 0..item.columns.len() {
+                out["expressions"]["list"][i]["columns"][k] = self.column_json(i, k);
             }
         }
         out
@@ -223,6 +241,8 @@ impl Check {
 #[derive(Default)]
 pub struct Clock {
     pub scenes: Vec<Scene>,
+    /// with the list of the graph's items beside it: how long that takes
+    pub desk: Option<crate::desk::Desk>,
 }
 #[derive(Default)]
 pub struct Scene {
@@ -234,11 +254,25 @@ pub struct Run {
     /// milliseconds: (work, screen)
     pub ticks: Vec<(f64, f64)>,
     pub clicks: Vec<(f64, f64)>,
+    /// the list of the items brought up to date, after ticks and clicks
+    pub lists: Vec<f64>,
     /// time in the graph
     pub played: f64,
 }
 
 impl Clock {
+    /// a step was done: the list after it
+    fn list(&mut self, g: &mut Graph) {
+        let Some(d) = &mut self.desk else { return };
+        let start = Instant::now();
+        d.update(g);
+        let ms = start.elapsed().as_secs_f64() * 1e3;
+        // what a card would have taken
+        d.side().patches.clear();
+        if let Some(r) = self.scenes.last_mut().and_then(|s| s.runs.last_mut()) {
+            r.lists.push(ms);
+        }
+    }
     fn scene(&mut self, name: &str) {
         let at = self.scenes.iter().position(|s| s.name == name).unwrap_or_else(|| {
             self.scenes.push(Scene { name: name.into(), runs: vec![] });
@@ -263,6 +297,15 @@ impl Clock {
             let total = sorted(&|r| vec![r.ticks.iter().chain(&r.clicks).map(|t| t.0 + t.1).sum()]);
             println!("{:12} {:5} {:9.3} {:9.3} {:9.3} {:9.3} {:9.3} {:9.3} {:10.1} {:10.0}", s.name, ticks.len() / s.runs.len(), mid(&ticks), last(&ticks), mid(&work), mid(&screen), mid(&clicks), last(&clicks),
                 mid(&total), mid(&sorted(&|r| vec![r.played])));
+        }
+        if self.desk.is_some() {
+            println!("\nthe list beside the graph, brought up to date after each step");
+            println!("{:12} {:>9} {:>9}", "scene", "median ms", "worst ms");
+            for s in self.scenes.iter().filter(|s| !s.name.is_empty()) {
+                let mut all: Vec<f64> = s.runs.iter().flat_map(|r| r.lists.iter().copied()).collect();
+                all.sort_by(f64::total_cmp);
+                println!("{:12} {:9.3} {:9.3}", s.name, all.get(all.len() / 2).unwrap_or(&0.0), all.last().unwrap_or(&0.0));
+            }
         }
     }
 }
@@ -327,6 +370,9 @@ pub fn play(g: &mut Graph, script: &Json, each: bool, out: Option<&str>, mut clo
                     r.ticks.push((work, g.screen()));
                     r.played += dt;
                 }
+                if let Some(c) = &mut clock {
+                    c.list(g);
+                }
                 one(g, json!({ "tick": dt }), None, done)?;
             }
             if !held && g.eval(&until.unwrap())?.0.num().v() != 1.0 {
@@ -338,6 +384,9 @@ pub fn play(g: &mut Graph, script: &Json, each: bool, out: Option<&str>, mut clo
             let (hit, done) = g.click(p[0], p[1]);
             if let Some(r) = clock.as_mut().and_then(|c| c.scenes.last_mut()).and_then(|s| s.runs.last_mut()) {
                 r.clicks.push((start.elapsed().as_secs_f64() * 1e3, g.screen()));
+            }
+            if let Some(c) = &mut clock {
+                c.list(g);
             }
             one(g, json!({ "click": p }), hit, done)?;
         } else if step["set"].is_object() {
@@ -355,6 +404,10 @@ pub fn play(g: &mut Graph, script: &Json, each: bool, out: Option<&str>, mut clo
             g.set_value(g.dt, Val::Num(crate::num::int(16)), Ty::Num);
             crate::print::values(g, Some(&format!("{}.{name}.json", out.trim_end_matches(".json"))))?;
             g.set_value(g.index, Val::Num(crate::num::NAN), Ty::Num);
+        } else if let Some(d) = clock.as_mut().and_then(|c| c.desk.as_mut()) {
+            if d.step(g, step)?.is_none() {
+                return Err(format!("step {at}: {step} is no step"));
+            }
         } else {
             return Err(format!("step {at}: {step} is no step"));
         }

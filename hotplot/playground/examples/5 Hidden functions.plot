@@ -37,7 +37,7 @@ folder "Lists"
     sorted = elementsAt(numbers, order)
 
     "bars": [polygon((k - 9, -8), (k - 8.2, -8), (k - 8.2, sorted[k] - 8),
-        (k - 9, sorted[k] - 8)) for k in [1...5]]
+        (k - 9, sorted[k] - 8)) for k = [1...5]]
         color: green
 
     largest = argmax(numbers)

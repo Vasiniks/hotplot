@@ -1,4 +1,5 @@
 // Everything on the screen is triangles with a picture on them; plain colours use a white one.
+// width, height, and whether everything comes out in the opposite colours
 @group(0) @binding(0) var<uniform> screen: vec4f;
 @group(1) @binding(0) var picture: texture_2d<f32>;
 @group(1) @binding(1) var how: sampler;
@@ -22,6 +23,9 @@ fn pixel(c: Corner) -> @location(0) vec4f {
         // the frame's edge, as much of the pixel as it covers
         let inside = clamp(min(c.uv, 1.0 - c.uv) * c.size.xy + 0.5, vec2f(0.0), vec2f(1.0));
         color *= inside.x * inside.y;
+    }
+    if (screen.z > 0.0) {
+        color = vec4f(color.a - color.rgb, color.a);
     }
     return color;
 }

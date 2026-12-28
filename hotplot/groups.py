@@ -31,6 +31,9 @@ def apart(d, conds=()):
                 if x["kind"] == "define" else x for x in d["items"]]
     if k == "folder":
         return [{**d, "items": [y for x in d["items"] for y in apart(x)]}]
+    if "show" in (d.get("fields") or {}):                     # show: money > 3
+        conds = (*conds, d["fields"]["show"])
+        d = {**d, "fields": {a: v for a, v in d["fields"].items() if a != "show"}}
     if conds and k == "image":
         fields = dict(d.get("fields") or {})
         fields["center"] = under(conds, fields.get("center") or ("group", [ZERO, ZERO]))

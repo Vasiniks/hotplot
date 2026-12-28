@@ -2,7 +2,8 @@
 //! Only what is shown is worked out: a picture without a center is never asked for its size.
 use crate::graph::{Graph, Kind};
 use crate::num::ONE;
-use crate::value::{Color, Point, Ty, Val};
+use crate::parse::Ast;
+use crate::value::{Color, Point, Thing, Ty, Val};
 use serde_json::{json, Value as Json};
 use std::rc::Rc;
 
@@ -109,7 +110,7 @@ impl Graph {
         if self.items[i].kind == Kind::Image {
             return self.pictures(i, used);
         }
-        if self.items[i].kind != Kind::Formula {
+        if self.items[i].kind != Kind::Formula && self.items[i].curve.is_none() {
             return None;
         }
         if self.items[i].curve.is_some() {
@@ -124,11 +125,12 @@ impl Graph {
             return None;
         }
         used.push(d);                                                          // its kind can change
-        if !matches!(self.defs[d as usize].ty, Ty::Polygon | Ty::Polygons | Ty::Point | Ty::Points) {
+        if !matches!(self.defs[d as usize].ty, Ty::Polygon | Ty::Polygons | Ty::Point | Ty::Points | Ty::Thing(Thing::Complex) | Ty::Things(Thing::Complex)) {
             return None;
         }
         used.clear();
         let (_, v) = self.ask(d, used)?;
+        let v = crate::complex::plainly(v, true);
         let whole = |p: &Corners| !p.is_empty() && p.iter().flatten().all(|n| n.v().is_finite());
         let at = |p: &Point| [p[0].v(), p[1].v()];
         Some(match v {
@@ -261,13 +263,28 @@ impl Graph {
         if let Some((_, i, index)) = nearest {
             return Some(self.pressed(i, index));
         }
+        let view = crate::scene::View::new(self, 1.0);
         // first what is really pointed at: inside, or on a line and 3 pixels beside it; then lines nearby
         for nearby in [false, true] {
             for &i in layer {
-                if !matches!(&self.shown[i], Some(Shown { what: What::Polygons(_), .. })) {
+                if !matches!(&self.shown[i], Some(Shown { what: What::Polygons(_) | What::Curves(_), .. })) {
+                    continue;
+                }
+                if matches!(&self.shown[i], Some(Shown { what: What::Curves(_), .. })) && self.part(i, "click").is_none() {
                     continue;
                 }
                 let width = self.part_number(i, "lineWidth", 0, 2.5);
+                if let Some(Shown { what: What::Curves(all), .. }) = &self.shown[i] {
+                    // its line, or anywhere in its area
+                    let reach = if nearby { REACH } else { width / 2.0 + 3.0 };
+                    let within = |t: &[[f64; 2]; 3]| { let s = [0, 1, 2].map(|k| { let (a, b) = (t[k], t[(k + 1) % 3]); (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) }); s.iter().all(|s| *s >= 0.0) || s.iter().all(|s| *s <= 0.0) };
+                    let on = |d: &crate::curves::Drawn| !nearby && d.area.iter().any(within) || crate::mouse::to_line(&view, &d.lines, view.pixel([x, y])).is_some_and(|b| b.0 <= reach);
+                    let Some(index) = all.iter().rev().find(|d| on(d)).map(|d| d.index) else { continue };
+                    if let Some(found) = self.pressed(i, index) {
+                        return Some(Some(found));
+                    }
+                    continue;
+                }
                 let Some(Shown { what: What::Polygons(all), .. }) = &self.shown[i] else { continue };
                 let e = &self.items[i].json;
                 let (fill, lines) = (e["fill"] != false && !nearby, e["lines"] != false);
@@ -282,6 +299,217 @@ impl Graph {
         None
     }
 
+    // ---------------------------------------------------------------- dragging points
+
+    /// Which coordinates of a point can be dragged, and what that writes. As in Desmos: a coordinate that is the name of a plain number moves
+    /// that; a point of numbers alone moves when it has a name, or when it was told to (`dragMode`).
+    pub fn holds(&self, i: usize) -> Option<Hold> {
+        let item = &self.items[i];
+        let d = item.def.filter(|_| item.kind == Kind::Formula && item.curve.is_none() && !item.hidden && !item.label_only)?;
+        let def = &self.defs[d as usize];
+        if def.ty != Ty::Point || def.params.is_some() {
+            return None;
+        }
+        let mode = item.json["dragMode"].as_str().unwrap_or("AUTO");
+        let may = [matches!(mode, "X" | "XY" | "AUTO"), matches!(mode, "Y" | "XY" | "AUTO")];
+        let literal = |a: &Ast| match a {
+            Ast::Num(_) => true,
+            Ast::Neg(a) => matches!(**a, Ast::Num(_)),
+            _ => false,
+        };
+        let sides = match def.ast.as_deref() {
+            _ if def.fixed => None,
+            Some(Ast::Group(l)) if l.len() == 2 => Some(l),
+            _ => return None,
+        };
+        if sides.is_none_or(|l| l.iter().all(literal)) {
+            let named = !self.names.list[d as usize].ends_with(' ');
+            return (mode != "AUTO" || named).then_some(Hold::Whole(d, may)).filter(|_| may != [false; 2]);
+        }
+        let name = |k: usize| match &sides?[k] {
+            Ast::Name(n) if may[k] && self.plain_number(*n) => Some(*n),
+            _ => None,
+        };
+        let (x, y) = (name(0), name(1));
+        // (a,a): one name goes with the mouse from side to side
+        let y = y.filter(|_| x != y);
+        (x.is_some() || y.is_some()).then_some(Hold::Names([x, y]))
+    }
+
+    /// can a point be moved to the side, and up and down?
+    pub fn moves(&self, i: usize) -> [bool; 2] {
+        match self.holds(i) {
+            Some(Hold::Names(n)) => [n[0].is_some(), n[1].is_some()],
+            Some(Hold::Whole(_, may)) => may,
+            None => [false; 2],
+        }
+    }
+    /// the point that can be dragged under a place, if nothing lies over it
+    pub fn grab(&mut self, x: f64, y: f64) -> Option<usize> {
+        let v = self.viewport;
+        if !(v[0]..=v[1]).contains(&x) || !(v[2]..=v[3]).contains(&y) {
+            return None;
+        }
+        let unit = self.size.0 / (v[1] - v[0]);
+        let mut nearest: Option<(f64, usize)> = None;
+        for i in self.order().into_iter().rev() {
+            self.show(i);
+            match &self.shown[i].as_ref()?.what {
+                What::Pictures(places, mask) if places.iter().any(|p| covers(p, mask.of(p.index), x, y)) => break,
+                What::Points(l) if !(self.items[i].label_only && self.part(i, "click").is_none()) => {
+                    let l = l.clone();
+                    let reach = (self.part_number(i, "pointSize", 0, 8.0) / 2.0).max(REACH) + 0.5;
+                    for (_, p) in l {
+                        let off = (p[0] - x).hypot(p[1] - y) * unit;
+                        if off <= reach && nearest.is_none_or(|n| off < n.0 - 1e-6) {
+                            nearest = Some((off, i));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        nearest.map(|n| n.1).filter(|&i| self.holds(i).is_some())
+    }
+    /// where a point is now
+    pub fn point_at(&mut self, i: usize) -> Option<[f64; 2]> {
+        self.show(i);
+        match &self.shown[i].as_ref()?.what {
+            What::Points(l) => l.first().map(|p| p.1),
+            _ => None,
+        }
+    }
+    /// Put a point somewhere else, as far as it can go there. The numbers get as few digits as half a pixel allows (as Desmos writes them).
+    pub fn drag(&mut self, i: usize, to: [f64; 2]) {
+        let Some(hold) = self.holds(i) else { return };
+        let half = [(self.viewport[1] - self.viewport[0]) / self.size.0 / 2.0, (self.viewport[3] - self.viewport[2]) / self.size.1 / 2.0];
+        let value = |k: usize| short(to[k], half[k]);
+        match hold {
+            Hold::Names(names) => {
+                let mut all = vec![];
+                for (k, n) in names.into_iter().enumerate() {
+                    if let Some(n) = n {
+                        all.push((n, Val::Num(self.fitting(n, value(k)))));
+                    }
+                }
+                self.write(all);
+            }
+            Hold::Whole(d, may) => {
+                let Some(now) = self.point_at(i) else { return };
+                let one = |k: usize| crate::print::literal_or_float(if may[k] { value(k) } else { now[k] });
+                self.write(vec![(d, Val::Point([one(0), one(1)]))]);
+            }
+        }
+    }
+
+    /// a number as the slider of its name takes it
+    fn fitting(&mut self, n: u32, v: f64) -> crate::num::Num {
+        let i = self.defs[n as usize].item;
+        match self.slider(i) {
+            Some(s) => s.fit(v),
+            None => crate::print::literal_or_float(v),
+        }
+    }
+
+    // ---------------------------------------------------------------- sliders
+
+    /// The slider of an item that is just a number. As in Desmos: ends count only when they are hard; else it goes from -10 to 10, or as far as the
+    /// number.
+    pub fn slider(&mut self, i: usize) -> Option<Slider> {
+        let item = self.items.get(i)?;
+        // y=2 and x=2 are lines with a slider; they have no name an action could write
+        let line = item.json["latex"].as_str().filter(|_| item.curve.is_some()).and_then(|l| l.trim().strip_prefix(['x', 'y', 'r'])?.trim_start().strip_prefix('=')?.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
+        let d = match line {
+            Some(_) => u32::MAX,
+            None => item.def.filter(|&d| self.plain_number(d) && !self.names.list[d as usize].ends_with(' '))?,
+        };
+        let now = line.unwrap_or_else(|| { self.fresh(d); self.defs[d as usize].val.num().v() });
+        let mut used = if line.is_some() { vec![] } else { vec![d] };
+        let mut read = |g: &mut Graph, key: &str| -> Option<f64> {
+            let l = g.items[i].json["slider"][key].as_str().filter(|l| !l.trim().is_empty())?.to_string();
+            if let Ok(x) = l.trim().parse() {
+                return Some(x);
+            }
+            let n = g.beside(&format!("slider {i} {key}"), &l);
+            g.fresh(n);
+            used.push(n);
+            let v = g.defs[n as usize].val.num().v();
+            v.is_finite().then_some(v)
+        };
+        let hard = |g: &Graph, key: &str| g.items[i].json["slider"][key] == true;
+        let hard = [hard(self, "hardMin"), hard(self, "hardMax")];
+        let from = if hard[0] { read(self, "min").unwrap_or(-10.0) } else { now.min(-10.0) };
+        let to = if hard[1] { read(self, "max").unwrap_or(10.0) } else { now.max(10.0) };
+        let step = read(self, "step").filter(|s| *s > 0.0);
+        Some(Slider { def: d, now, from, to, hard, step, used })
+    }
+}
+
+pub enum Hold {
+    /// each coordinate has its name, or stays
+    Names([Option<u32>; 2]),
+    /// the point is written as numbers; which of them may change
+    Whole(u32, [bool; 2]),
+}
+
+pub struct Slider {
+    pub def: u32,
+    pub now: f64,
+    pub from: f64,
+    pub to: f64,
+    pub hard: [bool; 2],
+    pub step: Option<f64>,
+    /// what it hangs on
+    pub used: Vec<u32>,
+}
+impl Slider {
+    /// on its steps, between its hard ends
+    pub fn fit(&self, v: f64) -> crate::num::Num {
+        use crate::print::literal_or_float as number;
+        let mut y = number(v);
+        if self.hard[1] && v >= self.to || self.hard[0] && v <= self.from {
+            // an end that is no step counts too
+            y = number(if v >= self.to { self.to } else { self.from });
+        } else if let Some(s) = self.step {
+            let from = if self.hard[0] { number(self.from) } else { crate::num::ZERO };
+            y = y.sub(from).div(number(s)).round().mul(number(s)).add(from);
+        }
+        if self.hard[1] && y.v() > self.to {
+            y = number(self.to);
+        }
+        if self.hard[0] && y.v() < self.from {
+            y = number(self.from);
+        }
+        y
+    }
+    /// the value with the knob at a part (0 to 1) of a track of so many pixels
+    pub fn at(&self, part: f64, pixels: f64) -> crate::num::Num {
+        let v = self.from + (self.to - self.from) * part.clamp(0.0, 1.0);
+        if self.step.is_some() {
+            return self.fit(v);
+        }
+        // as Desmos rounds it: the roundest number within a pixel
+        let v = short(v, (self.to - self.from).abs() / pixels.max(1.0));
+        crate::print::literal_or_float(v.clamp(self.from.min(self.to), self.to.max(self.from)))
+    }
+}
+
+/// the number with the fewest digits that is no further than `half` away
+fn short(v: f64, half: f64) -> f64 {
+    if !v.is_finite() || !(half > 0.0) {
+        return v;
+    }
+    let most = v.abs().max(half).log10().floor() as i32 + 1;
+    for places in -most..=17 {
+        let y = if places > 0 { format!("{v:.*}", places as usize).parse().unwrap_or(v) } else { let p = 10f64.powi(-places); (v / p).round() * p };
+        if (y - v).abs() <= half {
+            return y;
+        }
+    }
+    v
+}
+
+impl Graph {
     // ---------------------------------------------------------------- out
 
     /// everything on the screen, in order, for programs
