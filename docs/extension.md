@@ -25,6 +25,11 @@ Those of VS Code. Of its own: Ctrl+Enter restart, Ctrl+E engine, Alt+Enter show 
 
 Download `hotplot-extension-….zip` from the repository's releases and unzip it. In Chrome open `chrome://extensions`, switch on *Developer mode*, press *Load unpacked* and choose the folder.
 
+## The store page
+
+`extension/store/listing.md` has every text the Chrome Web Store asks for, `privacy.html` the privacy policy, and the pictures lie beside them (`node store/pictures.mjs` takes them again).
+`third-party.txt` names whose work is in the extension: run `node licences.mjs` after a dependency changed.
+
 ## Building
 
 Wants Node 24, Rust with `wasm32-unknown-unknown`, and `cargo install wasm-bindgen-cli --version 0.2.131 --locked`.
