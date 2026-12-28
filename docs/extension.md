@@ -14,6 +14,20 @@ Adds two buttons to the header of desmos.com/calculator.
 - The order of items and their folders are the code's; moving items in Desmos's list is not written back.
 - Programs are kept in the browser, one for each graph. *Save* saves the graph in your Desmos account as always; the program itself stays on this computer (menu, *Download the code*).
 
+## Video and performance
+
+Two buttons at the right side of the engine, below the zoom.
+
+**Video** takes frames of the running graph, of a slider that goes from one value to another, of an action done again and again, or one by one by hand, and writes them as MP4, WebM, GIF, animated PNG, animated WebP, a ZIP of PNGs, or one PNG.
+
+- It doesn't film the screen. For each frame the engine makes one step of 1/(frames a second) and draws it, so none is lost however slow the graph is. The first frame is the graph as it is. It works on a copy: the graph itself stays where it was.
+- A graph with a minimum step between its ticks runs slower by itself than one step for each frame; *Frames a second* begins with the graph's own speed, and a line says so when yours is another.
+- The size may be larger than the window; all frames of one film have the same. Lines and letters grow with the width, so the picture is the same, only sharper.
+- In the strip: arrow keys, Home and End choose, Space plays, Delete deletes. Frames are kept as PNGs until they are deleted or the engine is closed.
+- MP4 is H.264, written by the browser itself (WebCodecs). Where it can't, or not in that size, the panel says so and offers WebM. A GIF has at most 50 frames a second and 255 colours a frame.
+
+**Performance** shows the last five seconds: ticks and frames a second, the time of a tick, of working out and of drawing (median, worst, a line), what was worked out anew, vertices, pictures and their memory, and the definitions that cost the most. Working out happens when a value is asked for, so most of it is asked for by drawing. Closed, nothing is measured.
+
 DesModder works beside it. Use one text mode at a time: either DesModder's or this one.
 
 ## Keys
@@ -50,7 +64,7 @@ npm run e2e -- pictures            a Chromium with the extension on the real des
 | --- | --- |
 | `src/page` | on desmos.com: the buttons, the panels, everything that touches Desmos (`desmos.ts`) |
 | `src/editor` | the window of the editor. `sync.ts` keeps program and graph the same, `intellisense.ts` knows the words, `outline.ts` reads a text without the compiler |
-| `src/engine` | the frame around `engine/web` |
+| `src/engine` | the frame around `engine/web`; `film.ts` and `numbers.ts`, its two panels; `frames.worker.ts` packs frames, `files.worker.ts` and `formats.ts` write the files (with mediabunny and gifenc) |
 | `src/compiler` | the compiler in a worker; what it can be asked: `hotplot/service.py` |
 | `src/shared` | graphs, and the messages between page and frames |
 

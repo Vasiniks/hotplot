@@ -24,7 +24,8 @@ export type FromEditor =
   | { type: 'engine' };
 
 export type ToEngine =
-  | { type: 'start'; graph: Graph; list: boolean }
+  | { type: 'start'; graph: Graph; list: boolean; title: string }
+  | { type: 'title'; title: string }
   | { type: 'load'; graph: Graph }
   | { type: 'list'; on: boolean }
   | { type: 'state'; turn: number }

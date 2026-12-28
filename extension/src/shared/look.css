@@ -1,0 +1,11 @@
+/* the colours of the two looks: the editor's and those of the engine's panels */
+:root {
+  --bar: #181818; --ground: #1f1f1f; --line: #2b2b2b; --text: #ccc; --dim: #9d9d9d; --strong: #fff; --accent: #d8381a;
+  --hover: rgb(90 93 94 / 31%); --chosen: #5a2416; --error: #f14c4c; --warning: #cca700; --info: #3794ff; --menu: #1f1f1f; --menu-line: #454545;
+  color-scheme: dark;
+}
+:root[data-look='light'] {
+  --bar: #f2f2f2; --ground: #fff; --line: #d9d9d9; --text: #333; --dim: #616161; --strong: #222; --accent: #d13c20;
+  --hover: rgb(184 184 184 / 31%); --chosen: #fbe3dc; --error: #d1242f; --warning: #9a6700; --info: #1a85ff; --menu: #fff; --menu-line: #cecece;
+  color-scheme: light;
+}

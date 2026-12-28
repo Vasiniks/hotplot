@@ -1,10 +1,54 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-look="light">
 <head>
 <meta charset="utf-8">
 <title>Hotplot engine</title>
-<style>html, body { height: 100%; margin: 0; overflow: hidden; background: #fff; } canvas { display: block; width: 100%; height: 100%; outline: 0; }</style>
+<link rel="stylesheet" href="panels.css">
 <script type="module" src="engine.js"></script>
 </head>
-<body><canvas id="view" tabindex="0" aria-label="Graph"></canvas></body>
+<body>
+<canvas id="view" tabindex="0" aria-label="Graph"></canvas>
+<div id="tools" role="toolbar" aria-label="Video and performance" aria-orientation="vertical" hidden>
+  <button id="film-button" type="button" title="Video" aria-label="Video" aria-expanded="false" aria-controls="film"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3.5" width="9" height="9" rx="1.5"/><path d="M10.5 7 14.5 4.5v7L10.5 9"/></svg></button>
+  <button id="numbers-button" type="button" title="Performance" aria-label="Performance" aria-expanded="false" aria-controls="numbers"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 13.5h13M3 11l3-4 3 2 4-6"/></svg></button>
+</div>
+<div id="panels">
+  <section id="film" class="panel" aria-labelledby="film-title" hidden>
+    <header><h2 id="film-title">Video</h2><button class="shut" type="button" aria-label="Close" title="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg></button></header>
+    <fieldset id="film-how">
+      <label class="row"><span>Frames from</span>
+        <select id="film-from"><option value="ticks">the running graph</option><option value="slider">a slider</option><option value="action">an action</option><option value="hand">one by one, by hand</option></select></label>
+      <label class="row" data-for="slider"><span>Slider</span><select id="film-slider"></select></label>
+      <div class="row" data-for="slider"><span id="film-way">From, to, step</span><span class="fields" role="group" aria-labelledby="film-way"><input id="film-a" type="number" step="any" aria-label="From"><input id="film-b" type="number" step="any" aria-label="To"><input id="film-step" type="number" step="any" min="0" aria-label="Step"></span></div>
+      <label class="row" data-for="action"><span>Action</span><select id="film-action"></select></label>
+      <label class="row" data-for="ticks action"><span>Frames</span><input id="film-count" type="number" min="1" step="1"></label>
+      <div class="row"><span id="film-size">Size</span><span class="fields" role="group" aria-labelledby="film-size"><input id="film-width" type="number" min="16" step="2" aria-label="Width"><span aria-hidden="true">×</span><input id="film-height" type="number" min="16" step="2" aria-label="Height"></span></div>
+      <label class="row"><span>Frames a second</span><input id="film-fps" type="number" min="0.1" max="240" step="any"></label>
+      <p id="film-own" class="note" hidden></p>
+      <label class="row"><span>Range</span><select id="film-range"><option value="seen">as shown</option><option value="own">my own</option></select></label>
+      <div class="row" data-for="own"><span id="film-x">x from, to</span><span class="fields" role="group" aria-labelledby="film-x"><input id="film-left" type="number" step="any" aria-label="Left"><input id="film-right" type="number" step="any" aria-label="Right"></span></div>
+      <div class="row" data-for="own"><span id="film-y">y from, to</span><span class="fields" role="group" aria-labelledby="film-y"><input id="film-bottom" type="number" step="any" aria-label="Bottom"><input id="film-top" type="number" step="any" aria-label="Top"></span></div>
+    </fieldset>
+    <div class="buttons"><button id="film-take" class="main" type="button">Take frames</button></div>
+    <p id="film-note" class="note" role="status"></p>
+    <div id="film-taken" hidden>
+      <canvas id="film-seen" role="img" aria-label="The chosen frame"></canvas>
+      <div id="film-strip" role="listbox" tabindex="0" aria-label="Frames" aria-orientation="horizontal"><div></div></div>
+      <p id="film-sum" class="note"></p>
+      <div class="buttons"><button id="film-play" type="button">Play</button><button id="film-delete" type="button">Delete frame</button><button id="film-clear" type="button">Delete all</button></div>
+      <hr>
+      <label class="row"><span>Format</span>
+        <select id="film-kind"><option value="mp4">MP4</option><option value="webm">WebM</option><option value="gif">GIF</option><option value="apng">animated PNG</option><option value="webp">animated WebP</option><option value="zip">PNG files in a ZIP</option><option value="png">PNG of the chosen frame</option></select></label>
+      <label class="row"><span>Name</span><input id="film-name" type="text" spellcheck="false" autocomplete="off"></label>
+      <p id="film-why" class="note"></p>
+      <div class="buttons"><button id="film-save" class="main" type="button">Save</button><button id="film-stop" type="button" hidden>Cancel</button><progress id="film-progress" aria-label="Writing" hidden></progress></div>
+      <p class="note"><a id="film-file" hidden></a></p>
+    </div>
+  </section>
+  <section id="numbers" class="panel" aria-labelledby="numbers-title" hidden>
+    <header><h2 id="numbers-title">Performance</h2><button class="shut" type="button" aria-label="Close" title="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg></button></header>
+    <div id="numbers-all"></div>
+  </section>
+</div>
+</body>
 </html>

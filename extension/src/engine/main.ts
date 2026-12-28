@@ -1,11 +1,13 @@
-// The engine's frame: starts it with the page's graph and hands the graph back.
+// The engine's frame: starts it with the page's graph and hands the graph back. The two panels are film.ts and numbers.ts.
 import type { Graph } from '../shared/graph.ts';
 import { byId } from '../shared/graph.ts';
 import { line } from '../shared/line.ts';
 import type { FromEngine, Shown, ToEngine } from '../shared/protocol.ts';
 import { digits, listed } from '../shared/show.ts';
+import { FilmPanel, type Filmed } from './film.ts';
+import { NumbersPanel, type Measured } from './numbers.ts';
 
-interface Running {
+interface Running extends Filmed, Measured {
   state(): string;
   load(state: string): void;
   on_change(f: () => void): void;
@@ -30,10 +32,37 @@ addEventListener('keydown', e => { if (e.key === 's' && (e.ctrlKey || e.metaKey)
 
 const say = await line<FromEngine, ToEngine>(m => void hear(m));
 
+// ---- the panels
+let title = 'graph', film: FilmPanel | null = null, numbers: NumbersPanel | null = null;
+const panels = { film: (on: boolean) => film?.show(on), numbers: (on: boolean) => numbers?.show(on) }, tools = document.getElementById('tools')!;
+function open(name: keyof typeof panels, on: boolean) {
+  const panel = document.getElementById(name)!, button = document.getElementById(`${name}-button`)!;
+  if (panel.hidden !== on) return;
+  panel.hidden = !on; button.setAttribute('aria-expanded', String(on));
+  panels[name](on);
+  if (on) panel.querySelector<HTMLElement>('select, input, button')!.focus(); else button.focus();
+}
+for (const name of Object.keys(panels) as (keyof typeof panels)[]) {
+  const panel = document.getElementById(name)!;
+  document.getElementById(`${name}-button`)!.addEventListener('click', () => open(name, !!panel.hidden));
+  panel.querySelector('.shut')!.addEventListener('click', () => open(name, false));
+  panel.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); open(name, false); } });
+}
+/** they belong to an engine that runs */
+function equip(engine: Running | null) {
+  film?.end();
+  film = engine && new FilmPanel(engine, document.getElementById('view') as HTMLCanvasElement); numbers = engine && new NumbersPanel(engine, () => {});
+  if (film) film.title = title;
+  tools.hidden = !engine;
+}
+const wear = (settings: unknown) => { document.documentElement.dataset.look = (settings as { theme?: string } | undefined)?.theme ?? 'light'; };
+void chrome.storage.local.get('settings').then(all => wear(all.settings));
+chrome.storage.onChanged.addListener((changes, area) => { if (area === 'local' && changes.settings) wear(changes.settings.newValue); });
+
 async function hear(m: ToEngine) {
   if (m.type === 'start') {
-    given = m.graph; read(given);
-    const failed = (why: unknown) => { running = null; clearInterval(stats); say({ type: 'failed', why: String((why as Error)?.message ?? why), graph: given! }); };
+    given = m.graph; read(given); title = m.title;
+    const failed = (why: unknown) => { running = null; clearInterval(stats); equip(null); say({ type: 'failed', why: String((why as Error)?.message ?? why), graph: given! }); };
     try {
       const address = './engine/engine.js', engine = await import(address) as Engine;
       await engine.default();
@@ -41,15 +70,17 @@ async function hear(m: ToEngine) {
       running.on_change(() => { const g = graph(); read(g); say({ type: 'edited', graph: g }); });
       running.on_error(failed);
       stats = window.setInterval(() => { if (running) say({ type: 'stats', ...running.stats() }); }, 1000);
+      equip(running);
       running.focus();
       say({ type: 'started' });
     } catch (e) { failed(e); }
   } else if (m.type === 'load') { given = m.graph; read(given); running?.load(JSON.stringify(m.graph)); }
+  else if (m.type === 'title') { title = m.title; if (film) film.title = title; }
   else if (m.type === 'list') running?.show_list(m.on);
   else if (m.type === 'values') say({ type: 'values', values: running ? values(running, m.ids) : {} });
   else {
     say({ type: 'state', turn: m.turn, graph: graph() });
-    if (m.type === 'stop') { clearInterval(stats); running?.stop(); running = null; }
+    if (m.type === 'stop') { clearInterval(stats); equip(null); running?.stop(); running = null; }
   }
 }
 
