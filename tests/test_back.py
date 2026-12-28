@@ -5,7 +5,7 @@ from hotplot.service import call
 from hotplot.back import Source, write_back
 
 PROGRAM = '''# my game
-number speed = 3          # how fast
+num speed = 3          # how fast
     slider: 0 to 10
 
 "Things"
@@ -53,7 +53,7 @@ class Back(unittest.TestCase):
         return r
 
     def test_value_keeps_its_comment(self):
-        self.expect(lambda g, e: e["src-speed"].update(latex="s_{peed}=4.5"), ("number speed = 3  ", "number speed = 4.5  "))
+        self.expect(lambda g, e: e["src-speed"].update(latex="s_{peed}=4.5"), ("num speed = 3  ", "num speed = 4.5  "))
 
     def test_point_dragged(self):
         self.expect(lambda g, e: e["src-ball"].update(latex=r"b_{all}=\left(s_{peed},-1.25\right)"), ("(speed, 2)", "(speed, -1.25)"))
@@ -74,7 +74,7 @@ class Back(unittest.TestCase):
         self.expect(lambda g, e: next(x for i, x in e.items() if "ring" in i).update(latex="x^{2}+y^{2}=9"), ("y^2 = speed", "y^2 = 9"))
 
     def test_list_becomes_a_number(self):
-        self.expect(lambda g, e: e["src-sizes"].update(latex="s_{izes}=7"), ("list sizes = [1, 2, 3]", "number sizes = 7"))
+        self.expect(lambda g, e: e["src-sizes"].update(latex="s_{izes}=7"), ("list sizes = [1, 2, 3]", "num sizes = 7"))
 
     def test_action(self):
         self.expect(lambda g, e: e["src-faster"].update(latex=r"f_{aster}=s_{peed}\to s_{peed}+2"), ("speed -> speed + 1\n", "speed -> speed + 2\n"))
@@ -89,7 +89,7 @@ class Back(unittest.TestCase):
             g["expressions"]["list"] += [{"type": "expression", "id": "92", "latex": "y=\\sin\\left(x\\right)", "color": "#388c46"}]
         r = self.after(change)
         self.assertEqual(r["left"], [])
-        self.assertIn("number kind = 5\n", r["files"]["main.plot"])
+        self.assertIn("num kind = 5\n", r["files"]["main.plot"])
         self.assertIn("y = sin(x)", r["files"]["main.plot"])
         self.assertEqual(set(r["ids"]), {"91", "92"})
         self.assertEqual(r["ids"]["91"], "src-kind")
@@ -120,7 +120,7 @@ class Back(unittest.TestCase):
                                       {"type": "expression", "id": "4", "folderId": "3", "latex": "P=\\left(a,1\\right)"}]
         r = write_back({"main.plot": ""}, "main.plot", empty, now)
         self.assertEqual(r["left"], [])
-        self.assertEqual(r["files"]["main.plot"].split("\n")[0], "number a = 3")
+        self.assertEqual(r["files"]["main.plot"].split("\n")[0], "num a = 3")
         self.assertIn('folder "More"\n    open: yes\n    point P = (a, 1)\n        show: yes\n', r["files"]["main.plot"])
 
     def test_what_desmos_leaves_out(self):
@@ -171,7 +171,7 @@ class Back(unittest.TestCase):
     def test_a_shape_gets_a_name(self):
         self.assertEqual(self.changed("# a point\n(1, 1)   # here\n    color: red\n", "P=\\left(2,1\\right)"),
                          ("# a point\npoint P = (2, 1)   # here\n    color: red\n    show: yes\n", []))
-        self.assertEqual(self.changed("(1, 1)\n", "a=2"), ("number a = 2\n", []))
+        self.assertEqual(self.changed("(1, 1)\n", "a=2"), ("num a = 2\n", []))
         self.assertEqual(self.changed("y = x\n", "f\\left(x\\right)=x^{2}"), ("fcn f(x) = x^2\n    show: yes\n", []))
         self.assertEqual(self.changed("histogram([1, 2])\n", "a\\to2")[1], [])
 

@@ -1,3 +1,5 @@
+<img src="extension/icons/logo.svg" width="96" height="96" alt="">
+
 # Hotplot
 
 Write Desmos graphs as readable files, and run them fast.
@@ -32,7 +34,7 @@ hotplot-engine run graph.txt
 
 ## Manual
 
-[One page](plugin/skills/hotplot/SKILL.md) has the rules and the way to check a program. It names seven more, one for each subject, and complete examples. [docs/design.md](docs/design.md) says why the language is as it is.
+[One page](plugin/skills/hotplot/SKILL.md) has the rules and the way to check a program. It names seven more, one for each subject, to be opened when needed, and complete examples. [docs/design.md](docs/design.md) says why the language is as it is.
 
 The manual is also a skill for Claude Code, so that Claude writes `.plot` files that work:
 

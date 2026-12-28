@@ -1,24 +1,12 @@
 # Projects and commands
 
-A project is a folder. Only `main.plot` is needed; `import` writes the others.
-
 | File | |
 |---|---|
-| `main.plot`, other `*.plot` | the program. `include "shop.plot"` in main.plot puts a file there: the order of files is the order things are drawn in |
-| `graph.json` | what part of the plane is seen, grid and axes |
+| `main.plot`, other `*.plot` | the program. `include "shop.plot"` puts a file there: their order is the order things are drawn in |
+| `graph.json` | what part of the plane is seen, grid and axes. `"userLockedViewport": true` stops people from moving it |
 | `project.json` | settings: `{"output": "graph.txt"}` is the file `build` writes |
 | `pictures/` | pictures that go into the graph itself |
-| `memory.json` | only after `import`: ids, places and spellings the graph had. Never edit it |
-| `names.txt` | only for `import`: better names and folders. A line is `J_Owned ownedJokers`: the old name, the new one. Renaming in the `.plot` files works as well |
-
-A `graph.json` for a game, without grid and axes. On every screen the width is as it says here; a wide screen cuts off above and below, so leave some room there:
-
-```json
-{"version": 11, "graph": {"viewport": {"xmin": -10, "ymin": -7.5, "xmax": 10, "ymax": 7.5},
- "showGrid": false, "showXAxis": false, "showYAxis": false, "userLockedViewport": true}}
-```
-
-## Commands
+| `memory.json` | after an `import`: ids and spellings the graph had. Never edit it |
 
 ```text
 hotplot check --strict [project]    mistakes, with file and line
@@ -27,22 +15,15 @@ hotplot types [project]             every name with what it is and where it stan
 hotplot explain NAME [project]      a definition and the Desmos formula it becomes
 hotplot tidy FILE ...               standard layout; --types writes the types in, too; --types FOLDER only the types, everywhere
 hotplot import graph.json FOLDER    a graph becomes a project
-hotplot differ a.json b.json        what differs between two graphs (--normal: in what they say, not how it is spelled)
+hotplot differ a.json b.json        what differs between two graphs
 ```
-
-Without a project, the folder you are in is meant.
 
 ## A graph that exists already
 
-Get its state: `copy(JSON.stringify(Calc.getState()))` in the browser's console on desmos.com, then save it as a file and `hotplot import state.json myGraph`.
-Building that project gives back the same graph. Then change the program, never `graph.txt`. Start with `tidy --types` on the folder, and better names.
+1. Get its state: `copy(JSON.stringify(Calc.getState()))` in the browser's console on desmos.com, saved as a file.
+2. `hotplot import state.json myGraph`, then `hotplot tidy --types myGraph`. Building it gives back the same graph.
+3. Rename in the `.plot` files, and change the program there, never in `graph.txt`.
+
+`latex "..."`, `raw "title" (names) = json "{...}"` and options with `json "..."` are what the language has no words for. They stay as they were; rewrite one only if you have to change it.
 
 Putting a graph into Desmos: `Calc.setState(...)` in the console, or paste the program into the Hotplot extension for Chrome.
-
-## What an import can leave
-
-- `latex "..."`: a formula the language has no words for.
-- `raw "title" (names) = json "{...}"`: a whole item, such as a table of Desmos.
-- `parametricDomain: json "{\"min\": \"0\", \"max\": \"3\"}"`: settings that aren't formulas.
-
-They stay as they were. Rewrite one only if you have to change it.

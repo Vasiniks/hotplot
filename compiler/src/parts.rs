@@ -1,4 +1,4 @@
-//! part and sequence (plugin/skills/hotplot/manual/parts.md, happen.md): declarations that are written once and stand for others.
+//! part and sequence (plugin/skills/hotplot/manual/data.md, happen.md): declarations that are written once and stand for others.
 //!
 //! ```text
 //! part button(text, place, does)              button("Buy", (0, -3), buy)
@@ -241,7 +241,7 @@ impl Fill<'_> {
             }
             _ => {}
         }
-        self.fail(format!("a label can only show a name, and {n} is {} here: name it in the part (number shown = {n}) and write ${{shown}}", told(v)))
+        self.fail(format!("a label can only show a name, and {n} is {} here: name it in the part (num shown = {n}) and write ${{shown}}", told(v)))
     }
 
     fn note(&self, s: &str) -> Str {
@@ -345,6 +345,8 @@ pub struct Parts {
     pub sequences: Vec<Decl>,
     /// [(file, line)] of the loops written with `in`
     pub loops: Vec<(Str, usize)>,
+    /// [(file, line, word)] of the types as they were called before
+    pub words: Vec<(Str, usize, Str)>,
     /// the uses with a name, those inside of parts too
     every_use: Vec<Decl>,
     /// a name of a use without a name: (its part, the part's own name)

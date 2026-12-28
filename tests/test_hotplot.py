@@ -473,7 +473,7 @@ class Slow(Folder):
 class Mistakes(Folder):
     def test_what_desmos_cannot_work_out(self):
         """a formula with x in it is a curve: check --strict says so, for the rest it is a note. r may be a value"""
-        text = "number r = 8\nnumber a = x + r\nfcn g(x) = x + 1\ny = x + 2\nr = 2 * theta\nnumbers c = [x^2 for x = [1...3]]\npoint p2 = (cos(t), sin(t))\n"
+        text = "num r = 8\nnum a = x + r\nfcn g(x) = x + 1\ny = x + 2\nr = 2 * theta\nlist c = [x^2 for x = [1...3]]\npoint p2 = (cos(t), sin(t))\n"
         b = compile_project(project(self.dir, main_plot=text))[3]
         self.assertEqual([m.split(":")[1] for m in b.missing_types()], ["2"])
         self.assertTrue(set(b.missing_types()) <= set(map(str, b.notes)))
@@ -498,11 +498,11 @@ class Mistakes(Folder):
 
     def test_yes_no_in_a_list(self):
         """a condition for each picks, as list[list > 1] does; a yes/no name there is said to be a place"""
-        text = "numbers alive = [1, 0, 1]\nnumbers b = %s\n"
+        text = "list alive = [1, 0, 1]\nlist b = %s\n"
         want = self.built(text % "[4, 5, 6][[alive[k] == 1 for k = [1...3]] == 1]")
         self.assertIn("=1\\right]", self.built(text % "[4, 5, 6][alive[k] == 1 for k = [1...3]]")[1]["latex"])
         self.assertEqual(self.built(text % "[4, 5, 6][[alive[k] == 1 for k = [1...3]]]"), want)
-        b = compile_project(project(self.dir, main_plot="numbers bought = [k > 1 for k = [1...3]]\nnumbers b = [4, 5, 6][bought]\nnumbers c = [4, 5, 6][bought == 1]\n"))[3]
+        b = compile_project(project(self.dir, main_plot="list bought = [k > 1 for k = [1...3]]\nlist b = [4, 5, 6][bought]\nlist c = [4, 5, 6][bought == 1]\n"))[3]
         self.assertEqual([m.split(":")[1] for m in b.missing_types()], ["2"])
 
     def test_long_formulas(self):
@@ -547,13 +547,13 @@ class Mistakes(Folder):
             ("abc = 1\naction go\n    abc", 2, "abc is a value, not an action"),
             ("abc = (1", 1, "( is never closed"), ("f(x) = tanhx", 1, "write tanh(x)"), ("sum = 3", 1, "'sum' is a word of the language"), ("abc = 2\nb = 2random(max(abc) - 1\nc = 3\nd = (1, 2)", 2, "random( is never closed: there is a ) missing"),
             ("abc = if 1 then 2", 1, "a condition compares"),
-            ("points abc = [(1, 2), (3, 4)]\npoints abc\n    color: red", 2, "needs its value behind it"),
+            ("list abc = [(1, 2), (3, 4)]\npoints abc\n    color: red", 2, "needs its value behind it"),
             ("var abc = 1\naction go =\n    if abc == 1\n        then if abc > 0\n            then abc -> 2\n        else\n            abc -> 3", 6, "could belong to either if"),
             ("var abc = 1\naction go =\n    if abc == 1\n        then if abc > 0 then abc -> 2\n        else abc -> 3", 5, "could belong to either if"),
             ("var abc = 1\naction go =\n    if abc == 1 then if abc > 0 then abc -> 2\n    else abc -> 3", 3, "could belong to either if"),
             ("abc = [1, 2]\nbcd = sum(abc)", 2, "write total(list)"),
-            ("number y = 3", 1, "y means something to Desmos"), ("point x = (1, 2)", 1, "x means something to Desmos"),
-            ("abc = 1\nnumber bcd = " + "+".join(["1"] * 3000), 2, "this formula is too long"),
+            ("num y = 3", 1, "y means something to Desmos"), ("point x = (1, 2)", 1, "x means something to Desmos"),
+            ("abc = 1\nnum bcd = " + "+".join(["1"] * 3000), 2, "this formula is too long"),
             ("abc = if 1 == 1 then if 2 == 2 then 3 else 4", 1, "needs brackets"),
             ("abc = 1 = 2", 1, "use == to compare"),
             ("var abc = 1\naction go\n    if abc == 1\n    abc -> 2", 3, "needs something indented"),
@@ -585,7 +585,7 @@ class Mistakes(Folder):
             ("abc = if mony then 2", 1, "nothing is called mony"),
             ("var on = no\naction go\n    on -> 2", 2, "on is a yes/no value"),
             ("abc = 1 and 2 > 1", 1, "1 is not a yes/no value"),
-            ("table = 1", 1, "'table' is a word of the language"), ("var a = 1\naction draw = a -> 2", 2, "'draw' is a word of the language"), ("number image = 2", 1, "'image' is a word of the language"),
+            ("table = 1", 1, "'table' is a word of the language"), ("var a = 1\naction draw = a -> 2", 2, "'draw' is a word of the language"), ("num image = 2", 1, "'image' is a word of the language"),
             ("folder = 2", 1, "'folder' is a word of the language"), ("q = [k for k = [1...5] if k > 2]", 1, "a loop has no `if`: pick from the list, list[list > 2]"),
         ):
             with self.subTest(text=text):
@@ -766,24 +766,39 @@ class Language(Folder):
     def test_types_in_front(self):
         from hotplot.tidy import tell_types, tidy
         bare = "T = (1, 2)\nw = [1, 2]\nsize = 3\nvar b = size / 2\nf(x) = 2 * x\npile = []\ngo = b -> 1\nc = rgb(1, 2, 3)\nm = max(1, w)\nis1 = w == 1\n"
-        said = "point T = (1, 2)\nnumbers w = [1, 2]\nnumber size = 3\nvar b = size / 2\nfcn f(x) = 2 * x\nlist pile = []\naction go = b -> 1\ncolor c = rgb(1, 2, 3)\n" \
-               "numbers m = max(1, w)\nnumbers is1 = w == 1\n"
+        said = "point T = (1, 2)\nlist w = [1, 2]\nnum size = 3\nvar b = size / 2\nfcn f(x) = 2 * x\nlist pile = []\naction go = b -> 1\ncolor c = rgb(1, 2, 3)\n" \
+               "list m = max(1, w)\nlist is1 = w == 1\n"
         self.assertEqual(tell_types(bare, True), said)
         self.assertEqual(tell_types(said, False), bare)
         self.assertEqual(tidy(said), said)
         self.assertEqual(self.built(bare), self.built(said))
-        for text, says in (("point a = 3", "write number"), ("number a = [1, 2]", "write numbers"), ("action a = 3", "write number"), ("number f(q) = q", "write fcn")):
+        for text, says in (("point a = 3", "write num"), ("num a = [1, 2]", "write list"), ("action a = 3", "write num"), ("num f(q) = q", "write fcn")):
             with self.assertRaises(SystemExit) as e:
                 self.built(text)
             self.assertIn(says, str(e.exception))
         self.built("number = 3\npoint = (number, 1)")          # they are still names, too
 
     def test_strict(self):
-        bare = "a = 1\nT = (1, 2)\nf(x) = 2 * x\ngo = a -> 2\nvar b = 3\nnumber c = 4\naction stop\n    a -> 1\nenum mode\n    on\n    off\ny = x\n"
+        bare = "a = 1\nT = (1, 2)\nf(x) = 2 * x\ngo = a -> 2\nvar b = 3\nnum c = 4\naction stop\n    a -> 1\nenum mode\n    on\n    off\ny = x\n"
         b = compile_project(project(self.dir, main_plot=bare))[3]
-        self.assertEqual([m.split("write ")[1] for m in b.missing_types()], ["number a", "point T", "fcn f", "action go"])
+        self.assertEqual([m.split("write ")[1] for m in b.missing_types()], ["num a", "point T", "fcn f", "action go"])
         from hotplot.tidy import tell_types
         self.assertEqual(compile_project(project(self.dir, main_plot=tell_types(bare, True)))[3].missing_types(), [])
+
+    def test_types_as_they_were_called(self):
+        """number, numbers, points ... are read, tidy writes num and list, and check --strict asks for them"""
+        from pathlib import Path
+        from hotplot.tidy import tidy, types_into
+        old = 'number a = 1  # one\nnumbers b = [1, 2]\n\nfolder "f"\n    points p = [(1, 2)]\n        show: yes\n\n    colors c = [red]\n    shapes s = [polygon((0, 0), (1, 0), (1, 1))]\n\nnumber(q) = q\npoints2 = number(3)\n'
+        new = old.replace("number a", "num a").replace("numbers b", "list b").replace("points p", "list p").replace("colors c", "list c").replace("shapes s", "list s")
+        self.assertEqual(tidy(old), new)
+        self.assertEqual(self.built(old), self.built(new))
+        b = compile_project(project(self.dir, main_plot=old))[3]
+        self.assertEqual([m.split(": ", 1)[1] for m in b.missing_types()][:5], ["write num, not number", "write list, not numbers", "write list, not points", "write list, not colors", "write list, not shapes"])
+        folder = project(self.dir, main_plot='include "b.plot"\n').folder
+        Path(folder, "b.plot").write_text(old, "utf-8")
+        types_into(folder)
+        self.assertEqual(Path(folder, "b.plot").read_text("utf-8"), new.replace("number(q)", "fcn number(q)").replace("points2", "num points2"))
 
     def test_types_into_a_project(self):
         from pathlib import Path
@@ -792,7 +807,7 @@ class Language(Folder):
         Path(folder, "b.plot").write_text("folder \"b\"\n    k = 3\n    g(x) = x\n", "utf-8")
         types_into(folder)
         self.assertEqual(Path(folder, "main.plot").read_text("utf-8"), 'include "b.plot"\npoint T = (1, k)  # why\nvar open1 = no\n')
-        self.assertEqual(Path(folder, "b.plot").read_text("utf-8"), "folder \"b\"\n    number k = 3\n    fcn g(x) = x\n")
+        self.assertEqual(Path(folder, "b.plot").read_text("utf-8"), "folder \"b\"\n    num k = 3\n    fcn g(x) = x\n")
 
     def test_tidy_gives_air(self):
         from hotplot.tidy import tidy
@@ -806,22 +821,22 @@ class Language(Folder):
 
     def test_one_value_or_a_list(self):
         from hotplot.functions import about
-        start = "numbers a = [1, 2]\nnumbers b = [3, 4]\npoints z = [(1, 2), (3, 4)]\n"
+        start = "list a = [1, 2]\nlist b = [3, 4]\nlist z = [(1, 2), (3, 4)]\n"
         both = lambda word, value: start + f"{word} q = {value}"  # noqa: E731
         plots = ("polygon", "rgb", "hsv", "okhsv", "oklab", "oklch", "stats", "tone", "histogram", "dotplot", "boxplot")
-        cases = [("numbers" if c["value"].startswith("[") else "point" if c["value"].startswith("(") else "number", c["example"])
+        cases = [("list" if c["value"].startswith("[") else "point" if c["value"].startswith("(") else "num", c["example"])
                  for n, c in about().items() if c.get("example") and n not in plots]
-        cases += [("number", v) for v in ("random(a)", "a.random", "gcd(a)", "quantile(a, 0.5)", "corr(a, b)", "random()", "length(z)")]
-        cases += [("numbers", v) for v in ("random(a, 1)", "random(3)", "quantile(a, [0.1, 0.9])", "gcd(a, 2)", "max(a, 2)")] + [("point", "random(z)"), ("points", "random(z, 2)")]
+        cases += [("num", v) for v in ("random(a)", "a.random", "gcd(a)", "quantile(a, 0.5)", "corr(a, b)", "random()", "length(z)")]
+        cases += [("list", v) for v in ("random(a, 1)", "random(3)", "quantile(a, [0.1, 0.9])", "gcd(a, 2)", "max(a, 2)")] + [("point", "random(z)"), ("list", "random(z, 2)")]
         for word, value in cases:
             with self.subTest(value=value):
                 self.built(both(word, value))
-                wrong = {"number": "numbers", "numbers": "number", "point": "points", "points": "point"}[word]
+                wrong = {"num": "list", "list": "num", "point": "list"}[word]
                 self.assertIn(f"write {word}", self.refused(both(wrong, value)))
 
     def test_functions_of_the_geometry_tool(self):
         from hotplot.build import compile_project
-        notes = compile_project(project(self.dir, main_plot='shape c = circle((0, 0), 2)\n"s": rotate(polygon((0, 0), (1, 0), (0, 1)), (0, 0), 1)\nnumber d = abs(distance((0, 0), (1, 1)))\n'))[3].notes
+        notes = compile_project(project(self.dir, main_plot='shape c = circle((0, 0), 2)\n"s": rotate(polygon((0, 0), (1, 0), (0, 1)), (0, 0), 1)\nnum d = abs(distance((0, 0), (1, 1)))\n'))[3].notes
         self.assertEqual(notes, ["main.plot:1: circle works only in Desmos's geometry tool, the graphing calculator refuses it: write (x - 1)^2 + (y - 2)^2 = 9",
                                  "main.plot:2: rotate works only in Desmos's geometry tool, the graphing calculator refuses it"])
 

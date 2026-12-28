@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { bare, blockAt, callAt, context, difference, locals, longLists, outline, uses } from '../src/editor/outline.ts';
 
 const PROGRAM = `# comment
-number money = 4
+num money = 4
     slider: 0 to 10
 
 "Things that move"

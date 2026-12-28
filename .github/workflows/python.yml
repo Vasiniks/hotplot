@@ -16,4 +16,4 @@ jobs:
         with: { python-version: '${{ matrix.python }}' }
       - run: pip install pillow
       - run: python -m unittest discover -s tests
-      - run: python -m hotplot check --strict example
+      - run: for e in plugin/skills/hotplot/examples/*; do python -m hotplot check --strict "$e" || exit 1; done

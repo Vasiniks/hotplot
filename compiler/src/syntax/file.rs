@@ -19,10 +19,11 @@ pub struct File {
     /// the parameters of the part that is being read; None outside of parts
     given: Option<Vec<Str>>,
     old_loops: OldLoops,
+    old_words: Vec<(usize, Str)>,
 }
 
 pub fn read(text: &str, file: &Str) -> Result<Vec<Decl>> {
-    File { file: file.clone(), given: None, old_loops: OldLoops::default() }.declarations(&lines_of(text, file)?)
+    File { file: file.clone(), given: None, old_loops: OldLoops::default(), old_words: vec![] }.declarations(&lines_of(text, file)?)
 }
 
 /// what stands behind `name =`, when its value stands in the lines under it
@@ -56,17 +57,22 @@ impl File {
     }
 
     fn declaration(&mut self, x: &Line) -> Result<Decl> {
-        let n = self.old_loops.borrow().len();
+        let (n, w) = (self.old_loops.borrow().len(), self.old_words.len());
         let mut d = self.declared(x)?;
         d.loops = self.old_loops.borrow()[n..].to_vec();
         d.loops.sort_unstable();
         d.loops.dedup();
+        d.words = self.old_words[w..].to_vec();
         Ok(d)
     }
 
     fn declared(&mut self, x: &Line) -> Result<Decl> {
         let mut d = Decl::new(Kind::Note, &self.file, x.number);
         d.type_word = x.said.clone();
+        if let Some(new) = x.said.as_deref().and_then(today) {
+            d.type_word = Some(new.into());
+            self.old_words.extend(x.said.clone().map(|word| (x.number, word)));
+        }
         if let Some(note) = &x.note {
             if let Some(under) = x.under.first() {
                 return self.fail(under, "nothing can stand indented under a note");
@@ -719,7 +725,9 @@ impl File {
     /// names for parts, one a line, then the value: (the value, the lines after it)
     fn steps(&mut self, lines: Lines, head: &Line) -> Result<(Tree, Lines)> {
         let (mut binds, mut left): (Binds, &[Rc<Line>]) = (vec![], &lines);
+        let mut last = head;
         while let [x, after @ ..] = left {
+            last = x;
             if x.note.is_some() {
                 return self.fail(x, "a note can't stand between steps (use # for a comment)");
             }
@@ -744,7 +752,8 @@ impl File {
             let (value, after) = self.value_here(&mut r, x, after)?;
             return Ok((with_names(value, binds), after.to_vec()));
         }
-        self.fail(lines.last().map_or(head, |x| x), "the last line of the steps must be the value itself, without a name")
+        // the `for` under a sum belongs to the step it stands under
+        self.fail(left.last().map_or(last, |x| x), "the last line of the steps must be the value itself, without a name")
     }
 
     /// the lines under `match x`:  1, 2: value  ...  else: value

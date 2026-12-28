@@ -116,6 +116,11 @@ def told(d, message):
     return f"{d['file']}:{d['line']}: {message}" + (f" (used in {d['used']})" if d.get("used") else "")
 
 
+def a_type(what, many):
+    """the word in front of a name: what a list holds, only its formula says"""
+    return "list" if many else syntax.TODAY.get(what, what)
+
+
 def once(messages):
     """a mistake in a part is one mistake, however often the part is used"""
     out = {}
@@ -184,8 +189,9 @@ def load(project):
     try:
         items = file("main.plot", "project")
         loops = sorted({(d["file"], n) for d in items for n in d.get("loops", ())})
+        words = sorted({(d["file"], n, w) for d in items for n, w in d.get("words", ())})
         items, parts = put_in_place(items)
-        parts.loops = loops
+        parts.loops, parts.words = loops, words
         walk([y for d in items for y in apart(d)], None)
     except syntax.SourceError as e:
         raise Refused(str(e))
@@ -479,14 +485,14 @@ class Builder:
         return out
 
     def type_words(self):
-        """[(declaration, the word for what it is: "point", "numbers", "fcn" ... or None)] of every definition"""
+        """[(declaration, the word for what it is: "point", "list", "fcn" ... or None)] of every definition"""
         types, out = self.types(), []
         kinds = Kinds({d["name"]: d["body"] for d in self.decls if d["kind"] in ("define", "action") and d["name"] in types}, {})
         for d in self.decls:
             is_, many, params = types.get(d.get("name"), (None, False, None)) if d["kind"] in ("define", "action") and named(d) else (None, False, None)
             if is_ not in (None, "action") and params is None and kinds.unsure(d["body"]):
                 is_ = None
-            out.append((d, None if is_ in (None, "equation") else "action" if is_ == "action" else "fcn" if params is not None else "list" if d["body"] == ("list", []) else is_ + "s" * bool(many)))
+            out.append((d, None if is_ in (None, "equation") else "action" if is_ == "action" else "fcn" if params is not None else a_type(is_, many)))
         return out
 
     def words_by_line(self, file):
@@ -507,16 +513,16 @@ class Builder:
         return out + [(d, "part") for d in self.parts.named if d.get("bare")]
 
     def missing_types(self):
-        """for check --strict: every definition says its type, and a loop is written in one way"""
-        return [f"{f}:{n}: write a loop with =, `for k = list`, not `for k in list` (`in` asks: 3 in list)" for f, n in self.loops] + [told(d, f"{d.get('own') or d['name']} doesn't say its type: write {w} {d.get('own') or d['name']}") for d, w in self.untyped()] + lost(self.decls)
+        """for check --strict: every definition says its type, in the words of today, and a loop is written in one way"""
+        return [f"{f}:{n}: write a loop with =, `for k = list`, not `for k in list` (`in` asks: 3 in list)" for f, n in self.loops] + [f"{f}:{n}: write {syntax.TODAY[w]}, not {w}" for f, n, w in self.old_words] + [told(d, f"{d.get('own') or d['name']} doesn't say its type: write {w} {d.get('own') or d['name']}") for d, w in self.untyped()] + lost(self.decls)
 
     def wrong_types(self):
         """point P = 3 is a mistake: a type that is written must be right"""
         out = []
-        a = lambda w: "a list" + (" of " + w if w != "list" else "") if w.endswith("s") or w == "list" else ("an " if w[0] == "a" else "a ") + w  # noqa: E731
+        a = lambda w: ("an " if w[0] == "a" else "a ") + w  # noqa: E731
         for d, right in self.type_words() if any(d.get("typeWord") for d in self.decls) else ():
             said = d.get("typeWord")
-            if said and right and said != right and not (said == "list" and right.endswith("s") or right == "list" and said.endswith("s")):
+            if said and right and said != right:
                 out.append(told(d, f"{d.get('own') or d['name']} is called {a(said)}, but it is {'a function: write fcn' if right == 'fcn' else f'{a(right)}: write {right}'}"))
         words = {d["name"]: d for d in self.decls if d.get("typeWord") not in (None, "action") and d["kind"] == "define"}
         kinds = Kinds({d["name"]: d["body"] for d in self.decls if d["kind"] == "define"}, {d["name"]: d.get("params") for d in self.decls if d["kind"] == "define"})
@@ -527,8 +533,8 @@ class Builder:
                     said = words[n]["typeWord"] if n in words and n not in own else None
                     if said is None or v[0] == "latex" or kinds.unsure(v) or own & set(names_in(v)):
                         continue
-                    now = "list" if v == ("list", []) else kinds.kind(v) + "s" * bool(kinds.many(v))
-                    if now != said and not (now == "list" and said.endswith("s") or said == "list" and now.endswith("s")):
+                    now = a_type(kinds.kind(v), kinds.many(v))
+                    if now != said:
                         out.append(told(words[n], f"{words[n].get('own') or n} is called {a(said)}, but {d['file']}:{d['line']} writes {a(now)} to it: write var {words[n].get('own') or n}, which may change its type"))
         return once(out)
 
@@ -660,7 +666,7 @@ def compile_(project, memory=None):
     if long:
         raise SystemExit("\n".join(long))
     b = Builder(project, decls, memory)
-    b.parts, b.loops = parts, parts.loops
+    b.parts, b.loops, b.old_words = parts, parts.loops, parts.words
     b.folder_ids = {x["id"]: x for x in memory["items"] if x.get("key", "").startswith("folder:")}
     new_names = project.set["graphNames"] == "source"
     every = decls + ([ticker] if ticker else [])

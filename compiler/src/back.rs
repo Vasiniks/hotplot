@@ -218,7 +218,7 @@ fn head_parts(row: &str) -> (&str, &str, &str) {
     let (mut at, mut end) = (indent, indent);
     loop {
         let size = row[at..].bytes().take_while(u8::is_ascii_lowercase).count();
-        let is_word = matches!(&row[at..at + size], "draw" | "var" | "fcn" | "number" | "numbers" | "list" | "point" | "points" | "color" | "colors" | "shape" | "shapes");
+        let is_word = matches!(&row[at..at + size], "draw" | "var" | "fcn" | "num" | "number" | "numbers" | "list" | "point" | "points" | "color" | "colors" | "shape" | "shapes");
         let rest = &row[at + size..];
         let after = rest.trim_start_matches(' ');
         if !is_word || after.len() == rest.len() || after.starts_with(|c: char| crate::python::is_space(c) || matches!(c, '=' | ':' | '(')) || after.is_empty() {

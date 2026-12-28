@@ -1,10 +1,10 @@
 folder "Shop"
-    number coins = 0
-    number helpers = 0
+    num coins = 0
+    num helpers = 0
 
-    number price = round(10 * 1.3^helpers)
-    number wholeCoins = floor(coins)
-    number canBuy = coins >= price
+    num price = round(10 * 1.3^helpers)
+    num wholeCoins = floor(coins)
+    num canBuy = coins >= price
 
     action earn =
         coins -> coins + 1

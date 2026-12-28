@@ -27,8 +27,11 @@ pub fn load(project: &Project) -> Result<Source, Refused> {
     let mut loops: Vec<(Str, usize)> = items.iter().flat_map(|d| d.loops.iter().map(|n| (d.at.file.clone(), *n))).collect();
     loops.sort();
     loops.dedup();
+    let mut words: Vec<(Str, usize, Str)> = items.iter().flat_map(|d| d.words.iter().map(|(n, w)| (d.at.file.clone(), *n, w.clone()))).collect();
+    words.sort();
+    words.dedup();
     let (items, mut parts) = put_in_place(items).map_err(Refused::from)?;
-    parts.loops = loops;
+    (parts.loops, parts.words) = (loops, words);
     let (mut decls, mut ticker) = (vec![], None);
     in_order(items.into_iter().flat_map(|d| apart(d, &[])).collect(), None, &mut decls, &mut ticker)?;
     let mut all: Vec<&mut Decl> = decls.iter_mut().chain(&mut ticker).collect();

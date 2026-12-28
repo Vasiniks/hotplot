@@ -82,7 +82,7 @@ pub fn filled(path: &Path, t: &Text) -> Option<(Picture, [f32; 2])> {
     let to = Transform::from_translate(-left, -top);
     if t.around > 0.0 {
         let [r, g, b] = t.halo.map(|c| c.clamp(0.0, 1.0));
-        paint.set_color(tiny_skia::Color::from_rgba(r, g, b, 1.0)?);
+        paint.set_color(tiny_skia::Color::from_rgba(r, g, b, t.color[3].clamp(0.0, 1.0))?);          // the edge fades with its text
         map.stroke_path(path, &paint, &Stroke { width: t.around, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() }, to, None);
     }
     let [r, g, b, a] = t.color.map(|c| c.clamp(0.0, 1.0));

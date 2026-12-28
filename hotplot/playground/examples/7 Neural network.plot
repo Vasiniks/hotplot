@@ -43,32 +43,32 @@ folder "Setup/Actions"
 
 folder "Training"
     "Learning rate"
-    number η = 1.57
+    num η = 1.57
         slider: 0.001 to 3
 
-    number Scale = 0.2
+    num Scale = 0.2
         slider: 0 to 2
 
-    numbers State = [T.x, T.y, P.x, P.y]
+    list State = [T.x, T.y, P.x, P.y]
 
-    numbers Error = Scale * φ(n2) + [P.x, P.y] - [T.x, T.y]
+    list Error = Scale * φ(n2) + [P.x, P.y] - [T.x, T.y]
 
     "Activation function"
     fcn φ(x) = tanh(x)
 
     "Architecture: how many neurons each layer has"
-    numbers Arch = [length(State), 5, 2]
+    list Arch = [length(State), 5, 2]
 
     "How many weights a layer needs: (inputs + 1 for the bias) * neurons"
     fcn ArchInit(l) = (Arch[l] + 1) * Arch[l + 1]
 
 folder "Weights & Neurons"
     "One list of weights a layer, as many as ArchInit says"
-    numbers w1 = [-0.0125, -0.0519, -1.4245, -0.0289, 0.5752, 0.0128, 0.0428, -1.0177, 0.0283,
+    list w1 = [-0.0125, -0.0519, -1.4245, -0.0289, 0.5752, 0.0128, 0.0428, -1.0177, 0.0283,
         1.5601, 0.2173, -1.2792, 0.0165, 1.2853, -0.0099, 0.0249, 0.0015, 1.179, 0.0086, -1.1182,
         0.609, 1.1962, 0.0061, -1.0912, 0.0143]
 
-    numbers w2 = [0.0009, -0.5424, -0.7879, -4.2816, -1.2772, 1.6699, -0.0059, -1.9318, -3.0109,
+    list w2 = [0.0009, -0.5424, -0.7879, -4.2816, -1.2772, 1.6699, -0.0059, -1.9318, -3.0109,
         0.0263, 1.2052, 0.0174]
 
     "The neurons of layer l + 1: each is the sum of (weight * neuron before it).\nThe bias is an input that is always 1, hence join(1, s)."
@@ -79,8 +79,8 @@ folder "Weights & Neurons"
             of: w[(Arch[l] + 1) * (a - 1) + k] * join(1, s)[k]
         for a = [1...Arch[l + 1]]
 
-    numbers n1 = n(1, State, w1)
-    numbers n2 = n(2, φ(n1), w2)
+    list n1 = n(1, State, w1)
+    list n2 = n(2, φ(n1), w2)
 
 folder "Gradients"
     "How much each neuron of layer l is to blame for the error behind it"
@@ -98,8 +98,8 @@ folder "Gradients"
             i = [1...length(n)],
             j = [1...length(δ)]
 
-    numbers δ2 = Scale * Error * φ'(n2)
-    numbers δ1 = Δ(2, w2, δ2, n1)  # w2: the weights between layer 2 and the error
+    list δ2 = Scale * Error * φ'(n2)
+    list δ1 = Δ(2, w2, δ2, n1)  # w2: the weights between layer 2 and the error
 
     action Uwall =
         w1 -> w1 - η * O(join(1, State), δ1),
@@ -107,7 +107,7 @@ folder "Gradients"
 
 folder "Trace"
     "Where P has been: the last ten places"
-    points Trace = [(0.9786, 0.5581), (0.9786, 0.5581), (0.9786, 0.5581), (0.9786, 0.5581),
+    list Trace = [(0.9786, 0.5581), (0.9786, 0.5581), (0.9786, 0.5581), (0.9786, 0.5581),
         (0.9786, 0.5581), (0.9786, 0.5581), (0.9786, 0.5581), (-0.9668, 0.3311), (0.1819, -0.7186),
         (0.93, -0.752)]
         show: yes
@@ -118,13 +118,13 @@ folder "Trace"
         lineWidth: 2.5
         lineStyle: "DOTTED"
 
-    numbers TS = [1...15]
+    list TS = [1...15]
     action RT = Trace -> P + 0 * ([1...10], 1)
     action UT = Trace -> join(Trace, P)[2...]
 
 folder "Visualization"
     "0: many colours, 1 and 2: yellow and blue"
-    number VMode = 2
+    num VMode = 2
         slider: 0 to 2
         step: 1
 
@@ -132,8 +132,8 @@ folder "Visualization"
         show: yes
         color: "#2d70b3"
 
-    numbers Spacing = [1.2, 2.4]
-    number Size = 0.3
+    list Spacing = [1.2, 2.4]
+    num Size = 0.3
 
     "The places of the neurons of layer l"
     fcn VL(l) = VCenter + ((l - 1) * Spacing[2],
@@ -152,7 +152,7 @@ folder "Visualization"
         color: CW
         lineWidth: 9
 
-    colors CW =
+    list CW =
         cw = join(w1[1...Arch[1] * Arch[2]], w2[1...Arch[2] * Arch[3]])
         hue =
             if VMode == 0
@@ -166,12 +166,12 @@ folder "Visualization"
                 2 * abs(cw)
         okhsv(hue, 0.8, light)
 
-    shapes VN = join(Sqr(VL(1), Size), Sqr(VL(2), Size), Sqr(VL(3), Size))
+    list VN = join(Sqr(VL(1), Size), Sqr(VL(2), Size), Sqr(VL(3), Size))
         show: yes
         color: CN
         fillOpacity: 1
 
-    colors CN =
+    list CN =
         cn = join(State, φ(n1), φ(n2))
         hue =
             if VMode == 0

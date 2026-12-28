@@ -6,7 +6,7 @@ use crate::json;
 use crate::project::{Files, Project, Texts};
 use crate::python::{is_space, len, plain_line_ends, rstrip, strip};
 use crate::signs::ALONE;
-use crate::syntax::{Line, Mistake, Raw, Result, Token, What, WIDE, heads_part, indent_of, is_curve, is_syntax, is_type, is_typed, lines_of, looks_defined, loops_with_equals, read, scan, token};
+use crate::syntax::{Line, Mistake, Raw, Result, Token, What, WIDE, heads_part, indent_of, is_curve, is_syntax, is_type, is_typed, lines_of, looks_defined, loops_with_equals, read, scan, today, token};
 use crate::tree::Str;
 use indexmap::IndexMap;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -407,13 +407,13 @@ impl Files for Changed<'_> {
     }
 }
 
-/// The files of a project with the missing types (and `for k = list` for `for k in list`), and nothing else changed:
+/// The files of a project with the missing types (and the words of today, and `for k = list` for `for k in list`), and nothing else changed:
 /// [(file, its new text, how many lines are new)]. The graph stays the same
 pub fn types_into(files: &dyn Files, folder: &str) -> std::result::Result<Vec<(Str, String, usize)>, Refused> {
     let project = Project::new(files)?;
     let mut done = compile(&project)?;
     let before = done.graph(&project, false)?;
-    let mut missing: IndexMap<Str, Vec<(usize, String)>> = done.parts.loops.iter().map(|(file, _)| (file.clone(), vec![])).collect();
+    let mut missing: IndexMap<Str, Vec<(usize, String)>> = done.parts.loops.iter().map(|(file, _)| file).chain(done.parts.words.iter().map(|(file, ..)| file)).map(|file| (file.clone(), vec![])).collect();
     for (d, word) in done.untyped() {
         missing.entry(d.at.file.clone()).or_default().push((d.at.line, word));
     }
@@ -425,13 +425,14 @@ pub fn types_into(files: &dyn Files, folder: &str) -> std::result::Result<Vec<(S
             let row = &mut rows[line - 1];
             row.insert_str(indent_of(row), &format!("{word} "));
         }
-        new.insert(file, loops_with_equals(&rows.join("\n")));
+        let text = words_of_today(&loops_with_equals(&rows.join("\n")), &file)?;
+        new.insert(file, text);
     }
     let changed = Changed { files, new: &new };
     let project = Project::new(&changed)?;
     let mut done = compile(&project)?;
     let after = done.graph(&project, false)?;
-    if !json::equal(&after.into(), &before.into()) || !done.untyped().is_empty() || !done.parts.loops.is_empty() {
+    if !json::equal(&after.into(), &before.into()) || !done.untyped().is_empty() || !done.parts.loops.is_empty() || !done.parts.words.is_empty() {
         return Err(Refused(format!("{folder}:1: the types would change the graph, so the files were left alone (please report this)")));
     }
     let many = |file: &Str, new: &str| {
@@ -439,6 +440,21 @@ pub fn types_into(files: &dyn Files, folder: &str) -> std::result::Result<Vec<(S
         old.split('\n').zip(plain_line_ends(new).split('\n')).filter(|(a, b)| a != b).count()
     };
     Ok(new.iter().map(|(file, text)| (file.clone(), text.clone(), many(file, text))).collect())
+}
+
+/// number a = 1 -> num a = 1, points p = [...] -> list p = [...]
+fn words_of_today(text: &str, file: &Str) -> Result<String> {
+    let mut rows: Vec<String> = text.split('\n').map(String::from).collect();
+    let mut open = lines_of(text, file)?;
+    while let Some(x) = open.pop() {
+        open.extend(x.under.iter().cloned());
+        let row = &mut rows[x.number - 1];
+        let at = indent_of(row);
+        if let Some((old, new)) = x.said.as_deref().and_then(|old| Some((old, today(old)?))).filter(|(old, _)| row[at..].starts_with(old)) {
+            row.replace_range(at..at + old.len(), new);
+        }
+    }
+    Ok(rows.join("\n"))
 }
 
 /// draw p = (1, 2) -> p = (1, 2) with `show: yes` under it; what can only be drawn just loses its `draw`
@@ -612,7 +628,7 @@ fn is_aside(row: &str) -> bool {
 /// choices: every if ... then ... else gets its rows; breaks: long rows are broken, and empty lines stand around what is large
 fn laid_out(text: &str, file: &Str, choices: bool, breaks: bool) -> Result<String> {
     let before = read(text, file)?;
-    let text = shown(&loops_with_equals(text), file)?;
+    let text = shown(&words_of_today(&loops_with_equals(text), file)?, file)?;
     let rows: Vec<&str> = text.split('\n').map(rstrip).collect();
     let mut layout = Layout::default();
     layout.walk(&lines_of(&text, file)?, 0, false, true);

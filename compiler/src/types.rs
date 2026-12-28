@@ -1,8 +1,9 @@
-//! What every definition of a program is: "point", "numbers", "fcn" ... The words stand in front of the names.
+//! What every definition of a program is: "point", "list", "fcn" ... The words stand in front of the names.
 use crate::build::{Compiled, lost, once};
 use crate::declaration::{Decl, Kind};
 use crate::graphs::{Kinds, Lists, What};
 use crate::short::{kinds_of, writes};
+use crate::syntax::today;
 use crate::tree::{Node, Str, names_in};
 use indexmap::IndexMap;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -14,26 +15,13 @@ pub struct Type {
     pub params: Option<Vec<Str>>,
 }
 
-/// a point, points, a list of points
 fn a(word: &str) -> String {
-    match word {
-        "list" => "a list".into(),
-        w if w.ends_with('s') => format!("a list of {w}"),
-        w => format!("{} {w}", if w.starts_with('a') { "an" } else { "a" }),
-    }
+    format!("{} {word}", if word.starts_with('a') { "an" } else { "a" })
 }
 
-/// a list of points is a list, too
-fn agree(one: &str, other: &str) -> bool {
-    one == other || one == "list" && other.ends_with('s') || other == "list" && one.ends_with('s')
-}
-
-fn is_empty_list(d: &Decl) -> bool {
-    matches!(d.body.as_deref(), Some(Node::List(xs)) if xs.is_empty())
-}
-
-fn plural(what: What, is_list: bool) -> String {
-    format!("{}{}", what.word(), if is_list { "s" } else { "" })
+/// the word in front of a name: what a list holds, only its formula says
+fn a_type(what: What, is_list: bool) -> String {
+    if is_list { "list" } else { today(what.word()).unwrap_or(what.word()) }.into()
 }
 
 impl Compiled {
@@ -67,8 +55,7 @@ impl Compiled {
                 _ if unsure => None,
                 What::Equation => None,
                 _ if t.params.is_some() => Some("fcn".into()),
-                _ if is_empty_list(d) => Some("list".into()),
-                what => Some(plural(what, t.is_list)),
+                what => Some(a_type(what, t.is_list)),
             }
         };
         self.decls.iter().map(|d| (d, word(d))).collect()
@@ -101,11 +88,12 @@ impl Compiled {
         found.into_values().map(|mut all| all.swap_remove(0)).chain(parts).collect()
     }
 
-    /// for check --strict: every definition says its type, and a loop is written in one way
+    /// for check --strict: every definition says its type, in the words of today, and a loop is written in one way
     pub fn missing_types(&self) -> Vec<String> {
         let loops = self.parts.loops.iter().map(|(file, line)| format!("{file}:{line}: write a loop with =, `for k = list`, not `for k in list` (`in` asks: 3 in list)"));
         let types = self.untyped().into_iter().map(|(d, word)| d.told(&format!("{0} doesn't say its type: write {word} {0}", d.own_name())));
-        loops.chain(types).chain(lost(&self.decls)).collect()
+        let words = self.parts.words.iter().filter_map(|(file, line, word)| Some(format!("{file}:{line}: write {}, not {word}", today(word)?)));
+        loops.chain(words).chain(types).chain(lost(&self.decls)).collect()
     }
 
     /// point P = 3 is a mistake: a type that is written must be right
@@ -116,7 +104,7 @@ impl Compiled {
         }
         for (d, right) in self.type_words() {
             let (Some(said), Some(right)) = (&d.type_word, right) else { continue };
-            if !agree(said, &right) {
+            if said[..] != right {
                 let right = if right == "fcn" { "a function: write fcn".into() } else { format!("{}: write {right}", a(&right)) };
                 out.push(d.told(&format!("{} is called {}, but it is {right}", d.own_name(), a(said))));
             }
@@ -131,9 +119,8 @@ impl Compiled {
                 if matches!(*v, Node::Latex(_)) || kinds.unsure(&v) || names_in(&v).iter().any(|m| own.contains(m)) {
                     continue;
                 }
-                let is_empty = matches!(&*v, Node::List(xs) if xs.is_empty());
-                let now = if is_empty { "list".into() } else { plural(kinds.kind(&v, &[]), kinds.many(&v, &Lists::new())) };
-                if !agree(said, &now) {
+                let now = a_type(kinds.kind(&v, &[]), kinds.many(&v, &Lists::new()));
+                if said[..] != now {
                     let own = to.own_name();
                     out.push(to.told(&format!(
                         "{own} is called {}, but {} writes {} to it: write var {own}, which may change its type",

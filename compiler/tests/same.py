@@ -3,6 +3,7 @@
 python tests/same.py                  asks both everything below, and shows where they differ
 python tests/same.py made docs        only these groups
 python tests/same.py --without back   without these requests
+python tests/same.py tests --part 1/3  every third request: three of them side by side ask all (build first, and set HOTPLOT_PROGRAMS=target/release)
 python tests/same.py --web            asks the browser build (node web/build.mjs)
 python tests/same.py --big FOLDER     and a large project as well (only read; without its hooks, extraNames and builds)
 python tests/same.py --record         writes tests/answers.json, which `cargo test` replays without Python: some of everything
@@ -297,7 +298,7 @@ def commands(seed=4):
 
 def run_commands(q, run):
     """what is said, and the files that are there afterwards"""
-    folder = Path(tempfile.gettempdir(), "hotplot-same")       # paths are told, so both work in the same one
+    folder = Path(tempfile.gettempdir(), f"hotplot-same-{os.getpid()}")       # paths are told, so both work in the same one
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir()
     before = os.getcwd()
@@ -309,6 +310,7 @@ def run_commands(q, run):
         files = {p.relative_to(folder).as_posix(): p.read_bytes().decode("utf-8", "backslashreplace") for p in sorted(folder.rglob("*")) if p.is_file()}
     finally:
         os.chdir(before)
+        shutil.rmtree(folder, ignore_errors=True)
     return {"said": said, "files": files}
 
 
@@ -397,15 +399,15 @@ def record(seed=5):
     print(f"{len(rows)} answers, {len(text.encode()) >> 10} KB")
 
 
-def compare(groups, big=None, skip=(), web=False, show=15):
+def compare(groups, big=None, skip=(), web=False, show=15, part=(1, 1)):
     rust, wrong, counts, spent = Rust(web, "HOTPLOT_PROGRAMS" not in os.environ), [], {}, [0, 0]
     every = {g: globals()[g] for g in groups}
     if big:
         every["big"] = lambda: big_project(big)
     for group, asks in every.items():
         n = same = crashed = 0
-        for q in asks():
-            if q["do"] in skip:
+        for k, q in enumerate(asks()):
+            if q["do"] in skip or k % part[1] != part[0] - 1:
                 continue
             a = time.perf_counter()
             p = python(q)
@@ -423,7 +425,7 @@ def compare(groups, big=None, skip=(), web=False, show=15):
             r = json.loads(text)
             if is_crash(p):
                 crashed += 1
-            elif dump(p) == text or q["do"] == "words" and p == r or group == "deep" and is_too_long(p) and is_too_long(r):
+            elif dump(p) == text or q["do"] == "words" and p == r or group == "deep" and is_too_long(p) and (is_too_long(r) or "error" not in r):          # Rust may have more room
                 same += 1
             else:
                 wrong.append((group, q, p, r))
@@ -446,4 +448,5 @@ if __name__ == "__main__":
         sys.exit(record())
     big = args.pop(args.index("--big") + 1) if "--big" in args else None
     skip = args.pop(args.index("--without") + 1).split(",") if "--without" in args else ()
-    sys.exit(0 if compare([a for a in args if a in GROUPS] or ([] if big else GROUPS), big, skip, "--web" in args) else 1)
+    part = tuple(map(int, args.pop(args.index("--part") + 1).split("/"))) if "--part" in args else (1, 1)
+    sys.exit(0 if compare([a for a in args if a in GROUPS] or ([] if big else GROUPS), big, skip, "--web" in args, part=part) else 1)

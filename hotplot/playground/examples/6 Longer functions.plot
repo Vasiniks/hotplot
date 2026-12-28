@@ -1,10 +1,10 @@
 # A function may have steps. Each step names a part, the last line is the value.
 
-number size = 4
+num size = 4
     slider: 1 to 8
     step: 0.1
 
-number spin = 0
+num spin = 0
 
 fcn star(points, turn) =
     corner = [0...2 * points]

@@ -25,9 +25,17 @@ pub const SYNTAX: [&str; 31] = [
 ];
 /// may stand in front of a name
 #[rustfmt::skip]
-pub const TYPES: [&str; 11] = [
-    "action", "color", "colors", "list", "number", "numbers", "part", "point", "points", "shape", "shapes",
+pub const TYPES: [&str; 12] = [
+    "action", "color", "colors", "list", "num", "number", "numbers", "part", "point", "points", "shape", "shapes",
 ];
+/// types as they were called until 2026-12-28: read, and `tidy` writes the new ones
+pub fn today(word: &str) -> Option<&'static str> {
+    match word {
+        "number" => Some("num"),
+        "numbers" | "points" | "colors" | "shapes" => Some("list"),
+        _ => None,
+    }
+}
 pub const SUMS: [&str; 3] = ["integral", "product", "sum"];
 /// functions of the language that Desmos hasn't, with the number of values they take
 pub const OWN: [&str; 1] = ["clamp"];
@@ -50,17 +58,16 @@ pub const NOT_HERE: [(&str, &str); 8] = [
     ("%", "write mod(a, b) instead of a % b"),
 ];
 #[rustfmt::skip]
-const OTHER_WORDS: [(&str, &str); 16] = [
-    ("num", "write number NAME = ..."),
-    ("int", "write number NAME = ..."),
-    ("float", "write number NAME = ..."),
-    ("double", "write number NAME = ..."),
+const OTHER_WORDS: [(&str, &str); 15] = [
+    ("int", "write num NAME = ..."),
+    ("float", "write num NAME = ..."),
+    ("double", "write num NAME = ..."),
     ("bool", "write var NAME = no (or yes)"),
     ("boolean", "write var NAME = no (or yes)"),
     ("string", "there are no texts as values: a text stands in a label or a title"),
     ("str", "there are no texts as values: a text stands in a label or a title"),
-    ("let", "write the type in front: number NAME = ..., or var NAME = ... if actions change it"),
-    ("const", "write the type in front: number NAME = ..., or var NAME = ... if actions change it"),
+    ("let", "write the type in front: num NAME = ..., or var NAME = ... if actions change it"),
+    ("const", "write the type in front: num NAME = ..., or var NAME = ... if actions change it"),
     ("def", "write fcn NAME(a, b) = ..."),
     ("function", "write fcn NAME(a, b) = ..."),
     ("func", "write fcn NAME(a, b) = ..."),

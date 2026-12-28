@@ -6,9 +6,9 @@ from pathlib import Path
 TOP = Path(__file__).resolve().parents[2]
 MANUAL = TOP / "plugin" / "skills" / "hotplot"
 PAGES = {"start": ("On one page", MANUAL / "SKILL.md"), **{n: (t, MANUAL / "manual" / f"{n}.md") for n, t in {
-    "language": "The language", "see": "Things to see", "happen": "Things that happen", "data": "Data", "parts": "Parts", "functions": "Functions",
+    "language": "The language", "see": "Things to see", "happen": "Things that happen", "data": "Data and parts", "functions": "Functions",
     "testing": "Testing", "projects": "Projects and commands"}.items()}, "engine": ("The engine", TOP / "docs" / "engine.md")}
-CODE = re.compile(r'(?P<c>#(?![0-9a-fA-F]{6}\b).*)|(?P<s>"[^"\n]*")|(?P<k>\b(?:number|numbers|point|points|color|colors|shape|shapes|list|fcn|action|var|part|sequence|wait|repeat|'
+CODE = re.compile(r'(?P<c>#(?![0-9a-fA-F]{6}\b).*)|(?P<s>"[^"\n]*")|(?P<k>\b(?:num|number|numbers|point|points|color|colors|shape|shapes|list|fcn|action|var|part|sequence|wait|repeat|'
                   r'ticker|enum|table|record|when|match|if|then|else|for|with|in|and|or|not|folder|image|sum|product|integral|yes|no)\b)')
 
 

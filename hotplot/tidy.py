@@ -3,7 +3,7 @@ program means the same: it is read again and compared."""
 import re
 
 from .signs import ALONE
-from .syntax import SYNTAX, TOKEN, TYPES, WIDE, SourceError, heads_part, is_curve, loops_with_equals, lines_of, looks_defined, read, token, typed
+from .syntax import SYNTAX, TODAY, TOKEN, TYPES, WIDE, SourceError, heads_part, is_curve, loops_with_equals, lines_of, looks_defined, read, token, typed
 
 TIGHT = {"^", ".", "...", "'"}
 KEYWORDS = SYNTAX
@@ -240,13 +240,13 @@ def tell_types(text, on, file="main.plot"):
 
 
 def types_into(folder):
-    """writes the missing types into all files of a project (and `for k = list` for `for k in list`), and nothing else: [(file, how many lines)]. The graph stays the same"""
+    """writes the missing types into all files of a project (and the words of today, and `for k = list` for `for k in list`), and nothing else: [(file, how many lines)]. The graph stays the same"""
     from pathlib import Path
 
     from .build import compile_project
     from .project import Project
     _, finish, _, b = compile_project(Project(folder))
-    before, missing, old = finish(), {f: [] for f, _ in b.loops}, {}
+    before, missing, old = finish(), {f: [] for f, *_ in b.loops + b.old_words}, {}
     for d, w in b.untyped():
         missing.setdefault(d["file"], []).append((d["line"], w))
     try:
@@ -256,15 +256,26 @@ def types_into(folder):
             rows = old[path].decode("utf-8").split("\n")
             for line, w in those:
                 rows[line - 1] = re.sub(r"^( *)", lambda m: m[1] + w + " ", rows[line - 1], count=1)
-            path.write_bytes(loops_with_equals("\n".join(rows)).encode("utf-8"))
+            path.write_bytes(words_of_today(loops_with_equals("\n".join(rows)), f).encode("utf-8"))
         _, finish, _, b = compile_project(Project(folder))
-        if finish() != before or b.untyped() or b.loops:
+        if finish() != before or b.untyped() or b.loops or b.old_words:
             raise SourceError("the types would change the graph, so the files were left alone (please report this)", str(folder), 1)
     except BaseException:
         for path, was in old.items():
             path.write_bytes(was)
         raise
     return [(f, sum(x != y for x, y in zip(old[Path(folder, f)].decode("utf-8").split("\n"), Path(folder, f).read_text("utf-8").split("\n")))) for f in missing]
+
+
+def words_of_today(text, file):
+    """number a = 1 -> num a = 1, points p = [...] -> list p = [...]"""
+    rows, open_ = text.split("\n"), lines_of(text, file)
+    while open_:
+        x = open_.pop()
+        open_ += x.under
+        if x.said in TODAY:
+            rows[x.number - 1] = re.sub(r"^( *)%s\b" % x.said, lambda m: m[1] + TODAY[m[0].strip()], rows[x.number - 1])
+    return "\n".join(rows)
 
 
 def shown(text, file):
@@ -308,7 +319,7 @@ def shown(text, file):
 def meaning(x):
     """declarations without their places in the file"""
     if isinstance(x, dict):
-        return {k: meaning(v) for k, v in x.items() if k not in ("line", "lines", "old", "typeWord", "bare", "loops")}
+        return {k: meaning(v) for k, v in x.items() if k not in ("line", "lines", "old", "typeWord", "bare", "loops", "words")}
     if isinstance(x, (list, tuple)):
         return [meaning(y) for y in x]
     return x
@@ -359,7 +370,7 @@ def aired(out, stands, placed, end):
 
 def laid_out(text, file, choices, breaks):
     before = read(text, file)
-    text = shown(loops_with_equals(text), file)
+    text = shown(words_of_today(loops_with_equals(text), file), file)
     rows = [r.rstrip() for r in text.split("\n")]
     heads = {}                                                # row number -> (new indentation, old one, is it a row of a table)
     stands = {}                                               # row number of a definition -> (the one before it in its folder, is it a note, a folder)

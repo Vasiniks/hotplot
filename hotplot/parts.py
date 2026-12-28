@@ -1,4 +1,4 @@
-"""part and sequence (plugin/skills/hotplot/manual/parts.md, happen.md): declarations that are written once and stand for others.
+"""part and sequence (plugin/skills/hotplot/manual/data.md, happen.md): declarations that are written once and stand for others.
 
     part button(text, place, does)              button("Buy", (0, -3), buy)
         point spot = place                      part sell = button("Sell", (2, -3), sellCard)
@@ -162,7 +162,7 @@ class Fill:
                 for p in path[1:]:
                     name = joined(name, p)
                 return "${" + name + "}"
-        self.fail(f"a label can only show a name, and {n} is {told(v)} here: name it in the part (number shown = {n}) and write ${{shown}}")
+        self.fail(f"a label can only show a name, and {n} is {told(v)} here: name it in the part (num shown = {n}) and write ${{shown}}")
 
     def note(self, s):
         def f(m):

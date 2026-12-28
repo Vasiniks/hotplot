@@ -5,24 +5,24 @@ folder "Settings"
     ## A note: people see it in Desmos. A line that starts with one # is only for readers of this file.
 
     # `var` marks what can change. A slider needs its ends; step is optional.
-    number starSize = 1
+    num starSize = 1
         slider: 0.5 to 2
         step: 0.1
 
-    number startTime = 1500
+    num startTime = 1500
         slider: 500 to 3000
 
 folder "Game"
-    number score = 0
-    number clock = 0
+    num score = 0
+    num clock = 0
     point star = (0, 0)
     list caught = []
 
     # A formula: always up to date, never written.
     # The star stays shorter the better you play, but at least 400 ms.
-    number stayTime = max(400, startTime * 0.93^score)
+    num stayTime = max(400, startTime * 0.93^score)
 
-    number best =
+    num best =
         if caught.length > 0
             then max(caught)
         else
@@ -62,7 +62,7 @@ folder "Drawing"
         color: green
         fillOpacity: 0.6
 
-    numbers barPlaces = [-9, -8.5...8.5][[1...36] <= caught.length]
+    list barPlaces = [-9, -8.5...8.5][[1...36] <= caught.length]
 
     image "Star"
         picture: "pictures/star.png"

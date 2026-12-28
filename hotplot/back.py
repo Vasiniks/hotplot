@@ -14,7 +14,7 @@ from .graphs import whole
 from .short import shorten_all
 from .syntax import SYNTAX, SourceError, lines_of, write_one
 
-HEAD = re.compile(r"^( *)((?:(?:draw|var|fcn|number|numbers|list|point|points|color|colors|shape|shapes) +(?=[^\s=:(]))*)(.*)$", re.S)
+HEAD = re.compile(r"^( *)((?:(?:draw|var|fcn|num|number|numbers|list|point|points|color|colors|shape|shapes) +(?=[^\s=:(]))*)(.*)$", re.S)
 STEP = 4
 DEFAULT = {"min": "-10", "max": "10"}                         # Desmos leaves these out of a slider
 

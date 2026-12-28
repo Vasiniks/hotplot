@@ -38,7 +38,8 @@ def colored(text):
 
 CURVE = ("x", "y", "r")                                       # y = x^2 is a curve, not a definition of y
 WIDE = 116
-TYPES = {"number", "numbers", "list", "point", "points", "color", "colors", "shape", "shapes", "action", "part"}      # may stand in front of a name
+TODAY = {"number": "num", **dict.fromkeys(("numbers", "points", "colors", "shapes"), "list")}      # types as they were called until 2026-12-28: read, and `tidy` writes the new ones
+TYPES = {"num", "point", "color", "shape", "list", "action", "part", *TODAY}      # may stand in front of a name
 STEP = 4
 OWN = {"clamp": (3, 3)}                                     # functions of the language that Desmos hasn't: how many values they take
 LOGIC = 1.2                                                   # how tightly a condition must hold together: see level()
@@ -95,9 +96,9 @@ class Line:
         self.said = None                                      # the type written in front of the name: point P = ...
 
 
-OTHER_WORDS = {**dict.fromkeys(("num", "int", "float", "double"), "write number NAME = ..."), "bool": "write var NAME = no (or yes)", "boolean": "write var NAME = no (or yes)",
+OTHER_WORDS = {**dict.fromkeys(("int", "float", "double"), "write num NAME = ..."), "bool": "write var NAME = no (or yes)", "boolean": "write var NAME = no (or yes)",
                "string": "there are no texts as values: a text stands in a label or a title", "str": "there are no texts as values: a text stands in a label or a title",
-               **dict.fromkeys(("let", "const"), "write the type in front: number NAME = ..., or var NAME = ... if actions change it"),
+               **dict.fromkeys(("let", "const"), "write the type in front: num NAME = ..., or var NAME = ... if actions change it"),
                **dict.fromkeys(("def", "function", "func", "fn"), "write fcn NAME(a, b) = ..."), "class": "write part NAME(a, b) with its lines under it",
                "return": "leave out return: the last line of a function is its value"}      # how other languages say it
 
@@ -748,6 +749,7 @@ class File:
         self.top = lines_of(text, file)
         self.given = ()                                       # the parameters of the part that is being read
         self.old_loops = []                                   # the lines with `for k in list`
+        self.old_words = []                                   # [(line, "numbers")]: types as they were called before
 
     def reader(self, line):
         return Reader(line.tokens, self.file, line.number, self.old_loops)
@@ -759,8 +761,10 @@ class File:
         return [self.declaration(x) for x in lines]
 
     def declaration(self, x):
-        n = len(self.old_loops)
+        n, w = len(self.old_loops), len(self.old_words)
         d = self.declared(x)
+        if len(self.old_words) > w:
+            d["words"] = self.old_words[w:]
         if len(self.old_loops) > n:
             d["loops"] = sorted(set(self.old_loops[n:]))
         return d
@@ -768,7 +772,9 @@ class File:
     def declared(self, x):
         d = {"line": x.number, "file": self.file}
         if x.said:
-            d["typeWord"] = x.said
+            d["typeWord"] = TODAY.get(x.said, x.said)
+            if x.said in TODAY:
+                self.old_words.append((x.number, x.said))
         if x.note is not None:
             if x.under:
                 self.fail(x.under[0], "nothing can stand indented under a note")

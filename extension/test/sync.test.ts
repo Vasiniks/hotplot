@@ -52,43 +52,43 @@ class Table {
 const table = async (text = '', graph?: Graph) => { const t = new Table(graph); void t.sync.opened(t.graph, null); await t.sync.rest(); if (text) await t.type(text); return t; };
 
 test('code into the graph, and only what changed', async () => {
-  const t = await table('number a = 3\nnumber b = 4\n');
+  const t = await table('num a = 3\nnum b = 4\n');
   assert.deepEqual(t.latex(), ['a=3', 'b=4']);
-  await t.type('# hello\nnumber a = 3\nnumber b = 5\nnumber c = 1\n');
+  await t.type('# hello\nnum a = 3\nnum b = 5\nnum c = 1\n');
   assert.deepEqual(t.latex(), ['a=3', 'b=5', 'c=1']);
   assert.deepEqual(t.applies.at(-1), ['src-b', 'src-c']);
   const n = t.applies.length;
-  await t.type('# another comment\nnumber a = 3\nnumber b = 5\nnumber c = 1\n');
+  await t.type('# another comment\nnum a = 3\nnum b = 5\nnum c = 1\n');
   assert.equal(t.applies.length, n);
   assert.equal(t.status.is, 'same');
 });
 
 test('the graph into the code', async () => {
-  const t = await table('number a = 3   # mine\nnumber b = a + 1\n');
+  const t = await table('num a = 3   # mine\nnum b = a + 1\n');
   await t.edit(find => { find('a=').latex = 'a=7'; });
-  assert.equal(t.text, 'number a = 7   # mine\nnumber b = a + 1\n');
+  assert.equal(t.text, 'num a = 7   # mine\nnum b = a + 1\n');
   assert.equal(t.status.is, 'same');
-  await t.type(t.text + 'number c = 1\n');
+  await t.type(t.text + 'num c = 1\n');
   assert.deepEqual(t.latex(), ['a=7', 'b=a+1', 'c=1']);
 });
 
 test('a formula typed in the graph stays the same item afterwards', async () => {
-  const t = await table('number a = 3\n');
+  const t = await table('num a = 3\n');
   await t.edit((_, list) => { list.push({ id: '17', type: 'expression', latex: '', color: '#2d70b3' }); });
-  assert.equal(t.text, 'number a = 3\n');
+  assert.equal(t.text, 'num a = 3\n');
   assert.deepEqual(t.loose, []);
   await t.edit(find => { find('').id; t.graph.expressions.list[1]!.latex = 'k=5'; });
-  assert.equal(t.text, 'number a = 3\nnumber k = 5\n');
+  assert.equal(t.text, 'num a = 3\nnum k = 5\n');
   await t.edit(find => { find('k=').latex = 'k=6'; });
-  assert.equal(t.text, 'number a = 3\nnumber k = 6\n');
-  await t.type('number a = 3\nnumber k = 8\n');
+  assert.equal(t.text, 'num a = 3\nnum k = 6\n');
+  await t.type('num a = 3\nnum k = 8\n');
   assert.deepEqual(t.graph.expressions.list.map(e => [e.id, e.latex]), [['src-a', 'a=3'], ['17', 'k=8']]);
-  await t.type('number a = 3\n');
+  await t.type('num a = 3\n');
   assert.deepEqual(t.latex(), ['a=3']);
 });
 
 test('what a running game writes stays out of the code, and new code leaves it', async () => {
-  const text = 'number money = 4\nnumber price = 2\naction buy\n    money -> money - price\n', t = await table(text);
+  const text = 'num money = 4\nnum price = 2\naction buy\n    money -> money - price\n', t = await table(text);
   await t.edit(find => { find('m_{oney}').latex = 'm_{oney}=1'; });
   assert.equal(t.text, text);
   await t.type(text.replace('price = 2', 'price = 3'));
@@ -98,14 +98,14 @@ test('what a running game writes stays out of the code, and new code leaves it',
 });
 
 test('changes in the graph while the code has a mistake come in when it is fixed', async () => {
-  const t = await table('number a = 3\nnumber b = 4\n');
-  await t.type('number a = 3\nnumber b = 4 +\n');
+  const t = await table('num a = 3\nnum b = 4\n');
+  await t.type('num a = 3\nnum b = 4 +\n');
   assert.equal(t.status.is, 'mistakes');
   assert.deepEqual(t.latex(), ['a=3', 'b=4']);
   await t.edit(find => { find('a=').latex = 'a=9'; });
-  assert.equal(t.text, 'number a = 3\nnumber b = 4 +\n');
-  await t.type('number a = 3\nnumber b = 5\n');
-  assert.equal(t.text, 'number a = 9\nnumber b = 5\n');
+  assert.equal(t.text, 'num a = 3\nnum b = 4 +\n');
+  await t.type('num a = 3\nnum b = 5\n');
+  assert.equal(t.text, 'num a = 9\nnum b = 5\n');
   assert.deepEqual(t.latex(), ['a=9', 'b=5']);
 });
 
@@ -140,7 +140,7 @@ test('a graph that can’t become code is left alone', async () => {
   (t.sync as unknown as { compiler: { import(): Promise<Files> } }).compiler.import = async () => { throw new Error('no'); };
   void t.sync.opened(t.graph, null); await t.sync.rest();
   assert.equal(t.status.is, 'apart');
-  await t.type('number b = 1\n');
+  await t.type('num b = 1\n');
   assert.deepEqual(t.latex(), ['a=3']);
   assert.equal(t.saved, null);
   void t.sync.restart(); await t.sync.rest();

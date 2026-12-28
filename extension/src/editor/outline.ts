@@ -25,7 +25,7 @@ export interface Local { name: string; line: number; column: number; what: 'para
 
 const WORD = '(?:[A-Za-z]|[\\u0370-\\u03ff])[A-Za-z0-9_]*';
 export const NAME = new RegExp(WORD, 'g');
-const TYPES = 'number|numbers|list|point|points|color|colors|shape|shapes|part';
+const TYPES = 'num|number|numbers|list|point|points|color|colors|shape|shapes|part';
 const HEAD = new RegExp(`^(?:draw +)?(?:var +|fcn +|action +|(?:${TYPES}) +(?=[^=]*=))?(${WORD}) *(\\([^()]*\\))? *(=(?!=)|$)`);
 const TITLE = new RegExp(`^(?:"(?:[^"\\\\]|\\\\.)*"|${WORD}(?: +\\w+)*)$`);
 const NO_TITLE = /^(ticker|every|if|then|else|with|for|action|when|match|table|record|enum|image|sequence|part|include|raw)\b/;

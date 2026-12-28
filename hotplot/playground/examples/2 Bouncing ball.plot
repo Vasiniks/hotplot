@@ -1,15 +1,15 @@
 folder "Settings"
-    number gravity = 25
+    num gravity = 25
         slider: 0 to 60
 
-    number bounce = 0.85
+    num bounce = 0.85
         slider: 0 to 1
         step: 0.01
 
 folder "Ball"
     point place = (-8, 6)
     point speed = (4, 0)
-    number ground = -5
+    num ground = -5
 
     # All lines of an action happen at the same moment, with the values from before it.
     action move(seconds) =

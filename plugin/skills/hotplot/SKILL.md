@@ -5,58 +5,51 @@ description: Use when making or changing anything for the Desmos graphing calcul
 
 # Hotplot
 
-Hotplot is text that compiles to a Desmos graph. A project is a folder with a `main.plot`; `hotplot build` makes the JSON for `Calc.setState`.
+Text that compiles to a Desmos graph. A project is a folder with a `main.plot`; `hotplot build` makes the JSON for `Calc.setState`.
 
-This page is enough to write most programs. For more, open the one page you need:
+**Write the program from this page, then check it.** Open another page only when you need something that isn't here, and only that one:
 
-| Page | Read it for |
+| Page | Open it for |
 |---|---|
-| `manual/language.md` | names, lists, choices, longer functions, recursion, sums |
-| `manual/see.md` | points, labels, curves, shapes, pictures, colors, all options, what lies on top |
-| `manual/happen.md` | actions, clicks, the ticker, animations and `sequence` |
-| `manual/data.md` | yes/no values, `enum`, `match`, `table`, `record`, `when` |
-| `manual/parts.md` | `part`: a button or card written once and used often |
-| `manual/functions.md` | every function of Desmos, the hidden ones too. Long: search it for a word instead of reading it |
-| `manual/testing.md` | playing a graph without Desmos, taking pictures of it, what mistakes mean |
-| `manual/projects.md` | several files, `import` of an existing graph, settings, all commands |
+| `manual/language.md` | list tricks, recursion, sums, names, layout |
+| `manual/see.md` | curves, areas, pictures, every option, what lies on top |
+| `manual/happen.md` | what `sequence` and the ticker can do, chance |
+| `manual/data.md` | `match`, `record`, `when`, all of `table`, `enum` and `part` |
+| `manual/testing.md` | a longer `play` script, what a mistake means |
+| `manual/projects.md` | `import` of a graph, several files, all commands |
+| `manual/functions.md` | Desmos's functions, the hidden ones too. Search it, don't read it |
 
-Complete programs, each a project: `examples/shop` (table, part, sequence, buttons), `examples/motion` (ticker, bouncing, lists), `examples/plots` (curves, data, a fitted line), `examples/catch-the-star` (several files, a picture, a test).
+Complete programs: `examples/shop` (table, part, sequence), `examples/motion` (ticker, lists), `examples/plots` (curves, data), `examples/catch-the-star` (several files, a picture).
 
 ## Rules
 
-1. One definition a line: `type name = value`. What belongs to it stands under it, four spaces further in.
-2. **Write the type in front of every name,** or `var` if actions change it.
+1. One definition a line, with a word in front that says what it is. What belongs to it stands under it, four spaces further in.
 
-   | word | is |
+   | Word | For |
    |---|---|
-   | `number` `point` `color` `shape` | one value. A yes/no value is a `number`, too |
-   | `numbers` `points` `colors` `shapes` | a list of them |
-   | `list` | an empty list, or any list |
-   | `fcn` | takes values in brackets |
-   | `action` | makes something happen: has `->` in it |
-   | `var` | instead of a type: actions change it |
+   | `var` | what actions change. It may even become another type |
+   | `num` `point` `color` `shape` | a formula or a fixed value: no action writes it. Yes/no is a `num` |
+   | `list` | the same with several values |
+   | `fcn` `action` | takes values in brackets; makes something happen |
 
-3. `=` is a formula and always up to date, in any order. Only an action changes a value, with `->`.
-4. All changes of one action happen at once, with the values from before. So one action sets a variable only once on each way through it.
-5. Lists count from 1. A list is made with `[k^2 for k = list]`, always with `=`, and picked from with `list[list > 3]`. `in` only asks: `if 3 in bought`.
-6. Write `2 * x`, not `2x`. Compare with `==` `!=` `<` `<=` `>` `>=`, combine with `and` `or` `not`. Angles are in radians.
-7. Names: letters and digits, camelCase, no `_`. Not `x`, `y`, `e`, no word of the language, no Desmos function (`total`, `count`, `center`, `width` ...).
-8. There are no text values, no loops that repeat and no `true`: use `yes` and `no`.
+2. `=` is a formula, always up to date, in any order. `->` changes a `var`, only in an action, a click or the ticker.
+3. All changes of one action happen at once, with the values from before. It sets each `var` at most once.
+4. Lists count from 1. Make one with `[k^2 for k = list]`, pick with `list[list > 3]`, ask with `3 in list`.
+5. `2 * x`, not `2x`. `==` `!=` `<=`, `and` `or` `not`, `yes` `no`. Angles are in radians.
+6. Names are camelCase without `_`. Not `x`, `y`, `e`, nor a word of the language or a Desmos function (`total`, `count`, `center`, `width`).
+7. There are no text values and no loops that repeat.
 
 ## Values
 
 ```
-number coins = 4
+num coins = 4
     slider: 0 to 10
     step: 1
 
-point middle = (0, 0)
-numbers squares = [k^2 for k = [1...5]]
-numbers large = squares[squares > 5]
-number all = total(squares)
-fcn circleArea(r) = pi * r^2
+list squares = [k^2 for k = [1...5]]
+num all = total(squares[squares > 5])
 
-number prize =
+num prize =
     if coins > 5
         then 2
     else if coins > 2
@@ -68,23 +61,20 @@ number prize =
 fcn star(corners, turn) =
     k = [0...2 * corners]
     angle1 = turn + k * pi / corners
-    far =
-        if mod(k, 2) == 0
-            then 2
-        else
-            1
+    far = 1 + mod(k + 1, 2)
     polygon((far * cos(angle1), far * sin(angle1)))
 ```
 
-Behind an option or inside a formula an `if` stays in its line. In a formula it needs brackets: `2 * (if open then 1 else 0)`.
+A point or shape that is nothing but a call of your own function makes desmos.com slow: `check` asks for `place(3) + (0, 0)`.
+In an option or a formula an `if` stays in its line: `2 * (if open then 1 else 0)`. Without `else` there is no value, and nothing is drawn.
+`[1...n]` for n = 0 is `[1, 0]`: for "as many as there are" pick instead, `places[[1...9] <= bought.length]`.
 
 ## Things to see
 
-A point, shape or list is only seen with `show: yes`. A curve, or a thing with a title in quotes instead of a name, is always seen.
-Give everything a `color:`, else Desmos's colors take turns.
+Only curves and things with a title in quotes are seen by themselves; the rest needs `show: yes`. What comes later lies on top.
 
 ```
-number size = 3
+var size = 3
 
 y = sin(x) * size
     color: blue
@@ -93,63 +83,96 @@ point ball = (1, size)
     show: size > 0
     color: rgb(255, 120, 0)
     pointSize: 12
+    dragMode: "NONE"
 
-# a label without `show:` is only text, no dot
+# a label without `show:` is only text
 point title = (0, 5)
-    label: "size ${size}"
+    label: "Size ${size}"
+    labelSize: 1.5
     color: black
 
-"box": polygon((0, 0), (2, 0), (2, 1), (0, 1))
-    color: "#388c46"
+# a list in the corners: one shape for each value
+list left = [1...3]
+
+"bars": polygon((left, 0), (left + 0.8, 0), (left + 0.8, left), (left, left))
+    color: [red, "#388c46", blue]
     fillOpacity: 0.5
 ```
 
 ## Things that happen
 
 ```
-var money = 4
+table snack
+    name     price  color
+    "Apple"  2      (red)
+    "Cake"   5      (orange)
+
+var money = 9
 var bought = []
 var clock = 0
-var picked = 0
-number canBuy = money >= 3
+var popup = 0
 
-action buy =
-    if canBuy
-        then money -> money - 3,
-        bought -> join(bought, 1)
+action buy(kind) =
+    if money >= snack.price[kind]
+        then money -> money - snack.price[kind],
+        bought -> join(bought, kind)
 
-"buy": polygon((-1, -3), (1, -3), (1, -4), (-1, -4))
-    color: if canBuy then green else "#999999"
-    click: buy
+# one after the other
+sequence work
+    popup -> 1
+    money -> money + 3
+    wait 350 ms
+    popup -> 0
+
+# a group of things, used several times
+part button(text, place, does, usable = 1)
+    "box": polygon(place + (-1, 0), place + (1, 0), place + (1, 1), place + (-1, 1))
+        color: if usable == 1 then blue else "#999999"
+        fillOpacity: 1
+        click: if usable == 1 then does
+
+    point words = place + (0, 0.5)
+        label: text
+        labelOrientation: "center"
+        color: "#ffffff"
+        suppressTextOutline: yes
+
+button("Cake", (-2, -3), buy(snack."Cake"), usable: money >= 5)
+button("Work", (2, -3), work, usable: not work.running)
 
 # one list, many things: `index` is the one that was clicked
-points cards = [(k, 2) for k = [1...5]]
+list apples = [(k, 3) for k = [1...5]]
     show: yes
-    color: black
     pointSize: 20
-    click: picked -> index
+    click: buy(snack."Apple")
 
 ticker
     clock -> clock + dt
 ```
 
-A program has one `ticker`: it runs again and again, and `dt` is the milliseconds since its last run.
-`random()` in an action is new each time; in a definition it stays the same.
-A `sequence` does things one after the other, with `wait 350 ms` between them: `manual/happen.md`.
+There is one `ticker`: it runs again and again, `dt` is the milliseconds since its last run. Everything that moves hangs on a clock.
+`random()`, `random(list)` and `shuffle(list)` in an action are new each time, each one by itself. `var deck = shuffle([1...12])` is another one at each load.
+
+`graph.json` beside main.plot sets what is seen. The width stays; wide screens cut off above and below:
+
+```json
+{"version": 11, "graph": {"viewport": {"xmin": -12, "ymin": -7, "xmax": 12, "ymax": 7}, "showGrid": false, "showXAxis": false, "showYAxis": false}}
+```
 
 ## Check your work
 
 ```text
-hotplot check --strict FOLDER        after every edit, until it finds no mistakes
+hotplot check --strict FOLDER        until it finds no mistakes: it names the line and says how to write it
 hotplot build FOLDER                 writes FOLDER/graph.txt
-hotplot-engine shot FOLDER/graph.txt out.png --size 800x800             look at the picture
-hotplot-engine play FOLDER/graph.txt script.json --each --shot out.png  click and wait, see what each step changed
+hotplot-engine play FOLDER/graph.txt script.json --each --shot out.png --size 800x600
 ```
 
-A script for `play` is a list of steps: `[{"click": [0, -3.5]}, {"tick": 16, "times": 60}]`. A click takes a place in the graph.
-Compiling proves little: play each button once when it may work and once when it may not, and look at a picture. More: `manual/testing.md`.
+`play` does the steps of a script, says what each changed and draws the end:
 
-Read a mistake literally: it names the line and says how to write it.
+```json
+[{"click": [0, -3.5]}, {"tick": 16, "times": 60}, {"set": {"m_{oney}": "50"}}, {"show": ["m_{oney}", "b_{ought}"]}]
+```
 
-If `hotplot` is not found: in a checkout of https://github.com/Vasiniks/hotplot run `cargo install --locked --path compiler` and `cargo install --locked --path engine`.
-Without Rust, `python -m hotplot` in that folder takes the same commands, but there is no engine.
+Names are those of the graph: `money` is `m_{oney}`. Click each button once when it may work and once when it may not, go to the end of the game, and look at the picture.
+
+If `hotplot` is not found: in a checkout of https://github.com/Vasiniks/hotplot run `cargo install --locked --path compiler` and the same with `engine`.

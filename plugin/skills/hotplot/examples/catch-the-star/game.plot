@@ -6,7 +6,7 @@ Settings
         slider: 0.5 to 2
         step: 0.1
 
-    number startTime = 1500
+    num startTime = 1500
         slider: 500 to 3000
 
 Game
@@ -16,9 +16,9 @@ Game
     var caught = []
 
     # A formula is always up to date. The star stays shorter the better you play, but at least 400 ms.
-    number stayTime = max(400, startTime * 0.93^score)
+    num stayTime = max(400, startTime * 0.93^score)
 
-    number best =
+    num best =
         if caught.length > 0
             then max(caught)
         else

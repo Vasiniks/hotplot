@@ -35,7 +35,7 @@ const BLOCKS: [string, string, string][] = [
   ['table', 'table ${1:name}\n    $0', 'Lists that belong together, row by row'],
   ['record', 'record ${1:name}\n    $0', 'Values that belong together'],
   ['enum', 'enum ${1:name}\n    $0', 'Names for numbers'],
-  ['number', 'number ${1:name} = ${0:1}', 'A number'],
+  ['num', 'num ${1:name} = ${0:1}', 'A number'],
   ['point', 'point ${1:name} = (${2:0}, ${3:0})\n    show: yes', 'A point you see'],
   ['list', 'list ${1:name} = [$0]', 'A list'],
   ['color', 'color ${1:name} = rgb(${2:255}, ${3:120}, ${4:0})', 'A colour'],

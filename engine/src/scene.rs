@@ -1042,7 +1042,7 @@ impl Scene {
                 let text = if written.is_empty() && !field { labels::coordinates(p, &latex, [scale / v.unit, scale / v.unit_y], [right - left, top - bottom]) } else { g.label_text(&written, k) };
                 // "small" and other words for a size count for nothing
                 let size = Some(size.at(k)).filter(|s| !s.is_nan()).unwrap_or(1.0) * 17.6 * self.look.letters * if self.look.projector { 1.2 } else { 1.0 };
-                if !(size > 0.0) || text.trim().is_empty() && !field {
+                if !(size > 0.0) || opacity.at(k) <= 0.0 || text.trim().is_empty() && !field {
                     continue;
                 }
                 let text = if math && !text.contains('`') { format!("`{text}`") } else { text };

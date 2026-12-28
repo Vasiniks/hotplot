@@ -1,10 +1,10 @@
 # Balls that bounce. Each list has one value a ball, so one formula moves them all.
 
-number count1 = 5
+num count1 = 5
     slider: 1 to 9
     step: 1
 
-number gravity = 20
+num gravity = 20
     slider: 0 to 40
 
 Balls

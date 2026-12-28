@@ -18,7 +18,7 @@ writeFileSync(join(here, 'src/editor/examples.json'), JSON.stringify(readdirSync
   return { name: f.replace(/^\d+ |\.plot$/g, ''), files: { 'main.plot': text, ...Object.fromEntries([...text.matchAll(/"(pictures\/[^"]+\.(png|gif))"/g)].map(m => [m[1], `data:image/${m[2]};base64,${readFileSync(join(folder, m[1])).toString('base64')}`])) } };
 }), null, 1) + '\n');
 
-const common = { bundle: true, minify: !dev, sourcemap: dev ? 'inline' : false, target: 'chrome120', define: { DEV: String(dev) }, legalComments: 'none', logLevel: 'warning', loader: { '.ttf': 'file' }, assetNames: '[name]' };
+const common = { bundle: true, minify: !dev, sourcemap: dev ? 'inline' : false, target: 'chrome120', define: { DEV: String(dev) }, legalComments: 'none', logLevel: 'warning', loader: { '.ttf': 'file', '.svg': 'dataurl' }, assetNames: '[name]' };
 await Promise.all([
   build({ ...common, entryPoints: { page: join(here, 'src/page/page.ts'), bridge: join(here, 'src/page/bridge.ts') }, outdir: out, format: 'iife' }),
   build({ ...common, entryPoints: { editor: join(here, 'src/editor/main.ts'), engine: join(here, 'src/engine/main.ts'), compiler: join(here, 'src/compiler/worker.ts'), 'monaco.worker': join(here, 'node_modules/monaco-editor/esm/vs/editor/editor.worker.js') }, outdir: out, format: 'esm' }),
@@ -27,7 +27,7 @@ await Promise.all([
 cpSync(join(here, 'src/editor/index.html'), join(out, 'editor.html'));
 cpSync(join(here, 'src/engine/index.html'), join(out, 'engine.html'));
 const pages = join(top, 'plugin/skills/hotplot');
-const manual = [['start', 'SKILL.md'], ...['language', 'see', 'happen', 'data', 'parts', 'functions', 'testing', 'projects'].map(n => [n, `manual/${n}.md`])].map(([n, file]) =>
+const manual = [['start', 'SKILL.md'], ...['language', 'see', 'happen', 'data', 'functions', 'testing', 'projects'].map(n => [n, `manual/${n}.md`])].map(([n, file]) =>
   `<a id="${n}"></a>\n\n` + readFileSync(join(pages, file), 'utf8').replaceAll('\r\n', '\n').replace(/^---\n[^]*?\n---\n/, '').replace(/`manual\/(\w+)\.md`/g, '[$1](#$1)').replace(/\]\((\w+)\.md\)/g, '](#$1)')).join('\n\n');
 writeFileSync(join(out, 'manual.html'), readFileSync(join(here, 'src/editor/manual.html'), 'utf8').replace('<!-- manual -->', () => marked.parse(manual).replace(/<h([23])>(.*?)<\/h\1>/g, (_, n, t) => `<h${n} id="${t.replace(/<[^>]+>|&\w+;/g, '').toLowerCase().replace(/[^\w]+/g, '-')}">${t}</h${n}>`)));
 cpSync(join(here, 'icons'), join(out, 'icons'), { recursive: true });

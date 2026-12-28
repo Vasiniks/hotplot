@@ -7,7 +7,7 @@ Drawing
         lines: no
 
     # One bar for every star caught. Picking from a list is safe when there are none; [1...0] would be [1, 0].
-    numbers barPlaces = [-9, -8.5...8.5][[1...36] <= caught.length]
+    list barPlaces = [-9, -8.5...8.5][[1...36] <= caught.length]
 
     "bars": [polygon((left, -6), (left + 0.4, -6), (left + 0.4, -5.7),
         (left, -5.7)) for left = barPlaces]

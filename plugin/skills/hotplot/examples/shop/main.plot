@@ -11,7 +11,7 @@ Game
     var bought = []
     var paid = 0
 
-    number income = 1 + total(snack.gain[bought])
+    num income = 1 + total(snack.gain[bought])
 
     action buy(kind) =
         if money >= snack.price[kind]
@@ -44,9 +44,9 @@ Drawing
     button("Work", (0, -3), work, usable: not work.running)
 
     # One definition draws all that was bought, in rows of ten.
-    numbers places = [0...49][[1...50] <= bought.length]
+    list places = [0...49][[1...50] <= bought.length]
 
-    points plate = (mod(places, 10) - 4.5, 2 + floor(places / 10))
+    list plate = (mod(places, 10) - 4.5, 2 + floor(places / 10))
         show: yes
         color: snack.color[bought]
         pointSize: 18

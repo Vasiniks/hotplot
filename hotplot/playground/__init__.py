@@ -26,6 +26,8 @@ EXAMPLES = HERE / "examples"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,59}")
 ONE_AT_A_TIME = threading.Lock()
 
+LOGO = HERE.parents[1] / "extension" / "icons" / "logo.svg"
+
 
 def compile_text(text):
     """{"graph", "count", "warnings"} or {"mistakes": [{"line", "text"}]}"""
@@ -111,6 +113,8 @@ def handler(folder, port, under="", base=BaseHTTPRequestHandler, graphs=None):
                 return self.answer((HERE / "page.html").read_text("utf-8").replace('"WORDS"', words).encode(), "text/html")
             if path == "/tools.js":
                 return self.answer((HERE / "tools.js").read_bytes(), "text/javascript")
+            if path == "/logo.svg" and LOGO.exists():
+                return self.answer(LOGO.read_bytes(), "image/svg+xml")
             if re.fullmatch(r"/manual(/[\w-]+)?", path):
                 text = manual.page(path[8:] or "start", under)
                 return self.answer(text.encode(), "text/html") if text else self.answer({"error": "not found"}, code=404)

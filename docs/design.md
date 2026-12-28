@@ -22,6 +22,8 @@ How to write it: the [manual](../plugin/skills/hotplot/SKILL.md). Here is what i
 
 - **One way to write each thing**, and `tidy` turns the others into it. Read, but not the standard: `2x`, `for k in list`, `every tick`, `draw`, names without a type. What can be read in two ways is refused, never guessed: `1 / 2x`.
 - **Types in front of names** are for the reader, also one without colors, such as an LLM. The compiler works them out, so a sketch runs without; a wrong word is always a mistake, a missing one only for `check --strict`.
+- **`var` says who changes a thing, not what it holds.** An action can turn a number into a list, and Desmos lets it, so a `var` has no type. Everything else is a formula that no action can write; its word can't become wrong by an action of its own.
+- **`num` and `list`, and no word for what a list holds** (2026-12-28; before: `number`, `numbers`, `points`, `colors`, `shapes`, which are still read). A list is one thing in Desmos, too. The compiler knows what is in it, and the editor shows it.
 - **Options stand underneath.** They could also stand in brackets behind the line until 2026-12-27; that looked like a call.
 - **A definition is hidden unless it says `show: yes`.** Desmos plots a one-argument function by surprise.
 - **Names stay as written.** `roundMoney` is `r_{oundMoney}`, which is how Desmos writes a longer name. Names inside functions get a number when they meet again (`slot`, `slot2`), because locals that share a name slow each other down in Desmos.

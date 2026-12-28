@@ -187,6 +187,8 @@ pub struct Decl {
     pub old: bool,
     /// the lines with `for k in list`
     pub loops: Vec<usize>,
+    /// [(line, "numbers")]: types as they were called before
+    pub words: Vec<(usize, Str)>,
     /// each use of the part says whether it is shown
     pub later: bool,
 
@@ -240,6 +242,7 @@ impl Decl {
             bare: false,
             old: false,
             loops: vec![],
+            words: vec![],
             later: false,
             own: None,
             made: false,

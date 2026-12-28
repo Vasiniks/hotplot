@@ -45,66 +45,66 @@ class Parts(Made):
 
     def test_given_names(self):
         """parameters that are written to, called, used as tables and records"""
-        self.same("part p(target, f, t, r)\n    action go = target -> f(2) + t.cost[1] + t.\"b\"\n    action more = r.add(id: 1, n: 2)\n    number s = f'(1)\n"
+        self.same("part p(target, f, t, r)\n    action go = target -> f(2) + t.cost[1] + t.\"b\"\n    action more = r.add(id: 1, n: 2)\n    num s = f'(1)\n"
                   "var a = 1\nfcn g(x2) = x2^2\ntable shop\n    name cost\n    \"a\" 1\n    \"b\" 2\nrecord held: id, n\npart q = p(a, g, shop, held)\n",
                   "var a = 1\nfcn g(x2) = x2^2\ntable shop\n    name cost\n    \"a\" 1\n    \"b\" 2\nrecord held: id, n\n"
-                  "action qGo = a -> g(2) + shop.cost[1] + shop.\"b\"\naction qMore = held.add(id: 1, n: 2)\nnumber qS = g'(1)\n")
+                  "action qGo = a -> g(2) + shop.cost[1] + shop.\"b\"\naction qMore = held.add(id: 1, n: 2)\nnum qS = g'(1)\n")
 
     def test_names_never_mix(self):
         """a loop, a step, a function's own name or a definition in the part that is called like something in a given value"""
-        self.same("number k = 5\nnumber size = 7\npart p(v)\n    numbers a = [k * v for k = [1...3]]\n    number b =\n        k = 2\n        k + v\n    fcn c(k) = k + v\n    number size = 1\n    number d = size + v\n"
+        self.same("num k = 5\nnum size = 7\npart p(v)\n    list a = [k * v for k = [1...3]]\n    num b =\n        k = 2\n        k + v\n    fcn c(k) = k + v\n    num size = 1\n    num d = size + v\n"
                   "part q = p(k + size)\n",
-                  "number k = 5\nnumber size = 7\nnumbers qA = [k2 * (k + size) for k2 = [1...3]]\nnumber qB =\n    k2 = 2\n    k2 + (k + size)\n"
-                  "fcn qC(k2) = k2 + (k + size)\nnumber qSize = 1\nnumber qD = qSize + (k + size)\n")
+                  "num k = 5\nnum size = 7\nlist qA = [k2 * (k + size) for k2 = [1...3]]\nnum qB =\n    k2 = 2\n    k2 + (k + size)\n"
+                  "fcn qC(k2) = k2 + (k + size)\nnum qSize = 1\nnum qD = qSize + (k + size)\n")
 
     def test_a_value_in_front_of_brackets(self):
         """v(a + 1)^2 is v * (a + 1)^2 and (v(a + 1))^2 is the square of the product, whatever v stands for"""
         for v in ("size", "2", "size + 1"):
             for a, b in ((f"v(a + 1)^2", f"({v}) * (a + 1)^2"), (f"(v(a + 1))^2", f"(({v}) * (a + 1))^2"), (f"1 / (v(a + 1))", f"1 / (({v}) * (a + 1))")):
-                self.same(f"number size = 2\nnumber a = 3\npart p(v)\n    number b = {a}\npart q = p({v})\n", f"number size = 2\nnumber a = 3\nnumber qB = {b}\n")
+                self.same(f"num size = 2\nnum a = 3\npart p(v)\n    num b = {a}\npart q = p({v})\n", f"num size = 2\nnum a = 3\nnum qB = {b}\n")
 
     def test_brackets_stay(self):
-        self.same("part p(v)\n    number a = 2 * v\n    number b = v^2\npart q = p(1 + 2)\n", "number qA = 2 * (1 + 2)\nnumber qB = (1 + 2)^2\n")
+        self.same("part p(v)\n    num a = 2 * v\n    num b = v^2\npart q = p(1 + 2)\n", "num qA = 2 * (1 + 2)\nnum qB = (1 + 2)^2\n")
 
     def test_parts_in_parts(self):
         text = ("part dot(at)\n    point spot = at\n        show: yes\npart pair(at, gap = 1, far = gap * 2)\n    part left = dot(at)\n    part right = dot(at + (far, 0))\n"
-                "    number wide = right.spot.x - left.spot.x\npart one = pair((0, 0))\nnumber w = one.wide + one.right.spot.x\n")
+                "    num wide = right.spot.x - left.spot.x\npart one = pair((0, 0))\nnum w = one.wide + one.right.spot.x\n")
         self.same(text, "point oneLeftSpot = (0, 0)\n    show: yes\npoint oneRightSpot = (0, 0) + (1 * 2, 0)\n    show: yes\n"
-                        "number oneWide = oneRightSpot.x - oneLeftSpot.x\nnumber w = oneWide + oneRightSpot.x\n")
+                        "num oneWide = oneRightSpot.x - oneLeftSpot.x\nnum w = oneWide + oneRightSpot.x\n")
 
     def test_everything_may_stand_in_it(self):
-        self.same("part p(title, on)\n    Inner\n        enum screen: a, b\n        record held: id\n        number n = screen.b\n        action more = held.add(id: n)\n"
+        self.same("part p(title, on)\n    Inner\n        enum screen: a, b\n        record held: id\n        num n = screen.b\n        action more = held.add(id: n)\n"
                   "        when on == screen.a\n            point P = (1, 2)\n                show: yes\n            \"the ${n} of ${title}\": polygon((0, 0), (1, 0), (0, 1))\n"
-                  "var now = 1\npart q = p(\"x\", now)\nnumber z = q.screen.b\naction clear = q.held.keep(q.held.id != 2)\n",
-                  "var now = 1\nInner\n    enum qScreen: a, b\n    record qHeld: id\n    number qN = qScreen.b\n    action qMore = qHeld.add(id: qN)\n"
+                  "var now = 1\npart q = p(\"x\", now)\nnum z = q.screen.b\naction clear = q.held.keep(q.held.id != 2)\n",
+                  "var now = 1\nInner\n    enum qScreen: a, b\n    record qHeld: id\n    num qN = qScreen.b\n    action qMore = qHeld.add(id: qN)\n"
                   "    when now == qScreen.a\n        point qP = (1, 2)\n            show: yes\n        \"the ${qN} of x\": polygon((0, 0), (1, 0), (0, 1))\n"
-                  "number z = qScreen.b\naction clear = qHeld.keep(qHeld.id != 2)\n")
+                  "num z = qScreen.b\naction clear = qHeld.keep(qHeld.id != 2)\n")
 
     def test_functions_and_actions_of_a_use(self):
-        self.same("var a = 1\npart p(v)\n    fcn grow(n) = n * v\n    action go = a -> v\n    action put(n) = a -> n\npart q = p(3)\nnumber b = q.grow(2)\naction all =\n    if b > 1\n        then q.go\n    else\n        q.put(4)\n",
-                  "var a = 1\nfcn qGrow(n) = n * 3\naction qGo = a -> 3\naction qPut(n) = a -> n\nnumber b = qGrow(2)\naction all =\n    if b > 1\n        then qGo\n    else\n        qPut(4)\n")
+        self.same("var a = 1\npart p(v)\n    fcn grow(n) = n * v\n    action go = a -> v\n    action put(n) = a -> n\npart q = p(3)\nnum b = q.grow(2)\naction all =\n    if b > 1\n        then q.go\n    else\n        q.put(4)\n",
+                  "var a = 1\nfcn qGrow(n) = n * 3\naction qGo = a -> 3\naction qPut(n) = a -> n\nnum b = qGrow(2)\naction all =\n    if b > 1\n        then qGo\n    else\n        qPut(4)\n")
 
     def test_uses_without_a_name(self):
         made = self.lines(BUTTON + 'var a = 1\npoint button1Spot = (0, 0)\naction go = a -> 1\nbutton("A", (0, 1), go)\nbutton("B", (0, 2), go)\n')
         self.assertEqual([re.sub(r"[_{}]", "", e["latex"].split("=")[0]) for e in made], ["a", "button1Spot", "go", "button2Spot", "button3Spot"])
 
     def test_where_it_stands_and_in_which_order(self):
-        self.same("Shop\n    when n > 1\n        dot((1, 1))\nnumber n = 2\npart dot(at)\n    point spot = at\n        show: yes\n",
-                  "Shop\n    when n > 1\n        point dot1Spot = (1, 1)\n            show: yes\nnumber n = 2\n")
+        self.same("Shop\n    when n > 1\n        dot((1, 1))\nnum n = 2\npart dot(at)\n    point spot = at\n        show: yes\n",
+                  "Shop\n    when n > 1\n        point dot1Spot = (1, 1)\n            show: yes\nnum n = 2\n")
 
     def test_several_files(self):
         folder = project(self.dir, main_plot='include "b.plot"\npart q = p(1)\n').folder
-        Path(folder, "b.plot").write_text("part p(v)\n    number a = v + foo\n", "utf-8")
+        Path(folder, "b.plot").write_text("part p(v)\n    num a = v + foo\n", "utf-8")
         with self.assertRaises(SystemExit) as e:
             compile_project(project(self.dir))
         self.assertIn("b.plot:2: nothing is called foo (used in main.plot:2)", str(e.exception))
 
     def test_a_mistake_is_told_once(self):
-        said = self.refused("part p()\n    number a = foo\np()\np()\npart q = p()\n")
+        said = self.refused("part p()\n    num a = foo\np()\np()\npart q = p()\n")
         self.assertEqual(said.count("nothing is called foo"), 1)
 
     def test_names_that_part_was_before(self):
-        self.same("number part = 3\nfcn f(part) = part + 1\nnumber a = f(part)\n", "number part = 3\nfcn f(part) = part + 1\nnumber a = f(part)\n")
+        self.same("num part = 3\nfcn f(part) = part + 1\nnum a = f(part)\n", "num part = 3\nfcn f(part) = part + 1\nnum a = f(part)\n")
 
     def test_actions_given(self):
         self.same("var a = 1\nvar b = 1\npart p(does)\n    action go =\n        b -> 2,\n        does\npart q = p((a -> 2))\npart r = p(if b > 1 then a -> 3 else a -> 4)\n",
@@ -115,11 +115,11 @@ class Parts(Made):
                 (BUTTON + 'button("a", (0, 0))', "does is missing: button(text, place, does, paint = blue, seen = yes)"),
                 (BUTTON + 'button("a", 1, 2, 3, 4, 5)', "too many values"), (BUTTON + 'button("a", plase: 1)', "did you mean place?"),
                 (BUTTON + 'buton("a")', "there is no part called buton (did you mean button?)"),
-                ('part p(t)\n    number a = t + 1\np("x")', 't is the text "x" here'), ("part p()\n    q()\npart q()\n    p()\np()", "p -> q -> p"),
-                ("part p\n    number a = 1", "a part needs brackets"), ("part p()\n    ticker\n        a -> 1\np()", "the ticker can't stand in a part"),
-                ("part p()\n    y = x\nwhen 1 > 0\n    p()", "can't stand in a when"), ("part p(v)\n    number a = v\npart s = p([1, 2])", "a is called a number, but it is a list of numbers"),
-                ("part p(v)\n    number a = v\npart s = p(1)\nnumber b = s.c", "s has no c: it has a"), ("part p(v)\n    number a = v\npart s = p(1)\nnumber b = s", "s is a use of the part p, not a value"),
-                ("part p(v)\n    number a = v\np(1)\nnumber b = p1A", "write `part name = p(...)` there, and `name.a` here"),
+                ('part p(t)\n    num a = t + 1\np("x")', 't is the text "x" here'), ("part p()\n    q()\npart q()\n    p()\np()", "p -> q -> p"),
+                ("part p\n    num a = 1", "a part needs brackets"), ("part p()\n    ticker\n        a -> 1\np()", "the ticker can't stand in a part"),
+                ("part p()\n    y = x\nwhen 1 > 0\n    p()", "can't stand in a when"), ("part p(v)\n    num a = v\npart s = p([1, 2])", "a is called a num, but it is a list"),
+                ("part p(v)\n    num a = v\npart s = p(1)\nnum b = s.c", "s has no c: it has a"), ("part p(v)\n    num a = v\npart s = p(1)\nnum b = s", "s is a use of the part p, not a value"),
+                ("part p(v)\n    num a = v\np(1)\nnum b = p1A", "write `part name = p(...)` there, and `name.a` here"),
                 ("part p(v)\n    action a = v -> 1\np(3)", "it must be given a name, not 3"), ("part s = 3", "a part stands here with its values in brackets"),
                 ("part p(v)\n    point a = (0, 0)\n        label: \"${v}\"\np(1 + 2)", "a label can only show a name")):
             with self.subTest(text=text):
@@ -142,7 +142,7 @@ class Parts(Made):
         self.assertEqual(meaning(syntax.read(syntax.write(there))), meaning(there))
 
     def test_explain(self):
-        folder = project(self.dir, main_plot="part p(v)\n    number a = v + 1\npart q = p(2)\n")
+        folder = project(self.dir, main_plot="part p(v)\n    num a = v + 1\npart q = p(2)\n")
         self.assertIn("q_{A}=2+1", explain(folder, "q.a"))
         self.assertIn("used 1 times", explain(folder, "p"))
         self.assertIn("q.a", explain(folder, "q"))
@@ -151,8 +151,8 @@ class Parts(Made):
 class Sequences(Made):
     def test_what_it_becomes(self):
         self.same("var a = 1\nsequence s\n    a -> 2\n    wait 0.5 s\n    a -> 3\naction go = s\nticker\n    a -> a + dt\n",
-                  "var a = 1\naction s =\n    sStep -> 1,\n    sBegan -> sequencesTime\nvar sStep = 0\nvar sBegan = 0\nnumber sClock = sequencesTime - sBegan\nnumber sRunning = sStep > 0\naction sStop = sStep -> 0\n"
-                  "number sWait = if sStep == 1 then 0 else if sStep == 2 then 500\nnumber sDue = sStep > 0 and sClock >= sWait\n"
+                  "var a = 1\naction s =\n    sStep -> 1,\n    sBegan -> sequencesTime\nvar sStep = 0\nvar sBegan = 0\nnum sClock = sequencesTime - sBegan\nnum sRunning = sStep > 0\naction sStop = sStep -> 0\n"
+                  "num sWait = if sStep == 1 then 0 else if sStep == 2 then 500\nnum sDue = sStep > 0 and sClock >= sWait\n"
                   "action sNext =\n    if sStep == 1\n        a -> 2\n        sStep -> 2\n    else if sStep == 2\n        a -> 3\n        sStep -> 0\n    sBegan -> sBegan + sWait\n"
                   "action go = s\nticker\n    if sDue\n        sNext\n        sequencesLate -> dt + sequencesLate\n    else\n        a -> a + (dt + sequencesLate)\n"
                   "        if sStep > 0\n            sequencesTime -> sequencesTime + (dt + sequencesLate)\n        sequencesLate -> 0\nvar sequencesTime = 0\nvar sequencesLate = 0\n")
@@ -167,7 +167,7 @@ class Sequences(Made):
         self.assertFalse(written(starts) & written(usual))
 
     def test_in_a_part(self):
-        made = self.lines("part p(v)\n    var a = v\n    sequence s\n        a -> 2\n        wait 10 ms\npart q = p(1)\npart r = p(2)\naction go =\n    q.s,\n    r.s.stop\nnumber on = if q.s.running then 1 else 0\n")
+        made = self.lines("part p(v)\n    var a = v\n    sequence s\n        a -> 2\n        wait 10 ms\npart q = p(1)\npart r = p(2)\naction go =\n    q.s,\n    r.s.stop\nnum on = if q.s.running then 1 else 0\n")
         self.assertIn("g_{o}=\\left(q_{S},r_{SStop}\\right)", [e["latex"] for e in made])
         self.assertEqual(self.ticker["handlerLatex"].count("Due"), 2)
 
@@ -221,9 +221,9 @@ class Clicks(Made):
 
 class Colors(Made):
     def test_words_and_digits_in_formulas(self):
-        self.same('var a = 1\ncolor k = red\ncolors m = [blue, "#ff8800", "#fff"]\npoint p = (1, 2)\n    show: yes\n    color: if a > 1 then red else m[1]\n',
-                  'var a = 1\ncolor k = rgb(199, 68, 64)\ncolors m = [rgb(45, 112, 179), rgb(255, 136, 0), rgb(255, 255, 255)]\npoint p = (1, 2)\n    show: yes\n    color: if a > 1 then rgb(199, 68, 64) else m[1]\n')
-        self.same("number red = 3\nnumber b = red + 1\nfcn f(blue) = blue + 1\nnumbers c = [green for green = [1, 2]]\n", "number red = 3\nnumber b = 3 + 1\nfcn f(blue) = blue + 1\nnumbers c = [green for green = [1, 2]]\n".replace("3 + 1", "red + 1"))
+        self.same('var a = 1\ncolor k = red\nlist m = [blue, "#ff8800", "#fff"]\npoint p = (1, 2)\n    show: yes\n    color: if a > 1 then red else m[1]\n',
+                  'var a = 1\ncolor k = rgb(199, 68, 64)\nlist m = [rgb(45, 112, 179), rgb(255, 136, 0), rgb(255, 255, 255)]\npoint p = (1, 2)\n    show: yes\n    color: if a > 1 then rgb(199, 68, 64) else m[1]\n')
+        self.same("num red = 3\nnum b = red + 1\nfcn f(blue) = blue + 1\nlist c = [green for green = [1, 2]]\n", "num red = 3\nnum b = 3 + 1\nfcn f(blue) = blue + 1\nlist c = [green for green = [1, 2]]\n".replace("3 + 1", "red + 1"))
         self.same('part p(c)\n    color k = if 1 > 0 then c else black\npart q = p("#ff8800")\npart r = p(red)\n', "color qK = if 1 > 0 then rgb(255, 136, 0) else rgb(0, 0, 0)\ncolor rK = if 1 > 0 then rgb(199, 68, 64) else rgb(0, 0, 0)\n")
         self.assertIn("Desmos has no texts as values", self.refused('a = "hello" + 1'))
 
@@ -240,8 +240,8 @@ class Loops(Made):
         for a, b in (("if 3 in o then 1 else 0", "if total(o == 3) > 0 then 1 else 0"), ("if 3 not in o then 1 else 0", "if total(o == 3) == 0 then 1 else 0"),
                      ("[k in o for k = o]", "[if total(o == k) > 0 then 1 else 0 for k = o]"), ("clamp(a, 0, 3)", "min(max(a, 0), 3)"), ("1 + (a in o)", "1 + (if total(o == a) > 0 then 1 else 0)")):
             with self.subTest(a):
-                self.same(f"numbers o = [1, 3]\nnumber a = 2\nv = {a}\n", f"numbers o = [1, 3]\nnumber a = 2\nv = {b}\n")
-        self.same("fcn clamp(k) = k + 1\nnumber a = clamp(2)\n", "fcn clamp(k) = k + 1\nnumber a = clamp(2)\n")
+                self.same(f"list o = [1, 3]\nnum a = 2\nv = {a}\n", f"list o = [1, 3]\nnum a = 2\nv = {b}\n")
+        self.same("fcn clamp(k) = k + 1\nnum a = clamp(2)\n", "fcn clamp(k) = k + 1\nnum a = clamp(2)\n")
 
     def test_messages(self):
         for text, message in (("o = [1]\na = o in o", "o is a list, and `in` asks about one value: [k in o for k = o]"), ("a = 1 in 2", "after `in` stands a list, and 2 is not one"),
@@ -269,12 +269,12 @@ class Recursion(Made):
 
 class Types(Made):
     def test_a_type_stays_or_it_is_var(self):
-        self.lines("var a = 1\naction go = a -> [1, 2]\nnumbers b = [1]\nnumber c = 2\naction set2(v) = c -> v\naction more =\n    b -> [],\n    c -> b[1] + total(b)\nlist d = []\naction e2 = d -> [(1, 2)]\n")
-        self.assertIn("main.plot:1: a is called a number, but main.plot:2 writes a list of numbers to it: write var a", self.refused("number a = 1\naction go = a -> [1, 2]\n"))
-        self.assertIn("a is called a number, but main.plot:2 writes a point to it", self.refused("number a = 1\npoint P = (1, 2)\n    show: yes\n    click: a -> (1, 2)\n"))
+        self.lines("var a = 1\naction go = a -> [1, 2]\nlist b = [1]\nnum c = 2\naction set2(v) = c -> v\naction more =\n    b -> [],\n    c -> b[1] + total(b)\nlist d = []\naction e2 = d -> [(1, 2)]\n")
+        self.assertIn("main.plot:1: a is called a num, but main.plot:2 writes a list to it: write var a", self.refused("num a = 1\naction go = a -> [1, 2]\n"))
+        self.assertIn("a is called a num, but main.plot:2 writes a point to it", self.refused("num a = 1\npoint P = (1, 2)\n    show: yes\n    click: a -> (1, 2)\n"))
 
     def test_words_of_other_languages(self):
-        for text, message in (("num a = 1", "write number a"), ("let a = 1", "var a"), ("def f(x2) = 1", "write fcn f(a, b)"), ("f(k) =\n    return k + 1", "leave it out, the last line"), ("bool a = 1", "write var a = no")):
+        for text, message in (("int a = 1", "write num a"), ("let a = 1", "var a"), ("def f(x2) = 1", "write fcn f(a, b)"), ("f(k) =\n    return k + 1", "leave it out, the last line"), ("bool a = 1", "write var a = no")):
             with self.subTest(text):
                 self.assertIn(message, self.refused(text))
 
