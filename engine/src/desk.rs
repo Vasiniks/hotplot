@@ -139,9 +139,9 @@ impl Desk {
         let doc = Doc::new(state);
         let list: Vec<&Json> = doc.list.iter().map(|e| &**e).collect();
         let new = Graph::of(&doc.head, &list, g.size)?;
-        let options = std::mem::take(&mut g.options);
+        let (options, watch) = (std::mem::take(&mut g.options), g.watch);
         *g = new;
-        g.options = options;
+        (g.options, g.watch) = (options, watch);
         self.doc = doc;
         self.doc.loaded(g);
         let ui = &mut self.panel.ui;
@@ -176,7 +176,6 @@ impl Desk {
         self.load(g);
     }
     /// with the list, or without it: then the buttons at the right edge stay (as with a folded list), or go too
-    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn shows(&mut self, g: &mut Graph, list: bool, buttons: bool) {
         self.leave(g);
         self.choose(None);
