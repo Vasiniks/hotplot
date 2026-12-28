@@ -63,6 +63,11 @@ impl Graph {
                 free(g, v) && (all.contains(&v) || all.iter().any(|&n| g.hangs_on(n, v)))
             };
             let minus = |a: &Ast, b: &Ast| Ast::Op(crate::parse::Op::Sub, Box::new(a.clone()), Box::new(b.clone()));
+            // a=z^2 and y=z^2 are drawn over z, whatever that one free name is; lists only over x
+            let lone = |g: &mut Graph, a: &Ast| match g.free_names(a, &[])[..] {
+                [v] if v != x && v != turn && g.kind_with(&format!("curve of item {i}"), a, &[], &[v]).is_ok_and(|k| k == Ty::Num) => Some(v),
+                _ => None,
+            };
             let named = |a: &Ast, n: Name| matches!(a, Ast::Name(m) if *m == n);
             // (shape, functions with their variables)
             let (shape, bodies): (Shape, Vec<(Ast, Vec<Name>, Cmp)>) = match (&*ast, params) {
@@ -81,13 +86,15 @@ impl Graph {
                     if let ([a, b], [c]) = (&sides[..], &how[..]) {
                         for (a, b, c) in [(a, b, *c), (b, a, turned(*c))] {
                             for (v, other, shape) in [(y, x, Shape::Up), (x, y, Shape::Across), (r, turn, Shape::Polar)] {
-                                if found.is_none() && named(a, v) && free(self, v) && !on(self, b, v) {
+                                // r is a direction here even if it also names a value
+                                if found.is_none() && named(a, v) && (v == r || free(self, v)) && !on(self, b, v) {
                                     if shape == Shape::Polar && c != Cmp::Eq {
                                         // everything nearer or further than the line
                                         found = Some((Shape::Plane, vec![(minus(a, b), vec![r, turn], c)]));
                                         continue;
                                     }
-                                    found = Some((shape, vec![(b.clone(), vec![other], c)]));
+                                    let over = if shape == Shape::Up && c == Cmp::Eq { lone(self, b).unwrap_or(other) } else { other };
+                                    found = Some((shape, vec![(b.clone(), vec![over], c)]));
                                 }
                             }
                         }
@@ -105,10 +112,18 @@ impl Graph {
                         None => continue,
                     }
                 }
+                // r=8 names a value and is a circle too
+                (a, None) if self.items[i].def.is_some_and(|d| !self.names.list[d as usize].ends_with(' ') || self.names.list[d as usize].contains(" again, ")) && lone(self, a).is_some() => {
+                    let v = lone(self, a).unwrap();
+                    (Shape::Up, vec![(a.clone(), vec![v], Cmp::Eq)])
+                }
+                (a, None) if self.items[i].json["latex"].as_str().and_then(|l| self.names.head(l)).is_some_and(|h| h.0 == "r") && !on(self, a, x) => (Shape::Polar, vec![(a.clone(), vec![turn], Cmp::Eq)]),
                 (a, None) => {
                     let group = matches!(a, Ast::Group(_)) || !on(self, a, x);
                     if group && on(self, a, t) {
                         (Shape::Path, vec![(a.clone(), vec![t], Cmp::Eq)])
+                    } else if !group && self.free_names(a, &[]).len() > 1 {
+                        continue; // a=x+y
                     } else if !group {
                         (Shape::Up, vec![(a.clone(), vec![x], Cmp::Eq)])
                     } else if self.items[i].def.is_some_and(|d| !self.names.list[d as usize].ends_with(' ')) && on(self, a, turn) {

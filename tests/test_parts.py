@@ -57,6 +57,12 @@ class Parts(Made):
                   "number k = 5\nnumber size = 7\nnumbers qA = [k2 * (k + size) for k2 = [1...3]]\nnumber qB =\n    k2 = 2\n    k2 + (k + size)\n"
                   "fcn qC(k2) = k2 + (k + size)\nnumber qSize = 1\nnumber qD = qSize + (k + size)\n")
 
+    def test_a_value_in_front_of_brackets(self):
+        """v(a + 1)^2 is v * (a + 1)^2 and (v(a + 1))^2 is the square of the product, whatever v stands for"""
+        for v in ("size", "2", "size + 1"):
+            for a, b in ((f"v(a + 1)^2", f"({v}) * (a + 1)^2"), (f"(v(a + 1))^2", f"(({v}) * (a + 1))^2"), (f"1 / (v(a + 1))", f"1 / (({v}) * (a + 1))")):
+                self.same(f"number size = 2\nnumber a = 3\npart p(v)\n    number b = {a}\npart q = p({v})\n", f"number size = 2\nnumber a = 3\nnumber qB = {b}\n")
+
     def test_brackets_stay(self):
         self.same("part p(v)\n    number a = 2 * v\n    number b = v^2\npart q = p(1 + 2)\n", "number qA = 2 * (1 + 2)\nnumber qB = (1 + 2)^2\n")
 
@@ -122,12 +128,12 @@ class Parts(Made):
     def test_tidy_and_types(self):
         self.assertEqual(tidy('part b( text,at=(0,0) )\n   p=at\n     label:text\nb("a")\nq=b("b",at:(1 , 2))\n'),
                          'part b(text, at = (0, 0))\n    p = at\n        label: text\n\nb("a")\nq = b("b", at: (1, 2))\n')
-        bare = 'part b(text, at)\n    p = at\n        label: text\n\nb("a", (0, 0))\nq = b("b", (1, 2))\nr = q.p\n'
-        said = 'part b(text, at)\n    point p = at\n        label: text\n\nb("a", (0, 0))\npart q = b("b", (1, 2))\npoint r = q.p\n'
+        bare = 'part b(text, at)\n    p = at\n        label: text\n\nb("a", (0, 0))\nq = b("b", (1, 2))\ns = q.p\n'
+        said = 'part b(text, at)\n    point p = at\n        label: text\n\nb("a", (0, 0))\npart q = b("b", (1, 2))\npoint s = q.p\n'
         self.assertEqual(tell_types(bare, True), said)
         self.assertEqual(tell_types(said, False), bare)
         b = compile_project(project(self.dir, main_plot=bare))[3]
-        self.assertEqual(sorted(re.search(r"write (\w+ \w+)", m)[1] for m in b.missing_types()), ["part q", "point p", "point r"])
+        self.assertEqual(sorted(re.search(r"write (\w+ \w+)", m)[1] for m in b.missing_types()), ["part q", "point p", "point s"])
 
     def test_what_is_written_reads_the_same(self):
         from hotplot.tidy import meaning
@@ -145,11 +151,20 @@ class Parts(Made):
 class Sequences(Made):
     def test_what_it_becomes(self):
         self.same("var a = 1\nsequence s\n    a -> 2\n    wait 0.5 s\n    a -> 3\naction go = s\nticker\n    a -> a + dt\n",
-                  "var a = 1\naction s =\n    sStep -> 1,\n    sClock -> 0\nvar sStep = 0\nvar sClock = 0\nnumber sRunning = sStep > 0\naction sStop = sStep -> 0\n"
+                  "var a = 1\naction s =\n    sStep -> 1,\n    sBegan -> sequencesTime\nvar sStep = 0\nvar sBegan = 0\nnumber sClock = sequencesTime - sBegan\nnumber sRunning = sStep > 0\naction sStop = sStep -> 0\n"
                   "number sWait = if sStep == 1 then 0 else if sStep == 2 then 500\nnumber sDue = sStep > 0 and sClock >= sWait\n"
-                  "action sNext =\n    if sStep == 1\n        a -> 2\n        sStep -> 2\n    else if sStep == 2\n        a -> 3\n        sStep -> 0\n    sClock -> sClock - sWait\n"
+                  "action sNext =\n    if sStep == 1\n        a -> 2\n        sStep -> 2\n    else if sStep == 2\n        a -> 3\n        sStep -> 0\n    sBegan -> sBegan + sWait\n"
                   "action go = s\nticker\n    if sDue\n        sNext\n        sequencesLate -> dt + sequencesLate\n    else\n        a -> a + (dt + sequencesLate)\n"
-                  "        if sStep > 0\n            sClock -> sClock + (dt + sequencesLate)\n        sequencesLate -> 0\nvar sequencesLate = 0\n")
+                  "        if sStep > 0\n            sequencesTime -> sequencesTime + (dt + sequencesLate)\n        sequencesLate -> 0\nvar sequencesTime = 0\nvar sequencesLate = 0\n")
+
+    def test_the_ticker_may_start_it_again(self):
+        """while it runs, too: what starts it and what makes its time go on never write the same name (Desmos would refuse every tick from then on)"""
+        made = self.lines("var a = 1\nsequence s\n    a -> 2\n    wait 10 ms\nticker\n    s\n")
+        starts = next(e["latex"] for e in made if e["latex"].startswith("s=")).split("=", 1)[1]
+        written = lambda t: set(re.findall(r"([a-z]_\{\w+\})\\to", t))  # noqa: E731
+        usual = self.ticker["handlerLatex"].split("s_{Next}")[1].split(",", 2)[2]
+        self.assertTrue(written(starts) and written(usual))
+        self.assertFalse(written(starts) & written(usual))
 
     def test_in_a_part(self):
         made = self.lines("part p(v)\n    var a = v\n    sequence s\n        a -> 2\n        wait 10 ms\npart q = p(1)\npart r = p(2)\naction go =\n    q.s,\n    r.s.stop\nnumber on = if q.s.running then 1 else 0\n")
@@ -157,9 +172,13 @@ class Sequences(Made):
         self.assertEqual(self.ticker["handlerLatex"].count("Due"), 2)
 
     def test_repeat(self):
-        for how, after in (("yes", "1"), ("no", "0"), ("a > 1", r"\left\{a>1:1,0\right\}")):
+        for how, after in (("yes", "1"), ("no", "0")):
             made = self.lines(f"var a = 1\nsequence s\n    repeat: {how}\n    a -> 2\n    wait 10 ms\naction go = s\n")
             self.assertIn(rf"s_{{Step}}=2:s_{{Step}}\to {after}", next(e["latex"] for e in made if e["latex"].startswith("s_{Next}")))
+        # a condition sees what the last step wrote: it has a step of its own, unless that step only waits
+        for last, step in (("", 3), ("    wait 5 ms\n", 3)):
+            made = self.lines(f"var a = 1\nsequence s\n    repeat: a > 1\n    a -> 2\n    wait 10 ms\n    a -> 3\n{last}action go = s\n")
+            self.assertIn(rf"s_{{Step}}={step}:s_{{Step}}\to \left\{{a>1:1,0\right\}}", next(e["latex"] for e in made if e["latex"].startswith("s_{Next}")))
 
     def test_messages(self):
         for text, message in (

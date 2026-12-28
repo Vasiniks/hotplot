@@ -5,7 +5,7 @@ from .fragile import FRAGILE
 from .graphs import FORMULAS, INSIDE
 from .names import desmos
 from .steps import endless, late
-from .syntax import BUILTINS, COLORS
+from .syntax import BUILTINS, COLORS, TYPES
 from .tree import bound_in, children, each_formula, is_action, names_in, over, rename
 
 ARGS = {"max": (1, None), "min": (1, None), "sin": (1, 1), "cos": (1, 1), "tan": (1, 1), "log": (1, 1), "ln": (1, 1),
@@ -105,6 +105,96 @@ def sets_of(x, actions, seen=()):
     if k in ("with", "for"):
         return sets_of(x[1], actions, seen)
     return set(), set(), set()
+
+
+ONE, NOUGHT = ("num", "1"), ("num", "0")
+AGAINST = {"=": ("!=", "<", ">"), "!=": ("=",), "<": ("=", ">", ">="), ">": ("=", "<", "<="), "<=": (">",), ">=": ("<",)}
+
+
+def facts(c):
+    """what a condition says: {(left side, sign, right side)}, of an `and` all of them; of an `or` {("or", {the facts of each})}"""
+    if c[0] == "and":
+        return frozenset().union(*map(facts, c[1]))
+    if c[0] == "or":
+        return frozenset({("or", frozenset(map(facts, c[1])))})
+    if c[0] == "differs":
+        return same(c[1], "!=", c[2])
+    if c[0] != "compare" or len(c[1]) != 3:
+        return frozenset()
+    a, sign, b = c[1]
+    if sign == "=" and b == ONE and a[0] == "when" and a[2] in (None, NOUGHT):         # an `or` as short.py writes it
+        return facts(("or", [y if v == ONE else ("and", [y, ("compare", [v, "=", ONE])]) for y, v in a[1] if v != NOUGHT]))
+    if sign == "=" and b == ONE and a[0] == "when" and a[2] == ONE and all(v == NOUGHT for _, v in a[1]):              # a `not`
+        return frozenset().union(*(otherwise(y) for y, _ in a[1]))
+    if sign == ">" and b == NOUGHT and a[0] == "abs" and a[1][:2] == ("op", "-"):
+        return same(a[1][2], "!=", a[1][3])                   # abs(a - b) > 0
+    return same(a, sign, b) if sign == "=" else frozenset({(repr(a), sign, repr(b))})
+
+
+def same(a, sign, b):
+    """a = b says as much about b as about a"""
+    return frozenset({(repr(a), sign, repr(b)), (repr(b), sign, repr(a))})
+
+
+def otherwise(c):
+    """what holds where a condition doesn't"""
+    if c[0] == "compare" and len(c[1]) == 3 and c[1][1] == "=":
+        return same(c[1][0], "!=", c[1][2])
+    return frozenset()                                        # (not a < b isn't a >= b: a may be undefined)
+
+
+def exclude(one, other, numbers):
+    """can two sets of facts never hold together? a = 1 and a = 2, a > 1 and a <= 1. numbers: {name: the number it always is}"""
+    every = one | other
+    plain = frozenset(f for f in every if f[0] != "or")
+
+    def against(s, b, t, d):
+        return t in AGAINST[s] if b == d else s == t == "=" and b in numbers and d in numbers and numbers[b] != numbers[d]
+    return any(a == c and against(s, b, t, d) for a, s, b in plain for c, t, d in plain) or any(all(exclude(plain, ways, numbers) for ways in f[1]) for f in every - plain)
+
+
+def meeting(x, actions, numbers, known=frozenset(), seen=()):
+    """({name: [the facts under which it is written]}, {names that two `if`s after each other write, where nothing shows that only one of them can hold})"""
+    k = x[0]
+    if k == "set":
+        return {x[1]: [known]}, set()
+    if k in ("name", "call"):
+        d = actions.get(x[1])
+        return meeting(d["body"], actions, numbers, known, seen + (x[1],)) if d and x[1] not in seen else ({}, set())
+    if k == "group":
+        out, twice = {}, set()
+        for y in x[1]:
+            now, two = meeting(y, actions, numbers, known, seen)
+            twice |= two | {n for n in now if any(not exclude(a, b, numbers) for a in now[n] for b in out.get(n, ()))}
+            for n, ways in now.items():
+                out.setdefault(n, []).extend(ways)
+        return out, twice
+    if k == "when":
+        out, twice = {}, set()
+        for c, v in x[1] + ([(None, x[2])] if x[2] else []):
+            now, two = meeting(v, actions, numbers, known | facts(c) if c else known, seen)
+            known |= otherwise(c) if c else known
+            twice |= two
+            for n, ways in now.items():
+                out.setdefault(n, []).extend(ways)
+        return out, twice
+    if k in ("with", "for"):
+        return meeting(x[1], actions, numbers, known, seen)
+    return {}, set()
+
+
+def both_ways(decls):
+    """[(declaration, name)]: two `if`s after each other that write the same; where both hold, Desmos refuses the whole action and says nothing"""
+    actions, out, told = {d["name"]: d for d in decls if d["kind"] == "action"}, [], set()
+    numbers = {repr(("num", str(n))): n for n in range(100)}
+    numbers |= {repr(("name", d["name"])): float(d["body"][1]) for d in decls if d["kind"] == "define" and not d.get("var") and isinstance(d.get("body"), tuple) and d["body"][0] == "num"}
+    for d in decls:
+        for what, x, act in formulas(d) if not d.get("sequence") else ():
+            for n in sorted(meeting(x, actions, numbers)[1]) if act else ():
+                if n not in told:
+                    told.add(n)
+                    out.append((d, n))
+    return out
 
 
 def check(decls, builder=None, new_names=True):
@@ -354,6 +444,8 @@ def count(x, fns, say):
 def unknown(n, defs, say):
     if n in ("true", "false"):
         return say(f"write {'yes' if n == 'true' else 'no'} instead of {n}")
+    if n in TYPES and n not in defs:                          # points spots, with options under it
+        return say(f"`{n} NAME` needs its value behind it: {n} NAME = ... (options like `color:` stand under that one line, not under a second one)")
     if n in ELSEWHERE:
         return say(f"nothing is called {n}: {ELSEWHERE[n]}")
     f = next((f for f in sorted(BUILTINS, key=len, reverse=True) if len(f) > 1 and n.startswith(f) and (n[len(f):] in defs or n[len(f):] in ("x", "y"))), None)

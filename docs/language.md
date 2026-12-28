@@ -145,6 +145,14 @@ folder "Round"                          # a folder; everything indented is in it
 - **What lies on top.** Later drawings lie over earlier ones, and pictures lie under all drawings, wherever they stand. A picture with
   `foreground: yes` takes its place among the drawings: over those before it, under those after it. (Tried in the Desmos API, v1.13.)
 - `if … then … else …` inside a formula. Without `else` the value is undefined, which is also how a picture is hidden.
+- An `if` in an `if` gets a line of its own, with its `else` under it. `then if b` and an `else` in the row of that `then` could belong to either, so it is a mistake.
+- One run of an action may set a variable once. `check` refuses an action that surely sets it twice, and notes two `if`s after each other that write the same,
+  unless their conditions exclude each other: where both hold, Desmos does nothing at all. `else if` makes sure.
+- `list[list > 3]`, `list[alive == 1]` and `list[alive[k] == 1 for k = [1...4]]` pick the values for which that is so. A yes/no *name* there would be a place,
+  1 or 0: write `list[bought == 1]` (`check --strict` says so).
+- `2^3^2` is `2^(3^2)`. With a value `size`, `size(a + 1)^2` is `size * (a + 1)^2`, and `(size(a + 1))^2` the square of all of it.
+- A formula with `x` or `y` in it is a curve and has no value of its own: `check --strict` says so about `number a = x + 1`. `r` can be a value like any other
+  (`var r = 8`); without a type or `var` in front, `r = 8` is the circle.
 
 More of the core, each here because a real graph needs it:
 
@@ -395,9 +403,10 @@ at once, like in an action. The compiler makes the step counter and the clock th
 
 - `pay` in a click or an action starts it, from the top if it is already running.
 - `pay.running` is a yes/no value, `pay.stop` ends it, `pay.step` is the number of the step (0: not running), `pay.clock` the milliseconds in it.
-- `repeat: yes` under its name: again and again until `pay.stop`. `repeat: money > 3`: again as long as that holds at its end.
+- `repeat: yes` under its name: again and again until `pay.stop`. `repeat: money > 3`: again if that holds when the last step is done, with what
+  that step wrote.
 - `wait` can't stand inside an `if`, and a sequence takes no values. Put it into a part for that.
-- It runs by the ticker; without one in the program it gets its own. Each sequence has its own clock, and several may run at once. When a step is due, the
+- It runs by the ticker; without one in the program it gets its own. Several may run at once, and the ticker may start one again that still runs. When a step is due, the
   ticker's own lines wait for the next run, which then gets the time of both: so a sequence and the ticker may write the same variable.
 
 ## Tests (3)

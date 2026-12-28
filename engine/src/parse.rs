@@ -1798,8 +1798,8 @@ pub fn split_define(latex: &str) -> Option<(String, Option<Vec<String>>, &str)> 
         rest = rest[end + close.len()..].trim_start();
     }
     let body = rest.strip_prefix('=')?;
-    // r = ... is a curve around the middle, r(n) = ... a function like any other
-    if name == "r" && params.as_ref().is_none_or(|p: &Vec<String>| p.iter().any(|p| p == "\\theta")) {
+    // r(θ) = ... is a curve around the middle, r(n) = ... a function like any other; r = ... is both a name and such a curve
+    if name == "r" && params.as_ref().is_some_and(|p: &Vec<String>| p.iter().any(|p| p == "\\theta")) {
         return None;
     }
     Some((name, params, body))

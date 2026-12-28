@@ -418,7 +418,7 @@ impl Graph {
     pub fn slider(&mut self, i: usize) -> Option<Slider> {
         let item = self.items.get(i)?;
         // y=2 and x=2 are lines with a slider; they have no name an action could write
-        let line = item.json["latex"].as_str().filter(|_| item.curve.is_some()).and_then(|l| l.trim().strip_prefix(['x', 'y', 'r'])?.trim_start().strip_prefix('=')?.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
+        let line = item.json["latex"].as_str().filter(|_| item.curve.is_some()).and_then(|l| l.trim().strip_prefix(['x', 'y', 'r'])?.trim_start().strip_prefix('=')?.trim().parse::<f64>().ok()).filter(|v| v.is_finite() && item.def.is_none_or(|d| self.names.list[d as usize] != "r"));
         let d = match line {
             Some(_) => u32::MAX,
             None => item.def.filter(|&d| self.plain_number(d) && !self.names.list[d as usize].ends_with(' '))?,

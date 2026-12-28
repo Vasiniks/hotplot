@@ -82,9 +82,9 @@ def main(argv=None):
             return None
         b = compile_project(project)[3]
         if "--strict" in flags and (missing := b.missing_types()):
-            raise SystemExit("\n".join(missing) + f"\n{len(missing)} mistakes (python -m hotplot tidy --types FILE or FOLDER puts these right)")
-        for m in b.slow:
-            print(m)
+            raise SystemExit("\n".join(missing) + f"\n{len(missing)} mistakes (python -m hotplot tidy --types FILE or FOLDER writes the missing types)")
+        for m in dict.fromkeys(map(str, b.slow + b.notes)):
+            print("note:", m)
         return print(f"{len(b.names)} names, {len(b.decls)} items: no mistakes")
     raise SystemExit(__doc__)
 

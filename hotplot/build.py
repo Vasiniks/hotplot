@@ -10,11 +10,12 @@ import os
 import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from .signs import LETTER, for_desmos, write_greek
 from . import syntax
-from .check import check, overwritten, rings, slow
+from .check import both_ways, check, overwritten, rings, slow
 from .formula import normal, read, show
 from .fragile import FRAGILE
 from .graphs import FORMULAS, Kinds, save, spots
@@ -25,7 +26,7 @@ from .project import Project
 from .rename import rename
 from .short import expand_all, writes
 from .steps import Cannot, late, merged, nested
-from .tree import children, each_formula, is_action, names_in, over
+from .tree import Held, children, each_formula, is_action, names_in, over
 from .tree import rename as rename_tree
 
 FIELD_OF = {"color": "colorLatex", "hideFromStudents": "secret", "showInFront": "inFrontOfEverything"}                            # the property of the source that Desmos calls otherwise
@@ -47,7 +48,8 @@ def products(x, values):
         return y[0] == "call" and y[1] in values and y[2]
 
     def go(y, whole=True):
-        if whole and y[0] == "op" and y[1] == "^" and is_one(y[2]):
+        whole = whole or isinstance(y, Held)
+        if whole and y[0] == "op" and y[1] == "^" and is_one(y[2]) and not isinstance(y[2], Held):
             return ("op", "*", ("name", y[2][1]), ("op", "^", inside(y[2]), go(y[3])))
         if whole and is_one(y):
             return ("op", "*", ("name", y[1]), inside(y))
@@ -68,6 +70,20 @@ def unseen(decls):
     out += [f"{d['file']}:{d['line']}: Desmos ignores the click of a point that can be dragged: leave out dragMode" for d in decls
             if d["kind"] in ("define", "draw") and "click" in d["fields"] and d["body"][0] == "group" and d["fields"].get("dragMode", "NONE") != "NONE"]
     return out + [f"{d['file']}:{d['line']}: instead of `draw`, write `show: yes` under the name (Tidy up does it)" for d in decls if d.get("old")][:1]
+
+
+def lost(decls):
+    """what compiles, but can't be meant: a formula with x or y in it is a curve and no value, and yes is no place in a list"""
+    out = [told(d, f"{n or 'a yes/no value'} stands in list[ ] as a place, 1 or 0. To pick those that are yes, write list[{n or '...'} == 1]") for d in decls for n in d.get("yesPlaces", ())]
+    known = {d["name"] for d in decls if d["kind"] == "define"}
+    for d in decls:
+        if d["kind"] != "define" or not named(d) or d.get("params") is not None or not isinstance(d.get("body"), tuple) or d["body"][0] == "latex":
+            continue
+        free = [n for n in ("x", "y", "r") if n in set(names_in(d["body"])) - bound(d["body"]) and not (n == "r" and n in known)]
+        if free:
+            n, own = free[0], d.get("own") or d["name"]
+            out.append(told(d, f"{own} has no value: nothing defines r" if n == "r" else f"{own} has no value of its own: with {n} in it, it is a curve. For a curve write y = ... without a name, for a function fcn {own}({n}) = ..."))
+    return once(out)
 
 
 def rings_of(defs):
@@ -163,7 +179,7 @@ def load(project):
     if ours:                                                  # a definition called hypot: hypot(3, 4) means that one
         def give_back(x):
             x = over(x, give_back) if isinstance(x, tuple) else x
-            return ("call", x[1][1:], x[2]) if isinstance(x, tuple) and x[0] == "call" and x[1][1:] in ours else x
+            return type(x)(("call", x[1][1:], x[2])) if isinstance(x, tuple) and x[0] == "call" and x[1][1:] in ours else x
         for d in decls + tickers:
             each_formula(d, give_back)
     for d in decls:                                           # color: red is Desmos's red, unless red is defined here
@@ -472,7 +488,7 @@ class Builder:
 
     def missing_types(self):
         """for check --strict: every definition says its type, and a loop is written in one way"""
-        return [f"{f}:{n}: write a loop with =, `for k = list`, not `for k in list` (`in` asks: 3 in list)" for f, n in self.loops] + [told(d, f"{d.get('own') or d['name']} doesn't say its type: write {w} {d.get('own') or d['name']}") for d, w in self.untyped()]
+        return [f"{f}:{n}: write a loop with =, `for k = list`, not `for k in list` (`in` asks: 3 in list)" for f, n in self.loops] + [told(d, f"{d.get('own') or d['name']} doesn't say its type: write {w} {d.get('own') or d['name']}") for d, w in self.untyped()] + lost(self.decls)
 
     def wrong_types(self):
         """point P = 3 is a mistake: a type that is written must be right"""
@@ -571,16 +587,65 @@ def in_source_order(state, order, builder, plain):
     return {**state, "expressions": {**state["expressions"], "list": out}}
 
 
+DEEP = 1500                                                   # so many steps inside each other, and no formula of Desmos's is longer
+
+
+def too_deep(d):
+    """is a formula of a declaration too long for the compiler (every + is a step deeper)?"""
+    now = []
+    each_formula(d, lambda x: now.append(x) or x)
+    for _ in range(DEEP):
+        now = [y for x in now for y in children(x)]
+        if not now:
+            return False
+    return True
+
+
+def roomy(work, *given):
+    """work(*given) with room for formulas that are long: Python walks into a tree step by step, and Windows ends a program that has no stack left without a word"""
+    done = []
+
+    def run():
+        try:
+            done.append((work(*given), None))
+        except RecursionError:
+            done.append((None, SystemExit("a formula has too many brackets inside each other, or is too long: give its parts names of their own")))
+        except BaseException as e:
+            done.append((None, e))
+    sys.setrecursionlimit(max(sys.getrecursionlimit(), 20000))
+    before = threading.stack_size(200 << 20)                  # only what is used of it is taken from the memory
+    try:
+        thread = threading.Thread(target=run)
+        thread.start()
+    finally:
+        threading.stack_size(before)
+    thread.join()
+    value, error = done[0]
+    if error:
+        raise error
+    return value
+
+
 def compile_project(project, memory=None):
+    """(graph in its old order with kept names, function that gives the finished graph, more, Builder)"""
+    graph, finish, *rest = roomy(compile_, project, memory)
+    return (graph, lambda *given: roomy(finish, *given), *rest)
+
+
+def compile_(project, memory=None):
     """(graph in its old order with kept names, function that gives the finished graph, Builder)"""
     memory = memory or project.memory()
     decls, ticker, rest, parts = load(project)
+    long = [told(d, "this formula is too long: give its parts names of their own, or use sum") for d in decls + ([ticker] if ticker else []) if too_deep(d)]
+    if long:
+        raise SystemExit("\n".join(long))
     b = Builder(project, decls, memory)
     b.parts, b.loops = parts, parts.loops
     b.folder_ids = {x["id"]: x for x in memory["items"] if x.get("key", "").startswith("folder:")}
     new_names = project.set["graphNames"] == "source"
     every = decls + ([ticker] if ticker else [])
     bad = [told(d, m) for d, m in expand_all(every)]
+    both = [] if bad else both_ways(every)
     bad += check(every, b, new_names)
     if not bad:
         defs = {d["name"]: d for d in every if d["kind"] == "define" and d.get("body")}
@@ -598,7 +663,9 @@ def compile_project(project, memory=None):
         for d in every:
             one_with(d)
     b.slow = [] if bad else slow(every)
-    b.notes = [] if bad else overwritten(every) + unseen(b.decls)
+    b.notes = [] if bad else overwritten(every) + unseen(b.decls) + lost(b.decls) + once(
+        told(d, f"{d.get('own') or d.get('name') or 'this'} sets {n} in two `if`s after each other. If both hold at once, Desmos refuses the whole action and says nothing: `else if` makes sure that only one does")
+        for d, n in both)
     b.notes += [] if bad else parts.notes()
     b.hidden = hidden_used(every)
     bad = once(bad)

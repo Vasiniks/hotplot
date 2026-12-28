@@ -709,6 +709,40 @@ mod tests {
     }
 
     #[test]
+    fn r_is_a_name_and_a_circle() {
+        let load = |lines: &[&str]| {
+            let list: Vec<Json> = lines.iter().enumerate().map(|(k, l)| serde_json::json!({ "type": "expression", "id": k.to_string(), "latex": l })).collect();
+            Graph::load(&serde_json::json!({ "expressions": { "list": list }, "graph": { "viewport": {} } }), (1000.0, 600.0)).unwrap()
+        };
+        // what desmos.com says: its value, and whether it is drawn
+        for (lines, values, drawn) in [
+            (&["r=8", "a=r+1"][..], &["8", "9"][..], &[true, false][..]),
+            (&["b=2", "r=b", "a=r"], &["2", "2", "2"], &[false, true, false]),
+            (&["r=[1,2]", "a=r[1]"], &["[1,2]", "1"], &[true, false]),
+            (&["r=1", "r=2"], &["1", "2"], &[true, true]),
+            (&["r=1", "x^2+y^2=r^2"], &["1", ""], &[true, true]),
+            (&["r=1", "r>2"], &["1", ""], &[true, true]),
+            (&["r=2\\theta", "a=r+1"], &["", ""], &[true, true]),
+            (&["r=x", "a=r"], &["", ""], &[true, true]),
+            (&["a=z^2", "b=a+1", "y=a"], &["", "", ""], &[true, true, true]),
+            (&["a=y^2", "c=x+y"], &["", ""], &[true, false]),
+            (&["a=[1,2]z", "p=(z,1)"], &["", ""], &[false, false]),
+        ] {
+            let mut g = load(lines);
+            for i in 0..lines.len() {
+                assert_eq!(g.says(i).error, None, "{lines:?} {i}");
+                assert_eq!(g.value_shown(i).map_or(String::new(), |v| crate::print::short(&v.1).replace(".0", "").replace(' ', "")), values[i], "{lines:?} {i}");
+                assert_eq!(g.items[i].curve.is_some(), drawn[i], "{lines:?} {i}");
+            }
+        }
+        // r=x is the line a=x is
+        assert_eq!(load(&["r=x"]).items[0].curve.as_ref().map(|c| c.shape), Some(crate::curves::Shape::Up));
+        let mut g = load(&["r=8", "a=r"]);
+        assert!(g.slider(0).is_some_and(|s| s.now == 8.0 && s.def != u32::MAX));
+        let mut g = load(&["r=1", "r=2", "a=r"]);
+        assert!(g.says(2).error.unwrap().starts_with("You've defined 'r' in more than one place."));
+    }
+    #[test]
     fn curves() {
         let on = |latex: &str, off: &dyn Fn(f64, f64) -> f64| {
             let l = lines(latex);
@@ -723,6 +757,7 @@ mod tests {
         assert_eq!(on("x=0.1y^2", &|x, y| 0.1 * y * y - x), 1);
         assert_eq!(on("x^2+y^2=25", &|x, y| x.hypot(y) - 5.0), 1);
         assert_eq!(on("r=2", &|x, y| x.hypot(y) - 2.0), 1);
+        assert_eq!(on("r=-2", &|x, y| x.hypot(y) - 2.0), 1);
         assert_eq!(on("(3\\cos(7t),3\\sin(7t))", &|x, y| x.hypot(y) - 3.0), 1);
         // broken where it jumps
         assert_eq!(on("y=\\frac{1}{x}", &|x, y| if y.abs() > 20.0 { 0.0 } else { 1.0 / x - y }), 2);

@@ -128,6 +128,7 @@ class Flags:
 class Expand:
     def __init__(self, flags):
         self.flags, self.problems = flags, []                 # problems: [(message, the name it is about or None)]
+        self.places = []                                      # yes/no values that stand as places in a list: the name, or None
 
     def whole(self, x, env, drawn=False):
         """a formula; drawn: `draw y = x^2`, whose comparison is the curve or area itself"""
@@ -201,10 +202,22 @@ class Expand:
             return ("when", [(("compare", [self.value(x[1], env), "=", self.value(y, env)]), self.value(v, env))
                              for ks, v in x[2] for y in ks], x[3] and self.value(x[3], env))
         if k == "at":
-            return (k, self.value(x[1], env), [self.cond(y, env) if y[0] in ("compare", *LOGIC) else self.value(y, env) for y in x[2]])
+            return (k, self.value(x[1], env), [self.which(y, env) for y in x[2]])
         if k in ("for", "with"):
             return (k, self.value(x[1], self.flags.inside(x, env)), [(n, self.value(v, env)) for n, v in x[2]])
         return over(x, lambda y: self.value(y, env))
+
+
+    def which(self, x, env):
+        """what stands in list[ ]: places, or a condition that picks. [k > 2 for k = other] answers yes or no for each: it picks, too"""
+        if x[0] in ("compare", *LOGIC):
+            return self.cond(x, env)
+        loop = x[1][0] if x[0] == "list" and len(x[1]) == 1 else x
+        if loop[0] == "for" and loop[1][0] in ("compare", "in", *LOGIC):
+            return ("compare", [self.value(x, env), "=", ONE])
+        if self.flags.grade(x, env) == 2 and x[0] != "num":
+            self.places.append(x[1] if x[0] == "name" else None)
+        return self.value(x, env)
 
 
 def small(x):
@@ -414,6 +427,7 @@ def expand_all(decls):
                 if n in flags.given and n not in own and not flags.grade(v, {**env, **dict.fromkeys(own, 0)}):
                     bad.append((d, f"{n} is a yes/no value (it starts as yes or no), but a number is written to it"))
         bad += [(d, m) for m, n in e.problems if n is None or n in defined]
+        d["yesPlaces"] = e.places
     records = {}
     for d in decls:
         if d.get("group", " ")[0] == "record":

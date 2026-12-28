@@ -268,7 +268,7 @@ pub fn set_values(g: &mut Graph, j: &Json) -> Result<(), String> {
     Ok(())
 }
 
-fn short(v: &Val) -> String {
+pub fn short(v: &Val) -> String {
     let s = to_json(v).to_string().replace('"', "");
     if s.chars().count() > 200 { format!("{}... ({} elements)", s.chars().take(200).collect::<String>(), v.len()) } else { s }
 }
@@ -309,6 +309,8 @@ pub fn values(g: &mut Graph, file: Option<&str>) -> Result<(), String> {
         };
         if file.is_none() {
             match (&y["error"], g.defs[k].ty) {
+                // a=x+1 is no mistake
+                (Json::String(e), _) if e.starts_with("Too many variables") && g.defs[k].item < g.items.len() && g.says(g.defs[k].item).error.is_none() => println!("{name}: no value of its own, it hangs on a free variable (a curve)"),
                 (Json::String(e), _) => println!("{name}: error: {e}"),
                 (_, Ty::Action) => println!("{name}: an action"),
                 _ => println!("{name} = {}", short(&g.defs[k].val)),

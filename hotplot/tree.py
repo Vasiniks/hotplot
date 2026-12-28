@@ -1,6 +1,10 @@
 """Walking and changing formula trees."""
 
 
+class Held(tuple):
+    """a call, or a power of one, that stood in brackets: (size(a + 1))^2, 4 / (size(a)^2). When `size` is a value, that is another product than size(a + 1)^2 (build.py, products)"""
+
+
 def names_in(x, out=None):
     """every name read, called or set in a tree (local ones too), in order"""
     out = [] if out is None else out
@@ -62,9 +66,9 @@ def over(x, f):
     if k in ("num", "name", "word", "json", "latex", "row", "text"):
         return x
     if k in ("call", "slope", "at"):
-        return (k, f(x[1]) if k == "at" else x[1], [f(y) for y in x[2]])
+        return type(x)((k, f(x[1]) if k == "at" else x[1], [f(y) for y in x[2]]))
     if k == "op":
-        return (k, x[1], f(x[2]), f(x[3]))
+        return type(x)((k, x[1], f(x[2]), f(x[3])))
     if k in ("neg", "abs", "not"):
         return (k, f(x[1]))
     if k == "member":
@@ -110,7 +114,7 @@ def rename(x, f):
     if k == "latex":
         return (k, [p if isinstance(p, str) else r(p) for p in x[1]])
     if k == "call":
-        return (k, x[1] if x[1][0] == "\\" else f(x[1]), [r(y) for y in x[2]])
+        return type(x)((k, x[1] if x[1][0] == "\\" else f(x[1]), [r(y) for y in x[2]]))
     if k in ("slope", "set"):
         return (k, f(x[1]), r(x[2]) if k == "set" else [r(y) for y in x[2]])
     if k in ("for", "with"):

@@ -150,6 +150,9 @@ impl Graph {
     /// The value Desmos knows for an item, shown below its formula: of an expression, a definition, y=2, 2=2 (true, 1, or false, 0), and
     /// of a function whose value never changes. None if it hangs on something, or if the item says a mistake.
     pub fn value_shown(&mut self, i: usize) -> Option<(Ty, Val)> {
+        if self.items[i].curve.as_ref().is_some_and(|c| c.polar_area) {
+            return None; // r>2 is an area even where r=1
+        }
         let latex = self.items[i].json["latex"].as_str()?.to_string();
         let label = format!("value of item {} ", self.items[i].id);
         let n = match self.names.find(&label) {
@@ -313,6 +316,9 @@ impl Graph {
         if let (Some(n), None) = (name, &params) {
             let mut own = false;
             names_in_order(&ast, &mut vec![], &mut |m| own |= m == n);
+            if own && n == r {
+                return Says { error: Some("Polar equations must be linear in r.".into()), offers: vec![self.shown_name(r)], ..Says::default() };
+            }
             if own {
                 return no("We only support implicit equations of x and y.".into());
             }

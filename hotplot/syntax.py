@@ -12,6 +12,7 @@ import re
 
 from .fragile import FRAGILE
 from .signs import ALONE, GREEK, LETTER, SIGNS, TYPED
+from .tree import Held
 
 BUILTINS = set("""max min sin cos tan csc sec cot arctan arcsin arccos arccsc arcsec arccot sinh cosh tanh csch sech coth
 arcsinh arccosh arctanh log ln exp floor ceil round mod sign abs sqrt nCr nPr lcm gcd join sort shuffle unique random
@@ -110,7 +111,7 @@ def lines_of(text, file):
     """the lines of a file as a tree (line.under: the lines indented below it), lines that go on joined"""
     opened = []                                               # [(line, "random(")] the brackets that are open
     out, depth, blank, more = [], 0, True, False              # more: the line above ended with \ (it goes on here)
-    rows = list(enumerate(text.split("\n"), 1))[::-1]
+    rows = list(enumerate(text.replace("\r\n", "\n").split("\n"), 1))[::-1]
     while rows:
         number, row = rows.pop()
         bare = row.strip()
@@ -367,6 +368,10 @@ class Reader:
         k, v, _ = self.t[self.i]
         if k != "name":
             self.fail(f"expected {what}, found '{self.here()}'")
+        if v == "if":
+            self.fail("an `if` inside a formula needs brackets: (if ... then ... else ...)")
+        if v in SUMS and what == "a value":
+            self.fail(f"{v} runs over a loop: {v}(k = 1, 10, k^2)" + ("; to add up a list, write total(list)" if v == "sum" else ""))
         if v in RESERVED:
             self.fail(f"'{v}' is a word of the language, not {what}")
         self.i += 1
@@ -467,7 +472,7 @@ class Reader:
             self.i += 2
             return ("not", ("in", a, self.sum()))
         if self.peek() == "=":
-            self.fail("use == to compare")
+            self.fail("use == to compare" + (f". If {a[1]} = ... is meant as a step, it stands on a line above the if, not inside it" if a[0] == "name" else ""))
         return a
 
     def signed(self):
@@ -507,9 +512,10 @@ class Reader:
         return a
 
     def power(self):
+        """2^3^2 is 2^(3^2), as people write it and as Desmos stacks it"""
         a = self.part()
-        while self.take("^"):
-            a = ("op", "^", a, ("neg", self.part()) if self.take("-") else self.part())
+        if self.take("^"):
+            a = ("op", "^", a, ("neg", self.power()) if self.take("-") else self.power())
         return a
 
     def part(self):
@@ -554,7 +560,7 @@ class Reader:
             return ("num", v)
         if self.take("("):
             xs = self.items(")")
-            return xs[0] if len(xs) == 1 else ("group", xs)
+            return ("group", xs) if len(xs) != 1 else Held(xs[0]) if xs[0][0] == "call" or xs[0][:2] == ("op", "^") and xs[0][2][0] == "call" else xs[0]
         if self.take("["):
             return ("list", self.items("]"))
         if k == "name":
@@ -595,7 +601,7 @@ class Reader:
             if color:
                 return color
             self.i -= 1
-            self.fail("a text can only stand in a label, a title, a picture or a color, not in a formula (Desmos has no texts as values)")
+            self.fail("a text can only stand in a label, a title, a picture or a color, not in a formula (Desmos has no texts as values). To choose between two texts, write two things, each with its own label and `show: condition`")
         two = (self.t[self.i - 1][1] if self.i else "") + self.here()
         if self.here() == "'":
             self.fail('a text stands in double quotes: "like this"')
@@ -793,8 +799,8 @@ class File:
             r.i += 1
             d.update(kind=word, name=r.string())
             if word == "raw":
+                d["defines"] = []
                 if r.take("("):
-                    d["defines"] = []
                     while not r.take(")"):
                         d["defines"].append(r.ident())
                         if r.peek() != ")":
@@ -839,7 +845,7 @@ class File:
                 r.fail("var and fcn need a name: draw var place = (0, 0)")
         else:
             d.update(var=r.take("var"), fcn=r.take("fcn"))    # both may be left out: they only help the reader
-            if d["var"] or d["fcn"] or self.defines(r) and not is_curve(r.t):
+            if d["var"] or d["fcn"] or self.defines(r) and (x.said or not is_curve(r.t)):
                 if not (x.said or d["var"] or d["fcn"]):
                     d["bare"] = True                          # no type in front
                 self.definition(d, r)
@@ -917,9 +923,15 @@ class File:
         """`period: 20` of the ticker, in milliseconds; also `20 ms` and `0.5 s`. Desmos calls it minStep"""
         t = list(tokens)
         t[0] = (t[0][0], "minStep", *t[0][2:])
-        if len(t) > 3 and t[2][0] == "num" and t[3][:2] in (("name", "ms"), ("name", "s")) and (len(t) == 4 or t[4][0] == "end"):
-            if t.pop(3)[1] == "s":
+        end = len(t) - (t[-1][0] == "end")
+        unit, before = t[end - 1], t[end - 2]
+        if end > 3 and unit[:2] in (("name", "ms"), ("name", "s")) and (before[0] in ("num", "name") or before[1] in (")", "]")):
+            t.pop(end - 1)
+            if unit[1] == "s" and end == 4 and t[2][0] == "num":
                 t[2] = ("num", f"{float(t[2][1]) * 1000:.10g}", *t[2][2:])
+            elif unit[1] == "s":                              # pause / 2 s
+                row = unit[2:]
+                t[2:end - 1] = [("sign", "(", *row), *t[2:end - 1], ("sign", ")", *row), ("sign", "*", *row), ("num", "1000", *row)]
         return t
 
     def part(self, d, r, x):
@@ -1329,13 +1341,19 @@ class File:
         while True:
             x = lines[k]
             k += 1
+            self.whose_else(x)
             if r.take("if"):
                 c = r.condition()
                 if not r.take("then"):
                     r.end()
                     under = x.under
                     if under and under[0].tokens and under[0].tokens[0][:2] == ("name", "then"):      # then and else side by side under the if
-                        n = next((n for n, y in enumerate(under) if y.tokens and y.tokens[0][:2] == ("name", "else")), len(under))
+                        n, inner = own_else(under)
+                        after = lines[k] if k < len(lines) else None
+                        if inner and not (after and after.tokens and after.tokens[0][:2] == ("name", "else")):
+                            self.fail(under[inner], WHOSE_ELSE)
+                        if n < len(under) and open_ifs(under[0]):
+                            self.fail(under[n], WHOSE_ELSE)
                         under, lines = under[:n], [*lines[:k], *under[n:], *lines[k:]]
                     cases.append((c, self.block(then_on(under), x)))
                 else:
@@ -1363,6 +1381,20 @@ class File:
                 return ("when", cases, other), lines[k:]
             r = self.reader(y)
             r.i += 1
+
+    def whose_else(self, x):
+        """`if a then if b then go` and an else in the next row: it stands under the first if and would belong to the second"""
+        depth, ifs = 0, []                                    # the rows of the ifs that have no else yet
+        for n, (k, v, row) in enumerate(x.tokens):
+            depth += k == "sign" and (v in "([") - (v in ")]")
+            if depth or k != "name":
+                continue
+            if v == "if":
+                ifs.append(row)
+            elif v == "else" and ifs:
+                if len(ifs) > 1 and ifs[-1] == ifs[-2] < row:
+                    self.fail(x, WHOSE_ELSE)
+                ifs.pop()
 
     def block(self, lines, head):
         """the statements under a line: one stands for itself, several are a group"""
@@ -1455,6 +1487,35 @@ def settle(d, fail):
         elif not text and d["fields"].get("hidden") == ("json", True):
             d.pop("shown", None)
             d["fields"].pop("hidden")
+
+
+WHOSE_ELSE = "this else could belong to either if: give the inner `if` a line of its own, further in than `then`, and put the else under the `if` it belongs to"
+
+
+def own_else(under):
+    """of the lines under `if c`, the first one a `then`: (the place of the else that belongs to c, the place of the first one that
+    stands right under another `if` and could belong to that)"""
+    inner, last = None, False                                 # last: an `if` is open in this column
+    for n, y in enumerate(under):
+        words = [t[1] for t in y.tokens[:2] if t[0] == "name"] if y.tokens else []
+        if words[:1] != ["else"]:
+            last = words[:1] == ["if"]
+        elif last:
+            inner, last = inner or n, words[1:] == ["if"]
+        else:
+            return n, inner
+    return len(under), inner
+
+
+def open_ifs(line):
+    """`then if b` ...: has the if behind this `then` no else of its own, in its line or under it?"""
+    words = outside(line.tokens)
+    if words[:2] != ["then", "if"]:
+        return False
+    chain = [y.tokens for y in line.under if y.tokens and y.tokens[0][1] == "else"]
+    if chain:                                                 # else if ... is no end: one more else could follow
+        return len(chain[-1]) > 1 and chain[-1][1][1] == "if" and "else" not in outside(chain[-1])[2:]
+    return words.count("if") > words.count("else")
 
 
 def then_on(lines):

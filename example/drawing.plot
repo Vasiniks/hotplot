@@ -10,7 +10,7 @@ folder "Drawing"
     draw "bars": [polygon((left, -6), (left + 0.4, -6), (left + 0.4, -5.7), (left, -5.7)) for left = barPlaces]
         color: green
         fillOpacity: 0.6
-    barPlaces = [-9, -8.5..9][1..caught.length]
+    numbers barPlaces = [-9, -8.5..9][1..caught.length]
 
     image "Star"
         picture: "pictures/star.png"

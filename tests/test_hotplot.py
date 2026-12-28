@@ -471,6 +471,46 @@ class Slow(Folder):
 
 
 class Mistakes(Folder):
+    def test_what_desmos_cannot_work_out(self):
+        """a formula with x in it is a curve: check --strict says so, for the rest it is a note. r may be a value"""
+        text = "number r = 8\nnumber a = x + r\nfcn g(x) = x + 1\ny = x + 2\nr = 2 * theta\nnumbers c = [x^2 for x = [1...3]]\npoint p2 = (cos(t), sin(t))\n"
+        b = compile_project(project(self.dir, main_plot=text))[3]
+        self.assertEqual([m.split(":")[1] for m in b.missing_types()], ["2"])
+        self.assertTrue(set(b.missing_types()) <= set(map(str, b.notes)))
+
+    def test_two_ifs_that_write_the_same(self):
+        for first, second, many in (("a > 1", "a > 2", 1), ("a == 1", "a == 2", 0), ("a > 1", "a <= 1", 0), ("a > 1 and c == 1", "c == 2", 0), ("a > 1", "c == 1", 1), ("a == 1", "not (a == 1)", 0),
+                                    ("a == one", "a == two", 0), ("a == one", "a == 2", 0), ("a == one", "a == 1", 1), ("a == c", "a != c", 0), ("a == c", "abs(c - a) > 0", 0), ("a == 1 or a == 2 and c == 1", "a == 3", 0),
+                                    ("a == 1 or a == 2 and c == 1", "a == 2 and c == 2", 0), ("a == 1 or a == 2 and c == 1", "a == 2", 1), ("a == 1 or c == 3", "a == 2", 1)):
+            with self.subTest(first=first, second=second):
+                b = compile_project(project(self.dir, main_plot=f"one = 1\ntwo = 2\nvar a = 1\nvar b = 1\nvar c = 1\naction go =\n    if {first}\n        b -> 2\n    if {second}\n        b -> 3\n"))[3]
+                self.assertEqual(" ".join(map(str, b.notes)).count("sets b in two `if`s"), many)
+
+    def test_whose_else(self):
+        """an else in the column of an inner `if` belongs to that one, as long as the outer one has its own"""
+        start = "var a = 1\nvar b = 1\nvar c = 1\naction go =\n    if a == 1\n        then b -> 2,\n        if c == 3\n            then a -> 5\n        else c -> 6\n"
+        made = self.built(start + "    else if c == 4\n        then a -> 8\n    else c -> 9\n")[3]["latex"]
+        self.assertIn(r"\left\{c=3:a\to 5,c\to 6\right\}", made)
+        self.assertIn(r",c=4:a\to 8,c\to 9\right\}", made)
+        for end in ("", "        else c -> 9\n"):
+            with self.subTest(end=end), self.assertRaisesRegex(SystemExit, "either if"):
+                self.built(start + end)
+
+    def test_yes_no_in_a_list(self):
+        """a condition for each picks, as list[list > 1] does; a yes/no name there is said to be a place"""
+        text = "numbers alive = [1, 0, 1]\nnumbers b = %s\n"
+        want = self.built(text % "[4, 5, 6][[alive[k] == 1 for k = [1...3]] == 1]")
+        self.assertIn("=1\\right]", self.built(text % "[4, 5, 6][alive[k] == 1 for k = [1...3]]")[1]["latex"])
+        self.assertEqual(self.built(text % "[4, 5, 6][[alive[k] == 1 for k = [1...3]]]"), want)
+        b = compile_project(project(self.dir, main_plot="numbers bought = [k > 1 for k = [1...3]]\nnumbers b = [4, 5, 6][bought]\nnumbers c = [4, 5, 6][bought == 1]\n"))[3]
+        self.assertEqual([m.split(":")[1] for m in b.missing_types()], ["2"])
+
+    def test_long_formulas(self):
+        self.assertEqual(self.built("a = " + "+".join(["1"] * 1200))[0]["latex"], "a=" + "+".join(["1"] * 1200))
+        self.assertEqual(self.built("a = " + "(" * 300 + "1" + ")" * 300)[0]["latex"], "a=1")
+        with self.assertRaisesRegex(SystemExit, "too many brackets"):
+            self.built("a = " + "(" * 20000 + "1" + ")" * 20000)
+
     def test_messages(self):
         for text, line, words in (
             ("a = 1\nb = aa + 1", 2, "nothing is called aa"),
@@ -507,6 +547,14 @@ class Mistakes(Folder):
             ("abc = 1\naction go\n    abc", 2, "abc is a value, not an action"),
             ("abc = (1", 1, "( is never closed"), ("f(x) = tanhx", 1, "write tanh(x)"), ("sum = 3", 1, "'sum' is a word of the language"), ("abc = 2\nb = 2random(max(abc) - 1\nc = 3\nd = (1, 2)", 2, "random( is never closed: there is a ) missing"),
             ("abc = if 1 then 2", 1, "a condition compares"),
+            ("points abc = [(1, 2), (3, 4)]\npoints abc\n    color: red", 2, "needs its value behind it"),
+            ("var abc = 1\naction go =\n    if abc == 1\n        then if abc > 0\n            then abc -> 2\n        else\n            abc -> 3", 6, "could belong to either if"),
+            ("var abc = 1\naction go =\n    if abc == 1\n        then if abc > 0 then abc -> 2\n        else abc -> 3", 5, "could belong to either if"),
+            ("var abc = 1\naction go =\n    if abc == 1 then if abc > 0 then abc -> 2\n    else abc -> 3", 3, "could belong to either if"),
+            ("abc = [1, 2]\nbcd = sum(abc)", 2, "write total(list)"),
+            ("number y = 3", 1, "y means something to Desmos"), ("point x = (1, 2)", 1, "x means something to Desmos"),
+            ("abc = 1\nnumber bcd = " + "+".join(["1"] * 3000), 2, "this formula is too long"),
+            ("abc = if 1 == 1 then if 2 == 2 then 3 else 4", 1, "needs brackets"),
             ("abc = 1 = 2", 1, "use == to compare"),
             ("var abc = 1\naction go\n    if abc == 1\n    abc -> 2", 3, "needs something indented"),
             ("folder \"a\"\n    b = 1\n  c = 2", 3, "indented differently"),
@@ -752,13 +800,15 @@ class Language(Folder):
         long = "q = [" + ", ".join(["123456"] * 40) + "]\n"
         self.assertTrue(all(len(r) <= 100 for r in tidy(long).split("\n")))
         self.assertEqual(tidy(tidy(long)), tidy(long))
+        rows = "abc = max(1,\n    -2 + 3)\nbcd = 1\n    - 2\n"
+        self.assertEqual(tidy(rows).replace("\n\n", "\n"), rows)
 
     def test_the_page_for_llms(self):
         import re
         from pathlib import Path
         from hotplot.tidy import tell_types
         blocks = re.findall(r"```\n(.*?)```", (Path(__file__).parents[1] / "docs" / "for-llms.md").read_text("utf-8"), re.S)
-        self.assertEqual(len(blocks), 4)
+        self.assertEqual(len(blocks), 5)
         for text in blocks:
             self.assertEqual(tell_types(text, True), text)
 
@@ -795,6 +845,14 @@ class Language(Folder):
         self.assertEqual(a[4]["label"], r"${\phi_max} is φ")
         self.assertEqual(tidy("a = 1\nb = a \\sin(a) + \\pi\n"), "a = 1\nb = a * sin(a) + pi\n")
         self.assertEqual(self.built("k = 3\nb = k(k + 1)^2"), self.built("k = 3\nb = k * (k + 1)^2"))
+        self.assertEqual(self.built("k = 3\nb = (k(k + 1))^2"), self.built("k = 3\nb = (k * (k + 1))^2"))
+        self.assertEqual(self.built("k = 3\nb = 1 / (k(k + 1))"), self.built("k = 3\nb = 1 / (k * (k + 1))"))
+        self.assertEqual(self.built("b = 2^3^2"), self.built("b = 2^(3^2)"))
+        self.assertEqual(self.built("b = 2^-1^2"), self.built("b = 2^(-(1^2))"))
+        self.assertNotEqual(self.built("b = 2^3^2"), self.built("b = (2^3)^2"))
+        for wait, ms in (("m ms", "m"), ("m", "m"), ("0.5 s", "500"), ("20 ms", "20")):
+            made = compile_project(project(self.dir, main_plot=f"var m = 20\nticker\n    period: {wait}\n    m -> m + 1\n"))[1]()
+            self.assertEqual(made["expressions"]["ticker"]["minStepLatex"], ms)
 
     def test_what_is_shown(self):
         a, b, c = self.built("f(x) = x^2\ng(x) = x^2\n    show: yes\ny = x^2")

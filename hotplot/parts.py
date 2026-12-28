@@ -14,7 +14,7 @@ import re
 
 from .signs import LETTER
 from .syntax import SourceError, colored, flat, flat_group, settle
-from .tree import children, names_in, over
+from .tree import Held, children, names_in, over
 
 ZERO, ONE = ("num", "0"), ("num", "1")
 IN_TEXT = re.compile(rf"\$\{{([{LETTER}][A-Za-z0-9]*)\}}")
@@ -86,6 +86,11 @@ class Fill:
             out[n] = new
         return out
 
+    def times(self, x, own):
+        """is size(a + 1), without brackets around it, a product here: does `size` stand for a value and not for a name?"""
+        v = self.values.get(x[1]) if x[0] == "call" and not isinstance(x, Held) and x[1] not in own else None
+        return bool(v and v[0] not in ("name", "member") and x[2])
+
     def tree(self, x, own):
         k = x[0]
         go = lambda y: self.tree(y, own)  # noqa: E731
@@ -100,12 +105,17 @@ class Fill:
                     self.fail(f'{x[1]} is the text "{v[1]}" here, and a text can only stand in a label, a title, a picture or an option, not in a formula')
                 return v
             return (k, self.names.get(x[1], x[1]))
+        if k == "op" and x[1] == "^" and self.times(x[2], own):           # size(a + 1)^2 is size * (a + 1)^2, as everywhere (build.py, products)
+            xs = [go(y) for y in x[2][2]]
+            return ("op", "*", go(("name", x[2][1])), ("op", "^", xs[0] if len(xs) == 1 else ("group", xs), go(x[3])))
+        if k == "op" and x[1] == "/" and (self.times(x[3], own) or x[3][:2] == ("op", "^") and not isinstance(x[3], Held) and self.times(x[3][2], own)):
+            n = (x[3] if x[3][0] == "call" else x[3][2])[1]
+            self.fail(f"{n}(...) under a / can be read in two ways: write / ({n} * (...))")
         if k == "call" and x[1][0] != "\\":
-            v = self.values.get(x[1]) if x[1] not in own else None
-            if v and v[0] not in ("name", "member") and x[2]:             # a value in front of brackets: a product, as everywhere
+            if self.times(x, own) or isinstance(x, Held) and self.times(tuple(x), own):      # a value in front of brackets: a product
                 xs = [go(y) for y in x[2]]
                 return ("op", "*", go(("name", x[1])), xs[0] if len(xs) == 1 else ("group", xs))
-            return (k, self.plain(x[1], own, "is called like a function"), [go(y) for y in x[2]])
+            return type(x)((k, self.plain(x[1], own, "is called like a function"), [go(y) for y in x[2]]))
         if k == "slope":
             return (k, self.plain(x[1], own, "is used as a function"), [go(y) for y in x[2]])
         if k == "set":
@@ -434,9 +444,11 @@ def member(d, n, what, **more):
 
 
 def played(d):
-    """the definitions of a sequence: payCards starts it; its Step, Clock, Due and Next do the rest (see with_ticker)"""
-    me, steps = d["name"], d["steps"]
-    step, clock = (("name", joined(me, n)) for n in ("step", "clock"))
+    """the definitions of a sequence: payCards starts it; its Step, Began, Due and Next do the rest (see with_ticker)"""
+    me, steps = d["name"], list(d["steps"])
+    if steps[-1][1] and d.get("repeat") not in (None, ("word", "no"), ("word", "yes")):
+        steps.append((None, None))                            # the condition is asked in a run of its own: it has to see what the last step wrote
+    step, clock, began, time = (("name", n) for n in (joined(me, "step"), joined(me, "clock"), joined(me, "began"), TIME))
     for _, b in steps:
         for y in doings(b) if b else ():
             if y in ((me,), (joined(me, "stop"),)) or y == (f"{me}.stop",):
@@ -444,8 +456,8 @@ def played(d):
     base = {k: d[k] for k in ("line", "file", "used", "own") if k in d}
     compare = lambda a, sign, b: ("compare", [a, sign, b])  # noqa: E731
     nth = lambda n: compare(step, "=", ("num", str(n)))  # noqa: E731
-    out = [{**base, "kind": "action", "name": me, "fields": {}, "body": ("group", [("set", step[1], ONE), ("set", clock[1], ZERO)])},
-           member(d, "step", ZERO, var=True), member(d, "clock", ZERO, var=True),
+    out = [{**base, "kind": "action", "name": me, "fields": {}, "body": ("group", [("set", step[1], ONE), ("set", began[1], time)])},
+           member(d, "step", ZERO, var=True), member(d, "began", ZERO, var=True), member(d, "clock", ("op", "-", time, began)),
            member(d, "running", compare(step, ">", ZERO)),
            member(d, "stop", ("set", step[1], ZERO), kind="action")]
     waits = [w or ZERO for w, _ in steps]
@@ -462,7 +474,7 @@ def played(d):
             after = ZERO if r in (None, ("word", "no")) else ONE if r == ("word", "yes") else ("when", [(r, ONE)], ZERO)
         cases.append((nth(n), flat_group([*([b] if b else []), ("set", step[1], after)])))
     next_ = cases[0][1] if len(cases) == 1 else ("when", cases, None)
-    out.append(member(d, "next", flat_group([next_, ("set", clock[1], ("op", "-", clock, ("name", joined(me, "wait"))))]), kind="action", sequence=f"the sequence {d.get('own') or me}"))
+    out.append(member(d, "next", flat_group([next_, ("set", began[1], ("op", "+", began, ("name", joined(me, "wait"))))]), kind="action", sequence=f"the sequence {d.get('own') or me}"))
     return out
 
 
@@ -479,6 +491,7 @@ def doings(b):
 
 
 LATE = "sequencesLate"                                        # the time of the runs the sequences took for themselves
+TIME = "sequencesTime"                                        # goes on while a sequence runs. Only the ticker writes it: what the ticker does may start a sequence again
 
 
 def with_ticker(items, sequences):
@@ -490,16 +503,17 @@ def with_ticker(items, sequences):
 
     def longer(x):
         return both if x == dt else over(x, longer)
-    runs = [("when", [(("compare", [("name", joined(s["name"], "step")), ">", ZERO]),
-                       ("set", joined(s["name"], "clock"), ("op", "+", ("name", joined(s["name"], "clock")), both)))], None) for s in sequences]
-    usual = flat_group([*([longer(old["body"])] if old else []), *runs, ("set", LATE, ZERO)])
+    going = [("compare", [("name", joined(s["name"], "step")), ">", ZERO]) for s in sequences]
+    goes_on = ("when", [(going[0] if len(going) == 1 else ("or", going), ("set", TIME, ("op", "+", ("name", TIME), both)))], None)
+    usual = flat_group([*([longer(old["body"])] if old else []), goes_on, ("set", LATE, ZERO)])
     due = [(("name", joined(s["name"], "due")), ("group", [("name", joined(s["name"], "next")), ("set", LATE, both)])) for s in sequences]
     body = ("when", due, usual)
     if old:
         old["body"] = body
     else:
         items.append({"kind": "every", "fields": {}, "body": body, "line": sequences[0]["line"], "file": sequences[0]["file"], "made": True})
-    items.append({"kind": "define", "name": LATE, "var": True, "fields": {}, "body": ZERO, "line": sequences[0]["line"], "file": sequences[0]["file"], "made": True})
+    for n in (TIME, LATE):
+        items.append({"kind": "define", "name": n, "var": True, "fields": {}, "body": ZERO, "line": sequences[0]["line"], "file": sequences[0]["file"], "made": True})
 
 
 class Dots:

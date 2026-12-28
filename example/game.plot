@@ -17,11 +17,11 @@ folder "Game"
 
     # Without `var` it is a formula: always up to date, never written.
     # The star stays shorter the better you play, but at least 400 ms.
-    stayTime = max(400, startTime * 0.93^score)
-    best = if caught.length > 0 then max(caught) else 0
+    number stayTime = max(400, startTime * 0.93^score)
+    number best = if caught.length > 0 then max(caught) else 0
 
     # A function. `place` is only known in here.
-    inField(place) = (min(max(place.x, -8), 8), min(max(place.y, -5), 5))
+    fcn inField(place) = (min(max(place.x, -8), 8), min(max(place.y, -5), 5))
 
     # All lines of an action happen at the same moment, with the values from before it.
     action moveStar

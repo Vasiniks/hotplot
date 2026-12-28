@@ -428,8 +428,10 @@ def laid_out(text, file, choices, breaks):
                     continue
         for k, (r, (ts, comment, _)) in enumerate(zip(block, parts)):
             at = new if k == 0 else max(new + (len(r) - len(r.lstrip(" "))) - old, 0)
-            if k and ts:                                      # a sign that starts a row: is it a minus of a number?
-                out.append(" " * at + (spaced([("name", "a"), *ts])[1:].lstrip() if ts[0][0] == "sign" else spaced(ts)) + "  " * bool(comment and ts) + comment)
+            if k and ts:                                      # a sign that starts a row: is it the minus of a number, or does it take from the row above?
+                last = next((p[0][-1] for p in reversed(parts[:k]) if p[0]), ("sign", "("))
+                front = ("sign", "(") if last[0] == "sign" and last[1] not in ")]" or last[0] == "name" and last[1] in KEYWORDS else ("name", "a")
+                out.append(" " * at + (spaced([front, *ts])[1:].lstrip() if ts[0][0] == "sign" else spaced(ts)) + "  " * bool(comment and ts) + comment)
             else:
                 out.append(" " * at + spaced(ts) + (("  " if comment[0] == "#" else " ") if comment and ts else "") + comment)
     end = len(out)
