@@ -15,6 +15,8 @@ In a browser about 330 brackets inside each other are the limit, and 5000 parts 
 ## Changing the language
 
 1. Change `hotplot/`, with a test in `tests/`.
-2. Change `compiler/src` in the same way; most files have the names of the Python ones.
-3. `python compiler/tests/same.py` asks both the same things (all examples, every block in the documentation, every program in the tests, random mistakes and random changes) and shows where they differ.
-4. `python compiler/tests/same.py --record` writes down the new answers. `cargo test --release` replays them, and compares both compilers if there is a Python.
+2. Say it on the page of its subject in the [manual](../plugin/skills/hotplot/SKILL.md), as short as it can be: Claude reads these pages as a skill. `tests/test_manual.py` compiles every program in them.
+   The page of functions is made by `python -m hotplot.functions > plugin/skills/hotplot/manual/functions.md`.
+3. Change `compiler/src` in the same way; most files have the names of the Python ones.
+4. `python compiler/tests/same.py` asks both the same things (all examples, every block in the documentation, every program in the tests, random mistakes and random changes) and shows where they differ.
+5. `python compiler/tests/same.py --record` writes down the new answers. `cargo test --release` replays them, and compares both compilers if there is a Python.

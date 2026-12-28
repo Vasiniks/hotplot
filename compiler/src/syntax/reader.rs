@@ -193,6 +193,9 @@ impl Reader {
             self.i += 1;
             binds.push(self.binding(is_for)?);
         }
+        if is_for && self.sees("if") {
+            return self.fail("a loop has no `if`: pick from the list, list[list > 2]");
+        }
         Ok((is_for, binds))
     }
 

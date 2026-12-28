@@ -1,4 +1,4 @@
-//! What the compiler refuses, with the file and the line: docs/language.md, "What check finds".
+//! What the compiler refuses, with the file and the line: plugin/skills/hotplot/manual/testing.md, "What mistakes mean".
 use crate::build::Builder;
 use crate::declaration::{Decl, Field, Kind, Place, Var};
 use crate::fragile::FRAGILE;

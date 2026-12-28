@@ -1,5 +1,5 @@
 //! The text of a .plot file <-> declarations. `write(read(text))` is the same program again.
-//! The language itself: docs/language.md.
+//! The language itself: plugin/skills/hotplot.
 mod file;
 mod lines;
 mod reader;

@@ -1,4 +1,4 @@
-//! part and sequence (docs/language.md): declarations that are written once and stand for others.
+//! part and sequence (plugin/skills/hotplot/manual/parts.md, happen.md): declarations that are written once and stand for others.
 //!
 //! ```text
 //! part button(text, place, does)              button("Buy", (0, -3), buy)

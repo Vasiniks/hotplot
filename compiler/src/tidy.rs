@@ -1,4 +1,4 @@
-//! The standard layout (docs/language.md, "The standard"): spacing, indentation, one branch a line. Comments and line breaks
+//! The standard layout (plugin/skills/hotplot/manual/language.md, "Style"): spacing, indentation, one branch a line. Comments and line breaks
 //! stay, and the program means the same: it is read again and compared.
 use crate::build::{Refused, compile};
 use crate::declaration::say_the_same;

@@ -6,6 +6,7 @@ use crate::bytes::sha1_hex;
 use crate::check::{both_ways, check, is_free, overwritten, rings, slow};
 use crate::declaration::{Decl, Field, Kind};
 use crate::formula::{normal, read, show};
+use crate::functions::of_geometry;
 use crate::fragile::is_fragile;
 use crate::graphs::{FORMULAS, is_truthy, items, items_mut, labels, spots, text_of};
 use crate::groups::joined;
@@ -531,6 +532,7 @@ fn compiled(project: &Project, memory: Memory) -> Result<Compiled> {
     let mut notes = overwritten(&every);
     notes.extend(unseen(&every[..many]));
     notes.extend(lost(&every[..many]));
+    notes.extend(geometry(&every[..many]));
     notes.extend(written_twice(&every, both));
     notes.extend(source.parts.notes());
     let hidden = hidden_used(&every);
@@ -633,6 +635,34 @@ pub fn lost(decls: &[Decl]) -> Vec<String> {
                 "{own} has no value of its own: with {n} in it, it is a curve. For a curve write y = ... without a name, for a function fcn {own}({n}) = ..."
             ))),
         }
+    }
+    once(out)
+}
+
+/// notes: functions of Desmos's geometry tool, which its graphing calculator refuses
+fn geometry(decls: &[Decl]) -> Vec<String> {
+    let those = of_geometry();
+    let mut out = vec![];
+    for d in decls {
+        let mut found: Option<Str> = None;
+        if let Some(x) = &d.body {
+            each(x, |y| {
+                if let Builtin(f, ..) = &**y
+                    && found.is_none()
+                    && those.contains(&f[..])
+                {
+                    found = Some(f.clone());
+                }
+            });
+        }
+        let Some(f) = found else { continue };
+        let instead = match &*f {
+            "circle" => ": write (x - 1)^2 + (y - 2)^2 = 9",
+            "triangle" => ": write polygon(P, Q, R)",
+            "segment" | "line" | "vector" => ": write \"side\": [P, Q] with `lines: yes` under it",
+            _ => "",
+        };
+        out.push(d.told(&format!("{f} works only in Desmos's geometry tool, the graphing calculator refuses it{instead}")));
     }
     once(out)
 }

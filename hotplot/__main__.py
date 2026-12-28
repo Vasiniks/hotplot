@@ -5,7 +5,7 @@ hotplot build   [project]                 the graph (project.json: "output")
         --old-names     everything with the names the graph had before (memory.json), for tools that know those
         --only-graph    without the other versions ("builds" of project.json)
 hotplot explain <name> [project]          the Desmos formula of a name
-hotplot tidy    <file.plot> ...           puts files into the standard layout (docs/language.md, "The standard")
+hotplot tidy    <file.plot> ...           puts files into the standard layout
                 [--types | --no-types]    also writes the type in front of every name (point P = ...), or takes them away.
                                           --types with a folder: only the types, in every file of the project
 hotplot types   [project]                 every name with what it is and where it stands
@@ -82,7 +82,7 @@ def main(argv=None):
             return None
         b = compile_project(project)[3]
         if "--strict" in flags and (missing := b.missing_types()):
-            raise SystemExit("\n".join(missing) + f"\n{len(missing)} mistakes (python -m hotplot tidy --types FILE or FOLDER writes the missing types)")
+            raise SystemExit("\n".join(missing) + f"\n{len(missing)} mistakes (hotplot tidy --types FILE or FOLDER writes the missing types)")
         for m in dict.fromkeys(map(str, b.slow + b.notes)):
             print("note:", m)
         return print(f"{len(b.names)} names, {len(b.decls)} items: no mistakes")

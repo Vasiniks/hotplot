@@ -1,0 +1,6 @@
+{
+  "name": "hotplot",
+  "description": "Write, check and test Desmos graphs in the Hotplot language",
+  "author": { "name": "Vasiniks" },
+  "repository": "https://github.com/Vasiniks/hotplot"
+}

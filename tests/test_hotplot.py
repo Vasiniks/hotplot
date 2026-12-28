@@ -585,7 +585,8 @@ class Mistakes(Folder):
             ("abc = if mony then 2", 1, "nothing is called mony"),
             ("var on = no\naction go\n    on -> 2", 2, "on is a yes/no value"),
             ("abc = 1 and 2 > 1", 1, "1 is not a yes/no value"),
-            ("table = 1", 1, "'table' is a word of the language"),
+            ("table = 1", 1, "'table' is a word of the language"), ("var a = 1\naction draw = a -> 2", 2, "'draw' is a word of the language"), ("number image = 2", 1, "'image' is a word of the language"),
+            ("folder = 2", 1, "'folder' is a word of the language"), ("q = [k for k = [1...5] if k > 2]", 1, "a loop has no `if`: pick from the list, list[list > 2]"),
         ):
             with self.subTest(text=text):
                 said = self.refused(text)
@@ -803,14 +804,26 @@ class Language(Folder):
         rows = "abc = max(1,\n    -2 + 3)\nbcd = 1\n    - 2\n"
         self.assertEqual(tidy(rows).replace("\n\n", "\n"), rows)
 
-    def test_the_page_for_llms(self):
-        import re
-        from pathlib import Path
-        from hotplot.tidy import tell_types
-        blocks = re.findall(r"```\n(.*?)```", (Path(__file__).parents[1] / "docs" / "for-llms.md").read_text("utf-8"), re.S)
-        self.assertEqual(len(blocks), 5)
-        for text in blocks:
-            self.assertEqual(tell_types(text, True), text)
+    def test_one_value_or_a_list(self):
+        from hotplot.functions import about
+        start = "numbers a = [1, 2]\nnumbers b = [3, 4]\npoints z = [(1, 2), (3, 4)]\n"
+        both = lambda word, value: start + f"{word} q = {value}"  # noqa: E731
+        plots = ("polygon", "rgb", "hsv", "okhsv", "oklab", "oklch", "stats", "tone", "histogram", "dotplot", "boxplot")
+        cases = [("numbers" if c["value"].startswith("[") else "point" if c["value"].startswith("(") else "number", c["example"])
+                 for n, c in about().items() if c.get("example") and n not in plots]
+        cases += [("number", v) for v in ("random(a)", "a.random", "gcd(a)", "quantile(a, 0.5)", "corr(a, b)", "random()", "length(z)")]
+        cases += [("numbers", v) for v in ("random(a, 1)", "random(3)", "quantile(a, [0.1, 0.9])", "gcd(a, 2)", "max(a, 2)")] + [("point", "random(z)"), ("points", "random(z, 2)")]
+        for word, value in cases:
+            with self.subTest(value=value):
+                self.built(both(word, value))
+                wrong = {"number": "numbers", "numbers": "number", "point": "points", "points": "point"}[word]
+                self.assertIn(f"write {word}", self.refused(both(wrong, value)))
+
+    def test_functions_of_the_geometry_tool(self):
+        from hotplot.build import compile_project
+        notes = compile_project(project(self.dir, main_plot='shape c = circle((0, 0), 2)\n"s": rotate(polygon((0, 0), (1, 0), (0, 1)), (0, 0), 1)\nnumber d = abs(distance((0, 0), (1, 1)))\n'))[3].notes
+        self.assertEqual(notes, ["main.plot:1: circle works only in Desmos's geometry tool, the graphing calculator refuses it: write (x - 1)^2 + (y - 2)^2 = 9",
+                                 "main.plot:2: rotate works only in Desmos's geometry tool, the graphing calculator refuses it"])
 
     def test_every_function_is_explained(self):
         from hotplot.functions import about
@@ -869,10 +882,8 @@ class Language(Folder):
         e = self.built("var abc = 1\naction go\n    half = abc / 2\n    rest = half + 1\n    abc -> rest")[1]
         self.assertEqual(e["latex"], r"g_{o}=a_{bc}\to r_{est}\operatorname{with}r_{est}=\frac{a_{bc}}{2}+1")
 
-    def test_the_core_as_the_design_shows_it(self):
-        text = Path(HERE, "docs", "language.md").read_text("utf-8")
-        core = text.split("## The core (1)")[1].split("```")[1].replace("art/joker.png", "https://example.org/joker.png")
-        out = self.built(core + "\nrerolls = 0\njokerPlace = (0, 0)\nvar jokers = []\nvar clock = 0\n")
+    def test_only_curves_show_by_themselves(self):
+        out = self.built("circleArea(r) = pi * r^2\nprice = 5\ny = x^2\n    color: blue\ntarget = (3, 4)\n    show: yes\nplace = (1, 2)\naction buy\n    price -> 6")
         self.assertEqual([e.get("latex") for e in out if "hidden" not in e and e["type"] == "expression" and "to" not in e["latex"]],
                          ["y=x^{2}", rf"t_{{arget}}={L}3,4{R}"])
 
@@ -915,7 +926,7 @@ class RoundTrip(Folder):
 
     def test_example(self):
         out = os.path.join(self.dir, "out")
-        quiet(build, Project(os.path.join(HERE, "example")), out)
+        quiet(build, Project(os.path.join(HERE, "plugin", "skills", "hotplot", "examples", "catch-the-star")), out)
         self.prove(load(os.path.join(out, "graph.txt")))
 
     def test_odd_items(self):

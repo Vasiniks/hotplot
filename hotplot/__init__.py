@@ -1,1 +1,1 @@
-"""Hotplot: Desmos graphs as readable files (docs/language.md)."""
+"""Hotplot: Desmos graphs as readable files (plugin/skills/hotplot)."""

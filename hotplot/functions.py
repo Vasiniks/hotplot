@@ -157,6 +157,59 @@ dragMode | dragMode: "XY" | How it can be dragged: "NONE", "X", "Y", "XY" or "AU
 """
 
 
+# The page for the manual: python -m hotplot.functions > plugin/skills/hotplot/manual/functions.md
+SECTIONS = {
+    "Numbers": "abs sign floor ceil round mod min max sqrt exp ln log gcd lcm nCr nPr erf",
+    "Angles": "sin cos tan arcsin arccos arctan",
+    "Lists": "join sort shuffle unique repeat random length count total",
+    "Statistics": "mean median quantile quartile stdev stdevp var varp mad cov covp corr spearman stats histogram dotplot boxplot",
+    "Chances": "normaldist tdist poissondist binomialdist uniformdist pdf cdf inversecdf",
+    "Points, shapes, colors": "distance midpoint polygon rgb hsv okhsv oklch oklab lab",
+    "Other": "unit tone real imag conj arg"}
+PAGE = """# Functions
+
+Made from `hotplot/functions.py`. Search this page for a word instead of reading all of it. All of these work on a list, too, value by value, and `list.total` is the same as `total(list)`.
+
+The words of the language itself (`sum`, `product`, `integral`, `clamp`, `if`, `for`, `in`) are in [language.md](language.md), and `index`, `dt` in [happen.md](happen.md).
+`width` and `height` are the size of the graph on the screen, in pixels; `pi`, `tau`, `infinity` are numbers.
+"""
+MORE = """
+## Without a surprise
+
+As in mathematics: `csc` `sec` `cot` `arccsc` `arcsec` `arccot`, `sinh` `cosh` `tanh` `csch` `sech` `coth` `arcsinh` `arccosh` `arctanh`.
+
+## Only in Desmos's geometry tool
+
+The graphing calculator refuses these, so don't use them: """
+HIDDEN = """
+
+## Hidden functions
+
+Desmos calculates with these, but its editor doesn't know them: a line with one breaks when it is edited inside Desmos. In Hotplot they are written like any other,
+and a definition of your own with the same name wins. They are undocumented, so Desmos could change them. Each was tried in the graphing calculator (API v1.13, 2026-12-27).
+**Counting:** `argmin` and `argmax` count from 1 like lists (of several equal values `argmin` gives the first and `argmax` the last, and 0 for an empty list), `sortPerm`, `uniquePerm` and `elementsAt` from 0.
+
+| Function | Values | Gives |
+|---|---|---|
+"""
+
+
+def page():
+    """manual/functions.md"""
+    from .fragile import FRAGILE
+    cards, out = about(), [PAGE]
+    for title, names in SECTIONS.items():
+        out.append(f"\n## {title}\n\n")
+        for n in names.split():
+            c = cards[n]
+            forms = ", ".join(f"`{f}`" for f in c["template"].split(" or "))
+            example = f" `{c['example']}` is {c['value']}." if c.get("value") and not c["example"].endswith(".length") else ""
+            out.append(f"- {forms}: {c['text']}{example}\n")
+    refused = [n for n, c in cards.items() if c.get("geometry")]
+    values = lambda a, b: f"{a}" if a == b else f"{a} or more" if b is None else f"{a} to {b}"  # noqa: E731
+    return "".join([*out, MORE, " ".join(f"`{n}`" for n in refused), ".", HIDDEN, *(f"| `{n}` | {values(a, b)} | {s} |\n" for n, (a, b, s) in FRAGILE.items())])
+
+
 def rows(text):
     return [[x.strip() for x in r.split(" | ")] if r.count(" | ") > 1 else [x.strip() for x in r.split("|")] for r in text.strip().split("\n")]
 
@@ -168,7 +221,7 @@ def about():
     out.update({n: {"kind": "hidden", "template": f"{n}({', '.join('abcdefgh'[:max(a, 1)])}{', ...' if b is None else ''})", "text": s[0].upper() + s[1:]}
                 for n, (a, b, s) in FRAGILE.items()})
     for n, t, s, *e in rows(TEXT):
-        out[n] = {"kind": "function", "template": t, "text": s, **({"example": e[0], "value": VALUES.get(n)} if e and e[0] else {"geometry": n not in ("var", "lab", "real", "imag", "conj", "arg")})}
+        out[n] = {"kind": "function", "template": t, "text": s, **({"example": e[0], "value": VALUES.get(n)} if e and e[0] else {"geometry": n not in ("var", "lab", "real", "imag", "conj", "arg", "unit")})}
     return out
 
 
@@ -181,3 +234,7 @@ VALUES = {
     "3", "median": "2", "quantile": "2", "quartile": "3", "stdev": "1", "stdevp": "1", "varp": "1", "cov": "2", "covp": "1", "mad": "0.666667",
     "corr": "1", "spearman": "1", "distance": "5", "midpoint": "(1, 2)", "repeat": "[7, 7, 7]", "erf": "0", "normaldist": "0.682689", "tdist":
     "0.636783", "poissondist": "0.224042", "binomialdist": "0.375", "uniformdist": "0.25", "pdf": "0.398942", "cdf": "0.5", "inversecdf": "0"}
+
+if __name__ == "__main__":
+    import sys
+    sys.stdout.buffer.write(page().encode("utf-8"))

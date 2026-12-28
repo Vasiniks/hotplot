@@ -17,6 +17,7 @@ from . import syntax
 from .check import both_ways, check, overwritten, rings, slow
 from .formula import normal, read, show
 from .fragile import FRAGILE
+from .functions import about
 from .graphs import FORMULAS, Kinds, save, spots
 from .groups import apart, doings, joined
 from .names import Locals, desmos
@@ -82,6 +83,21 @@ def lost(decls):
         if free:
             n, own = free[0], d.get("own") or d["name"]
             out.append(told(d, f"{own} has no value: nothing defines r" if n == "r" else f"{own} has no value of its own: with {n} in it, it is a curve. For a curve write y = ... without a name, for a function fcn {own}({n}) = ..."))
+    return once(out)
+
+
+INSTEAD = {"circle": "write (x - 1)^2 + (y - 2)^2 = 9", "triangle": "write polygon(P, Q, R)", **dict.fromkeys(("segment", "line", "vector"), "write \"side\": [P, Q] with `lines: yes` under it")}
+
+
+def geometry(decls):
+    """notes: functions of Desmos's geometry tool, which its graphing calculator refuses"""
+    those, out = {n for n, card in about().items() if card.get("geometry")}, []
+
+    def used(x):
+        return ([x[1][1:]] if x[0] == "call" and x[1][1:] in those and x[1][0] == "\\" else []) + [n for y in children(x) for n in used(y)]
+    for d in decls:
+        if isinstance(d.get("body"), tuple) and (found := used(d["body"])):
+            out.append(told(d, f"{found[0]} works only in Desmos's geometry tool, the graphing calculator refuses it" + (f": {INSTEAD[found[0]]}" if found[0] in INSTEAD else "")))
     return once(out)
 
 
@@ -667,7 +683,7 @@ def compile_(project, memory=None):
         for d in every:
             one_with(d)
     b.slow = [] if bad else slow(every)
-    b.notes = [] if bad else overwritten(every) + unseen(b.decls) + lost(b.decls) + once(
+    b.notes = [] if bad else overwritten(every) + unseen(b.decls) + lost(b.decls) + geometry(b.decls) + once(
         told(d, f"{d.get('own') or d.get('name') or 'this'} sets {n} in two `if`s after each other. If both hold at once, Desmos refuses the whole action and says nothing: `else if` makes sure that only one does")
         for d, n in both)
     b.notes += [] if bad else parts.notes()

@@ -4,11 +4,18 @@
 use crate::fragile::FRAGILE;
 use crate::json::Object;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 const FUNCTIONS: &str = include_str!("about/functions.txt");
 const WORDS: &str = include_str!("about/words.txt");
 /// they have no example, but the graphing calculator knows them
-const NO_GEOMETRY: [&str; 6] = ["var", "lab", "real", "imag", "conj", "arg"];
+const NO_GEOMETRY: [&str; 7] = ["var", "lab", "real", "imag", "conj", "arg", "unit"];
+
+/// the functions of Desmos's geometry tool, which its graphing calculator refuses
+pub fn of_geometry() -> HashSet<&'static str> {
+    let rows = FUNCTIONS.lines().map(|row| row.splitn(5, " | ").map(str::trim).collect::<Vec<_>>());
+    rows.filter(|row| row.get(3).is_none_or(|example| example.is_empty()) && !NO_GEOMETRY.contains(&row[0])).map(|row| row[0]).collect()
+}
 
 /// {name: {"kind", "template", "text", "example", "value"}}
 pub fn about() -> Object {

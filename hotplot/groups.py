@@ -1,4 +1,4 @@
-"""enum, table, record and `when` blocks (docs/language.md): declarations that stand for several others.
+"""enum, table, record and `when` blocks (plugin/skills/hotplot/manual/data.md): declarations that stand for several others.
 
 `screen.shop` is the name `screenShop`: a group is only another way to write definitions whose names start alike.
 

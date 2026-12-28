@@ -1,0 +1,6 @@
+[{"tick": 16, "times": 20},
+ {"click": "s_{tar}"},
+ {"tick": 16, "times": 10},
+ {"click": [0, 5.9]},
+ {"click": "s_{tar}"},
+ {"click": [7.3, 5.1]}]

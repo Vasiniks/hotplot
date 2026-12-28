@@ -26,7 +26,9 @@ await Promise.all([
 ]);
 cpSync(join(here, 'src/editor/index.html'), join(out, 'editor.html'));
 cpSync(join(here, 'src/engine/index.html'), join(out, 'engine.html'));
-const manual = readFileSync(join(top, 'docs/language.md'), 'utf8');
+const pages = join(top, 'plugin/skills/hotplot');
+const manual = [['start', 'SKILL.md'], ...['language', 'see', 'happen', 'data', 'parts', 'functions', 'testing', 'projects'].map(n => [n, `manual/${n}.md`])].map(([n, file]) =>
+  `<a id="${n}"></a>\n\n` + readFileSync(join(pages, file), 'utf8').replaceAll('\r\n', '\n').replace(/^---\n[^]*?\n---\n/, '').replace(/`manual\/(\w+)\.md`/g, '[$1](#$1)').replace(/\]\((\w+)\.md\)/g, '](#$1)')).join('\n\n');
 writeFileSync(join(out, 'manual.html'), readFileSync(join(here, 'src/editor/manual.html'), 'utf8').replace('<!-- manual -->', () => marked.parse(manual).replace(/<h([23])>(.*?)<\/h\1>/g, (_, n, t) => `<h${n} id="${t.replace(/<[^>]+>|&\w+;/g, '').toLowerCase().replace(/[^\w]+/g, '-')}">${t}</h${n}>`)));
 cpSync(join(here, 'icons'), join(out, 'icons'), { recursive: true });
 for (const [from, to] of [['compiler/web/dist', 'compiler'], ['engine/web/dist', 'engine']]) {

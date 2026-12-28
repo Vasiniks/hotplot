@@ -1,4 +1,4 @@
-//! What a source is made of: one entry for each definition, drawing, picture, folder ... (docs/language.md).
+//! What a source is made of: one entry for each definition, drawing, picture, folder ... (plugin/skills/hotplot).
 use crate::json::{self, Object};
 use crate::syntax::Mistake;
 use crate::tree::{Str, Tree};

@@ -1,6 +1,6 @@
 //! Yes/no values: the short forms of the source -> what Desmos has for them.
 //!
-//! A yes/no value is 1 or 0. Desmos can only test a comparison, so (docs/language.md, "Yes/no values"):
+//! A yes/no value is 1 or 0. Desmos can only test a comparison, so (docs/design.md, "What yes/no values become"):
 //!
 //! ```text
 //! as a value                                          as a condition

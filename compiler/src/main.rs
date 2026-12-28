@@ -21,7 +21,7 @@ hotplot build   [project]                 the graph (project.json: "output")
         --old-names     everything with the names the graph had before (memory.json), for tools that know those
         --only-graph    without the other versions ("builds" of project.json)
 hotplot explain <name> [project]          the Desmos formula of a name
-hotplot tidy    <file.plot> ...           puts files into the standard layout (docs/language.md, "The standard")
+hotplot tidy    <file.plot> ...           puts files into the standard layout
                 [--types | --no-types]    also writes the type in front of every name (point P = ...), or takes them away.
                                           --types with a folder: only the types, in every file of the project
 hotplot types   [project]                 every name with what it is and where it stands
@@ -166,7 +166,7 @@ fn check(folder: &Folder, strict: bool) -> Done {
     let done = compile(&project)?;
     let missing = if strict { done.missing_types() } else { vec![] };
     if !missing.is_empty() {
-        return Err(End::Said(format!("{}\n{} mistakes (python -m hotplot tidy --types FILE or FOLDER writes the missing types)", missing.join("\n"), missing.len())));
+        return Err(End::Said(format!("{}\n{} mistakes (hotplot tidy --types FILE or FOLDER writes the missing types)", missing.join("\n"), missing.len())));
     }
     once(done.slow.iter().chain(&done.notes).cloned()).iter().for_each(|m| say(&format!("note: {m}")));
     say(&format!("{} names, {} items: no mistakes", done.b.names.len(), done.decls.len()));

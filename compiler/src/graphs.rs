@@ -297,7 +297,7 @@ fn made_by(f: &str) -> Option<What> {
 fn makes_one(f: &str) -> bool {
     matches!(
         f,
-        "total" | "length" | "count" | "mean" | "median" | "max" | "min" | "stdev" | "stdevp" | "var" | "varp" | "mad" | "quantile" | "quartile" | "polygon"
+        "total" | "length" | "count" | "mean" | "median" | "max" | "min" | "stdev" | "stdevp" | "var" | "varp" | "mad" | "cov" | "covp" | "corr" | "spearman" | "polygon"
     )
 }
 
@@ -393,6 +393,9 @@ impl Kinds {
                 ("sum" | "prod" | "int", [x]) if matches!(**x, For(..)) => x.children().first().is_some_and(|y| self.many_in(y, own, seen)), // one sum, unless what is added is a list
                 ("max" | "min", [_, _, ..]) => self.any_many(xs, own, seen), // max(1, list) compares each with 1
                 ("join" | "sort" | "shuffle" | "unique" | "repeat", _) => true,
+                ("quantile" | "quartile", [_, shares @ ..]) => self.any_many(shares, own, seen), // quantile(list, [0.1, 0.9]): one for each share
+                ("gcd" | "lcm", [_]) => false,
+                ("random", [from]) => !self.many_in(from, own, seen), // random(list) picks one, random(3) and random(list, 1) make a list
                 ("random", [_, ..]) => true,
                 (f, _) => !makes_one(f) && self.any_many(xs, own, seen),
             },
@@ -405,7 +408,7 @@ impl Kinds {
                 self.many_in(a, &inner, seen)
             }
             At(_, xs) => self.any_many(xs, own, seen),
-            Member(a, part) => !makes_one(part) && self.many_in(a, own, seen),
+            Member(a, part) => !makes_one(part) && &**part != "random" && self.many_in(a, own, seen),
             Op(..) => {
                 let (mut parts, mut at) = (vec![], x);
                 while let Op(_, a, b, _) = &**at {

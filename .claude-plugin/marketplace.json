@@ -1,0 +1,8 @@
+{
+  "name": "hotplot",
+  "description": "Hotplot: Desmos graphs as readable programs",
+  "owner": { "name": "Vasiniks" },
+  "plugins": [
+    { "name": "hotplot", "source": "./plugin", "description": "Write, check and test Desmos graphs in the Hotplot language" }
+  ]
+}

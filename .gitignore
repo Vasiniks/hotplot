@@ -1,6 +1,6 @@
 __pycache__/
 *.egg-info/
-example/graph.txt
+plugin/skills/hotplot/examples/*/graph.txt
 my-plots/
 engine/target/
 engine/web/dist/

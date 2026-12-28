@@ -7,7 +7,7 @@ python tests/same.py --web            asks the browser build (node web/build.mjs
 python tests/same.py --big FOLDER     and a large project as well (only read; without its hooks, extraNames and builds)
 python tests/same.py --record         writes tests/answers.json, which `cargo test` replays without Python: some of everything
 
-Groups: examples (the playground's, example/), docs (the blocks in the documentation), tests (every program and graph that
+Groups: examples (the playground's, the manual's), docs (the blocks in the documentation and the manual), tests (every program and graph that
 the Python tests touch), made (all of those with random mistakes in them), graphs (the graphs they make, taken over, and with
 random changes in them), back (such changes written back into the programs), deep (brackets in brackets), commands (the
 command line: what it says, the number it ends with, and the files it leaves)."""
@@ -28,6 +28,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
+SKILL = ROOT / "plugin" / "skills" / "hotplot"
 GROUPS = ["examples", "docs", "tests", "made", "graphs", "back", "deep", "commands"]
 PROGRAMS, EXE = Path(os.environ.get("HOTPLOT_PROGRAMS") or HERE.parent / "target" / "release"), ".exe" if os.name == "nt" else ""
 LONG = 1500                                                    # a recorded answer that is longer is only its sha1
@@ -89,13 +90,14 @@ def examples():
     pictures = {k: v for k, v in files_in(EXAMPLES).items() if k.startswith("pictures/")}
     for p in sorted(Path(EXAMPLES).glob("*.plot")):
         yield from asks_of({"main.plot": p.read_text("utf-8"), **pictures})
-    yield from asks_of(files_in(ROOT / "example"))
+    for p in sorted((SKILL / "examples").iterdir()):
+        yield from asks_of(files_in(p))
     yield {"do": "words"}
     yield {"do": "sing"}
 
 
 def docs():
-    for p in [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]:
+    for p in [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md")), *sorted(SKILL.rglob("*.md"))]:
         for block in re.findall(r"^```\w*\n(.*?)^```", p.read_text("utf-8"), re.M | re.S):
             yield from asks_of({"main.plot": block})
             yield {"do": "from_desmos", "text": block}
@@ -278,7 +280,7 @@ def commands(seed=4):
     r = random.Random(seed)
     small = [{"main.plot": q["files"]["main.plot"], **{k: v for k, v in q["files"].items() if k in ("project.json", "names.txt") or k.startswith("pictures/")}}
              for g in (examples, docs) for q in g() if q["do"] == "compile"]
-    projects = [files_in(ROOT / "example"), *small]
+    projects = [files_in(SKILL / "examples" / "catch-the-star"), *small]
     projects += [{**f, "main.plot": broken(f["main.plot"], r)} for f in r.sample(small, min(20, len(small)))]
     for files in projects:
         names = names_of(files)

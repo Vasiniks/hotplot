@@ -4,7 +4,7 @@ read(text, file) -> [declaration]      write([declaration]) -> text      read(wr
 A declaration is a dict: kind, name, params, body, fields, slider, shown, items (of a folder), line, file.
 Kinds: "define" (with "var", "params"), "draw", "action", "image", "folder", "note", "every", "include", "raw", and those that
 stand for several: "enum", "table" (with "rows"), "record", "when" (with "cond") (groups.py), "part", "use", "sequence" (parts.py).
-The language itself: docs/language.md.
+The language itself: plugin/skills/hotplot.
 """
 import json
 import difflib
@@ -404,6 +404,8 @@ class Reader:
         while self.peek() == "," and self.kind(1) == "name" and self.peek(2) == sign:
             self.i += 1
             binds.append(self.binding(word))
+        if word == "for" and self.peek() == "if":
+            self.fail("a loop has no `if`: pick from the list, list[list > 2]")
         return word, binds
 
     def binding(self, word):
@@ -794,6 +796,8 @@ class File:
             return used
         if r.kind() == "name" and r.kind(1) == "name" and word in OTHER_WORDS:
             r.fail(OTHER_WORDS[word].replace("NAME", r.t[r.i + 1][1]))
+        if word in ("draw", "folder", "image", "include", "raw") and r.peek(1) == "=":
+            r.ident()                                         # says that it can't be a name
         d["fields"] = {}
         if word in ("folder", "image", "include", "raw"):
             r.i += 1
@@ -1472,7 +1476,7 @@ def settle(d, fail):
             if isinstance(show, str) or show[0] in ("json", "text", "num", "list", "group"):
                 fail("show is yes, no or a condition, like `show: money > 3`")
             if d["kind"] == "draw" and d["body"][0] == "compare":
-                fail("a curve is shown by yes or no; to show it only sometimes write `y = if money > 3 then ...`")
+                fail("a curve is shown by yes or no; to show it only sometimes write `y = (if money > 3 then ...)`")
             d["fields"]["show"] = show
             if d["kind"] == "define":
                 d["shown"] = True

@@ -1,7 +1,7 @@
 name: Compiler (Python)
 on:
-  push: { branches: [main], paths: [hotplot/**, tests/**, example/**, docs/language.md, .github/workflows/python.yml] }
-  pull_request: { paths: [hotplot/**, tests/**, example/**, docs/language.md, .github/workflows/python.yml] }
+  push: { branches: [main], paths: [hotplot/**, tests/**, plugin/**, .claude-plugin/**, .github/workflows/python.yml] }
+  pull_request: { paths: [hotplot/**, tests/**, plugin/**, .claude-plugin/**, .github/workflows/python.yml] }
   workflow_dispatch:
 concurrency: { group: "python-${{ github.ref }}", cancel-in-progress: true }
 permissions: { contents: read }

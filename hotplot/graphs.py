@@ -162,7 +162,7 @@ class Kinds:
         return "number"
 
     LISTS = {"join", "sort", "shuffle", "unique", "repeat"}
-    ONE = {"total", "length", "count", "mean", "median", "max", "min", "stdev", "stdevp", "var", "varp", "mad", "quantile", "quartile", "polygon"}
+    ONE = {"total", "length", "count", "mean", "median", "max", "min", "stdev", "stdevp", "var", "varp", "mad", "cov", "covp", "corr", "spearman", "polygon"}
 
     def listed(self, name, seen):
         """is this definition a list, by itself?"""
@@ -200,13 +200,19 @@ class Kinds:
                 return go(x[2][0][1])
             if f in ("max", "min") and len(x[2]) > 1:         # max(1, list) compares each with 1
                 return any(go(y) for y in x[2])
-            return f in self.LISTS or f == "random" and bool(x[2]) or f not in self.ONE and any(go(y) for y in x[2])
+            if f in ("quantile", "quartile"):                 # quantile(list, [0.1, 0.9]): one for each share
+                return any(go(y) for y in x[2][1:])
+            if len(x[2]) == 1 and f in ("gcd", "lcm"):
+                return False
+            if f == "random":                                 # random(list) picks one, random(3) and random(list, 1) make a list
+                return len(x[2]) > 1 or len(x[2]) == 1 and not go(x[2][0])
+            return f in self.LISTS or f not in self.ONE and any(go(y) for y in x[2])
         if k == "with":
             return self.many(x[1], {**(own if isinstance(own, dict) else dict.fromkeys(own, False)), **{n: go(v) for n, v in x[2]}}, seen)
         if k == "at":
             return any(go(y) for y in x[2])
         if k == "member":
-            return x[2] not in self.ONE and go(x[1])
+            return x[2] not in self.ONE | {"random"} and go(x[1])
         if k == "when":
             return any(go(c) or go(v) for c, v in x[1]) or bool(x[2]) and go(x[2])
         return any(go(y) for y in children(x))

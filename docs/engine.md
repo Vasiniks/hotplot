@@ -28,7 +28,7 @@ target/release/hotplot-engine draws graph.json                  # definitions th
 | `--size 1000x600` | size of the graph in pixels; a window without it has the proportions the graph was saved with |
 | `--pictures folder` | where downloaded pictures are kept (otherwise `hotplot-pictures` in the system's temporary folder). A picture is downloaded once for each address; the window opens at once and shows each when it has come |
 | `--json out.json` | `values`, `frame`: for programs; `play`: the values at the end, and `out.name.json` at each `save` |
-| `--each` | `play`: one line for each step with what it wrote |
+| `--each` | `play`: one line for each step with what it wrote. A step `{"show": ["m_{oney}"]}` prints values |
 | `--slow 1` | `play`: which definitions took the time in ticks of 1 ms and more |
 | `--state new.json` | `play`: the graph as it stands at the end, to be loaded by the engine or by Desmos |
 | `--shot end.png` | `play`, `run`: the picture at the end |

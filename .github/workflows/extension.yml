@@ -1,7 +1,7 @@
 name: Extension
 on:
-  push: { branches: [main], paths: [extension/**, engine/**, compiler/**, hotplot/**, .github/workflows/extension.yml] }
-  pull_request: { paths: [extension/**, engine/**, compiler/**, hotplot/**, .github/workflows/extension.yml] }
+  push: { branches: [main], paths: [extension/**, engine/**, compiler/**, hotplot/**, plugin/**, .github/workflows/extension.yml] }
+  pull_request: { paths: [extension/**, engine/**, compiler/**, hotplot/**, plugin/**, .github/workflows/extension.yml] }
   workflow_dispatch:
   workflow_call:                                              # release.yml
 concurrency: { group: "extension-${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }

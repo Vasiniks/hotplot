@@ -62,7 +62,7 @@ folder "Drawing"
         color: green
         fillOpacity: 0.6
 
-    numbers barPlaces = [-9, -8.5...9][1...caught.length]
+    numbers barPlaces = [-9, -8.5...8.5][[1...36] <= caught.length]
 
     image "Star"
         picture: "pictures/star.png"

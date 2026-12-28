@@ -126,6 +126,9 @@ impl File {
         {
             return r.fail(say.replace("NAME", &r.t[r.i + 1].text));
         }
+        if matches!(&*word, "draw" | "folder" | "image" | "include" | "raw") && r.sees_at(1, "=") {
+            r.ident("a name")?; // says that it can't be a name
+        }
         let mut below = Under::Nothing;
         self.head(&mut d, &mut r, x, &word, &mut below)?;
         if matches!(d.kind, Kind::Note | Kind::Include | Kind::Raw) {
@@ -1093,7 +1096,7 @@ pub fn settle(d: &mut Decl) -> std::result::Result<(), &'static str> {
                 return Err("show is yes, no or a condition, like `show: money > 3`");
             }
             if d.is(Kind::Draw) && matches!(d.body.as_deref(), Some(Compare(..))) {
-                return Err("a curve is shown by yes or no; to show it only sometimes write `y = if money > 3 then ...`");
+                return Err("a curve is shown by yes or no; to show it only sometimes write `y = (if money > 3 then ...)`");
             }
             d.fields.insert("show".into(), show);
             d.shown |= d.is(Kind::Define);

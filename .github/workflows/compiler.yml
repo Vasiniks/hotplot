@@ -1,7 +1,7 @@
 name: Compiler (Rust)
 on:
-  push: { branches: [main], paths: [compiler/**, hotplot/**, .github/workflows/compiler.yml] }
-  pull_request: { paths: [compiler/**, hotplot/**, .github/workflows/compiler.yml] }
+  push: { branches: [main], paths: [compiler/**, hotplot/**, plugin/**, .github/workflows/compiler.yml] }
+  pull_request: { paths: [compiler/**, hotplot/**, plugin/**, .github/workflows/compiler.yml] }
   workflow_dispatch:
 concurrency: { group: "compiler-${{ github.ref }}", cancel-in-progress: true }
 permissions: { contents: read }
