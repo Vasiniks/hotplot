@@ -25,6 +25,7 @@ arccsch | arccsch(value) | The x whose csch is this value. | arccsch(1) | 0.8813
 arcsech | arcsech(value) | The x whose sech is this value. | arcsech(1) | 0
 arccoth | arccoth(value) | The x whose coth is this value. | arccoth(2) | 0.549306
 log | log(x) or log(x, base) | Logarithm to the base 10: 10 to which power gives x. Or to another base. | log(1000) | 3
+derivative | derivative(f, x) | The slope of the formula f along the name x, at the value x has. Of a function curve write curve'(3). | [derivative(k^2, k) for k = [1, 2, 3]] | [2, 4, 6]
 ln | ln(x) | Natural logarithm: e to which power gives x. | ln(e^2) | 2
 exp | exp(x) | e to the power x. | exp(0) | 1
 floor | floor(x) | Rounds down to a whole number. | floor(2.7) | 2

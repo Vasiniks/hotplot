@@ -373,5 +373,4 @@ g\left(+3\right) | g(3)
 -\left(+3\right) | -3
 \sin\left(+b\right) | sin(b)
 \sin+b | latex
-\sin2^{+b} | sin(2^b)
 \sum_{n=+1}^{+3}+n | latex

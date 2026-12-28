@@ -2,7 +2,7 @@
 use crate::formula::{normal, read, show, split_define};
 use crate::fragile::is_fragile;
 use crate::json::{self, Object, dump};
-use crate::python::{strip, without_backslashes};
+use crate::python::{is_space, strip, without_backslashes};
 use crate::tree::{Names, Node, Piece, Str, Tree, any, called, names_in};
 use Node::*;
 use serde_json::Value;
@@ -162,8 +162,27 @@ pub fn ticker_spots(state: &mut Object, f: &mut dyn FnMut(&mut String)) {
 
 /// the names defined with parameters. prefix: how notes that keep a definition start
 pub fn functions(state: &Object, prefix: Option<&str>) -> Names {
-    let defined = items(state).iter().filter_map(Value::as_object).map(|e| split_define(formula_of(e, prefix)));
-    defined.filter(|d| d.params.is_some()).filter_map(|d| d.name).collect()
+    let (mut out, mut curves) = (Names::new(), 0);
+    for formula in items(state).iter().filter_map(Value::as_object).map(|e| formula_of(e, prefix)) {
+        let d = split_define(formula);
+        curves += usize::from(d.name.as_deref() == Some("r") || starts_radius(formula));
+        out.extend(d.name.filter(|_| d.params.is_some()));
+    }
+    if curves > 1 {
+        out.remove("r"); // r(t)=... beside r=...: two curves, and r(2) is a mistake in Desmos
+    }
+    out
+}
+
+/// r=...
+fn starts_radius(formula: &str) -> bool {
+    let after = |mut s: &str| {
+        while let Some(rest) = s.strip_prefix("\\ ").or_else(|| s.strip_prefix(is_space)) {
+            s = rest;
+        }
+        s.to_string()
+    };
+    after(formula).strip_prefix('r').is_some_and(|s| after(s).starts_with('='))
 }
 
 pub fn formula_of<'a>(e: &'a Object, prefix: Option<&str>) -> &'a str {

@@ -27,7 +27,7 @@ from .project import Project, data_address
 from .rename import rename
 from .short import ONE, expand_all, writes
 from .steps import Cannot, late, merged, nested
-from .tree import Held, children, curve_of, each_formula, is_action, names_in, over, transposed
+from .tree import Held, bound_in, children, curve_of, each_formula, is_action, names_in, over, transposed
 from .tree import rename as rename_tree
 
 FIELD_OF = {"color": "colorLatex", "hideFromStudents": "secret", "showInFront": "inFrontOfEverything"}                            # the property of the source that Desmos calls otherwise
@@ -43,9 +43,8 @@ def is_complex(rest):
 
 
 def bound(x):
-    """the names of the loops, steps and `with` in a formula"""
-    out = {n for n, _ in x[2]} if x[0] in ("for", "with") else set()
-    return out.union(*map(bound, children(x)))
+    """the names of the loops, steps, `with` and curves in a formula"""
+    return {n for _, n in bound_in(x)}
 
 
 def products(x, values):

@@ -19,8 +19,8 @@ sec | sec(k) | \sec\left(k\right)
 cot | cot(k) | \cot\left(k\right)
 
 == keypad: Inverse Trig Functions
-sin^-1 | - arcsin(0.5) | \sin^{-1}\left(0.5\right)
-sin^2 | - sin(0.5)^2 | \sin^{2}\left(0.5\right)
+sin^-1 | arcsin(0.5) | \sin^{-1}\left(0.5\right)
+sin^2 | sin(0.5)^2 | \sin^{2}\left(0.5\right)
 arcsin | arcsin(0.5) | \arcsin\left(0.5\right)
 arccos | arccos(0.5) | \arccos\left(0.5\right)
 arctan | arctan(k) | \arctan\left(k\right)
@@ -147,7 +147,7 @@ exp | exp(k) | \exp\left(k\right)
 ln | ln(k) | \ln\left(k\right)
 log | log(k) | \log\left(k\right)
 log, base | log(8, 2) | \log_{2}\left(8\right)
-d/dx | - fcn f(x) = x^2, then f'(3) | \left[\frac{d}{dx}x^{2}\operatorname{for}x=\left[3\right]\right]
+d/dx | [derivative(x^2, x) for x = [3]] | \left[\frac{d}{dx}x^{2}\operatorname{for}x=\left[3\right]\right]
 f' | f'(3) | f'\left(3\right)
 f'' | - fcn slope(x) = f'(x), then slope'(3) | f''\left(3\right)
 integral | integral(t = 0, 1, t^2) | \int_{0}^{1}t^{2}dt
@@ -236,7 +236,7 @@ abs | abs(k) | \left|k\right|
 sqrt | sqrt(k) | \sqrt{k}
 piecewise | if k > 3 then 1 else 2 | \left\{k>3:1,2\right\}
 .x | P.x | P.x
-factorial | - product(n = 1, 5, n) | 5!
+factorial | factorial(5) | 5!
 percent | - 0.3 * 50 | 30\%\operatorname{of}50
 times | - 3 * 4 | 3\times4
 pi | pi | \pi

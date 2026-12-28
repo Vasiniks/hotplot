@@ -21,9 +21,9 @@ use crate::room;
 use crate::short::expand_all;
 use crate::signs::{for_desmos, write_greek};
 use crate::steps::{Cannot, Defs, late, merged, nested};
-use crate::syntax::{Mistake, show, write_one};
+use crate::syntax::{self, Mistake, show, write_one};
 use crate::texts::{in_braces, in_note};
-use crate::tree::{self, Names, Node, Str, Tree, bound_in, each, names_in, num};
+use crate::tree::{self, Names, Node, Str, Tree, bound_in, curve_of, each, names_in, num};
 use Node::*;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
@@ -78,9 +78,15 @@ fn with_order(mut e: Object, first: &[&str]) -> Object {
     out
 }
 
+/// does a graph calculate with complex numbers? Then i is their unit everywhere
+pub fn is_complex(state: &Object) -> bool {
+    is_truthy(state.get("graph").and_then(|graph| graph.get("complex")))
+}
+
 /// Declarations -> items of the graph, with the names and ids memory.json has for them
 pub struct Builder {
     pub memory: Memory,
+    pub complex: bool,
     /// {what a declaration is known by: its item in memory.json}
     pub was: HashMap<Str, Object>,
     /// {source name: graph name}
@@ -99,7 +105,9 @@ pub struct Builder {
 }
 
 impl Builder {
-    pub fn new(decls: &[Decl], memory: Memory) -> Self {
+    /// rest: what graph.json says
+    pub fn new(decls: &[Decl], memory: Memory, rest: &Object) -> Self {
+        let complex = is_complex(rest);
         let key_of = |x: &Object| x.get("key").and_then(Value::as_str).map(Str::from);
         let mut names = IndexMap::new();
         for d in decls {
@@ -107,7 +115,7 @@ impl Builder {
                 names.insert(n.clone(), memory.names.get(n).cloned().unwrap_or_else(|| desmos(n)));
             }
         }
-        let taken = names.values().chain(memory.locals.values().flat_map(|own| own.values())).cloned().collect();
+        let taken = names.values().chain(memory.locals.values().flat_map(|own| own.values())).cloned().chain(complex.then(|| "i".into())).collect();
         let is_folder = |x: &&Object| key_of(x).is_some_and(|key| key.starts_with("folder:"));
         Builder {
             was: memory.items.iter().filter_map(|x| Some((key_of(x)?, x.clone()))).collect(),
@@ -120,6 +128,7 @@ impl Builder {
             given_ids: HashSet::new(),
             names,
             memory,
+            complex,
         }
     }
 
@@ -164,7 +173,7 @@ impl Builder {
             if let Some(name) = self.names.get(n) {
                 return name.clone();
             }
-            if is_free(n) {
+            if is_free(n) || self.complex && &**n == "i" {
                 return n.clone();
             }
         }
@@ -516,7 +525,7 @@ fn compiled(project: &Project, memory: Memory) -> Result<Compiled> {
     if !long.is_empty() {
         return Err(Refused(long.join("\n")));
     }
-    let mut b = Builder::new(&every[..many], memory);
+    let mut b = Builder::new(&every[..many], memory, &source.rest);
     let mut bad: Vec<String> = expand_all(&mut every).into_iter().map(|(at, m)| every[at].told(&m)).collect();
     let both = if bad.is_empty() { both_ways(&every) } else { vec![] };
     bad.extend(check(&mut every, &mut b, project.set.source_names));
@@ -534,6 +543,7 @@ fn compiled(project: &Project, memory: Memory) -> Result<Compiled> {
     notes.extend(lost(&every[..many]));
     notes.extend(once(matrices(&every[..many]).into_iter().filter(|(_, refused)| !refused).map(|(said, _)| said)));
     notes.extend(geometry(&every[..many]));
+    notes.extend(called_curves(&every[..many]));
     notes.extend(written_twice(&every, both));
     notes.extend(source.parts.notes());
     let hidden = hidden_used(&every);
@@ -718,6 +728,41 @@ fn size_of(x: &Tree, kinds: &mut Kinds) -> (usize, usize) {
         }
         _ => (0, 0),
     }
+}
+
+/// notes: y(3) beside a curve y(t) = 2 * t
+fn called_curves(decls: &[Decl]) -> Vec<String> {
+    let curve = |d: &&Decl| {
+        let mut x = d.body.as_ref()?;
+        while let For(a, _) | With(a, _) = &**x {
+            x = a;
+        }
+        match &**x {
+            Compare(first, _) if !curve_of(x).is_empty() => first.own_name().cloned(),
+            _ => None,
+        }
+    };
+    let those: Names = decls.iter().filter(|d| d.is(Kind::Draw)).filter_map(|d| curve(&d)).collect();
+    let mut out = vec![];
+    for d in decls.iter().filter(|_| !those.is_empty()) {
+        for x in d.formulas() {
+            let heads: Vec<*const Node> = {
+                let mut heads = vec![];
+                each(x, |y| if let Compare(first, _) = &**y && !curve_of(y).is_empty() { heads.push(Tree::as_ptr(first)) });
+                heads
+            };
+            each(x, |y| {
+                if let Call(n, ..) = &**y
+                    && those.contains(n)
+                    && !heads.contains(&Tree::as_ptr(y))
+                {
+                    let said = syntax::show(y);
+                    out.push(d.told(&format!("{said} is {n} times what stands in the brackets: Desmos draws the curve {n}(...) = ..., but no formula can call it. Write a function (fcn height(t) = ...) and draw that")));
+                }
+            });
+        }
+    }
+    once(out)
 }
 
 /// notes: functions of Desmos's geometry tool, which its graphing calculator refuses

@@ -51,6 +51,7 @@ fn level(x: &Node) -> u32 {
 /// what stands before the brackets, the brackets, and the items in them
 fn in_brackets(x: &Node) -> Option<(String, char, &[Tree], char)> {
     Some(match x {
+        Builtin(f, xs, _) if let Some((word, ..)) = sum_parts(f, xs) => (word.into(), '(', xs, ')'),
         Call(f, xs, _) | Builtin(f, xs, _) => (f.to_string(), '(', xs, ')'),
         Slope(f, xs) => (format!("{f}'"), '(', xs, ')'),
         Abs(a) => ("abs".into(), '(', std::slice::from_ref(a), ')'),
@@ -105,6 +106,13 @@ fn put_items(xs: &[Tree], out: &mut String) {
 
 /// a drawn equation or inequality: with = in place of ==
 pub fn equation(x: &Tree) -> Option<String> {
+    if let For(a, binds) | With(a, binds) = &**x {
+        let mut out = equation(a)? + " " + bind_word(x);
+        for (n, (name, v)) in binds.iter().enumerate() {
+            out += &format!("{} {name} = {}", if n > 0 { "," } else { "" }, show_in(v, 10));
+        }
+        return Some(out).filter(|s| len(s) <= WIDE);
+    }
     let Compare(first, rest) = &**x else { return None };
     let mut out = show_in(first, SUM);
     for (sign, b) in rest {
@@ -328,13 +336,19 @@ fn tall(x: &Tree, base: usize, col: usize) -> String {
         _ => in_brackets(x),
     };
     if let Some((name, open, xs, close)) = bracketed {
-        if let [one] = xs {
+        let parts: Vec<String>;
+        if let Builtin(f, ..) = &**x
+            && let Some((_, n, low, high, body)) = sum_parts(f, xs)
+        {
+            parts = vec![format!("{n} = {}", show_in(low, SUM)), show_at(high, 10, inner, inner), show_at(body, 10, inner, inner)];
+        } else if let [one] = xs {
             // one long value in brackets goes on in the line
             let before = format!("{name}{open}");
             let inside = if matches!(**one, Range(..)) { flat(one) } else { show_at(one, 0, base, end(&before, col)) };
             return format!("{before}{inside}{close}");
+        } else {
+            parts = xs.iter().map(|v| if matches!(**v, Range(..)) { flat(v) } else { show_at(v, 10, inner, inner) }).collect();
         }
-        let parts: Vec<String> = xs.iter().map(|v| if matches!(**v, Range(..)) { flat(v) } else { show_at(v, 10, inner, inner) }).collect();
         let short = parts.iter().all(|p| !p.contains('\n') && len(p) < 40);
         let inside = if short { fill(parts, inner) } else { parts.join(&format!(",{pad}")) };
         return format!("{name}{open}{pad}{inside}{close}");

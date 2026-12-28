@@ -207,7 +207,7 @@ fn from_desmos(text: &str) -> Answer {
         let rows: Vec<String> = split_lines(strip(text)).into_iter().map(|row| with_index_braces(strip(row))).collect();
         let parts: Vec<_> = rows.iter().map(|row| split_define(row)).collect();
         let functions: Names = parts.iter().filter(|d| d.params.is_some()).filter_map(|d| d.name.clone()).collect();
-        let trees: Vec<Tree> = parts.iter().map(|d| formula::parse(&d.body, &functions, true).unwrap_or_else(|| formula::raw(&d.body))).collect();
+        let trees: Vec<Tree> = parts.iter().map(|d| formula::parse(&d.body, &functions).unwrap_or_else(|| formula::raw(&d.body))).collect();
         let mut actions = Names::new();
         loop {
             let named = parts.iter().zip(&trees).filter_map(|(d, x)| Some((d.name.as_ref()?, x)));

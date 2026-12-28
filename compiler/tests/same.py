@@ -8,8 +8,8 @@ python tests/same.py --web            asks the browser build (node web/build.mjs
 python tests/same.py --big FOLDER     and a large project as well (only read; without its hooks, extraNames and builds)
 python tests/same.py --record         writes tests/answers.json, which `cargo test` replays without Python: some of everything
 
-Groups: examples (the playground's, the manual's), desmos (every function and notation of documented.txt and matrices.txt,
-built and taken over), docs (the blocks in the documentation and the manual), texts (quotes and labels over
+Groups: examples (the playground's, the manual's), desmos (every function and notation of documented.txt, matrices.txt and
+spellings.txt, built and taken over), docs (the blocks in the documentation and the manual), texts (quotes and labels over
 several rows, today's way and the old one), tests (every program and graph that
 the Python tests touch), made (all of those with random mistakes in them), graphs (the graphs they make, taken over, and with
 random changes in them), back (such changes written back into the programs), deep (brackets in brackets), commands (the
@@ -107,6 +107,25 @@ def desmos():
         for row in formulas:
             if not row[1].startswith("-") or name[0] == "m":
                 yield from asks_of({"main.plot": f"{head}\nresult = {row[1 if name[0] == 'd' else 0]}\n"})
+    yield from spellings()
+
+
+def spellings(seed=7, each=4):
+    """spellings.txt and the programs of its formulas: all in one graph, each alone with another behind it, with and without complex numbers"""
+    given, formulas = rows_of(HERE / "spellings.txt")
+    setup, those, r = [row[0] for row in given], [row[0] for row in formulas], random.Random(seed)
+    for settings in ({}, {"complex": True}):
+        yield {"do": "import", "graph": graph_of(setup + [f"Z_{{q{n}}}={s}" for n, s in enumerate(those)], **settings)}
+        for s in those:
+            for _ in range(each):
+                a, b, name = r.choice(those), r.choice(those), r.choice(["i", "n", "t", r"\theta", "c", "x", "d"])
+                rows = [s, s + a, r.choice(["y", "x", "r", "f", "e"]) + rf"\left({name}\right)={s}", r.choice(["r=", "i=", "y=", "a_{1}="]) + b + r.choice(["+", "-", r"\cdot ", "", "^2", "!", ","]) + s]
+                yield {"do": "import", "graph": graph_of(setup + rows, **settings)}
+    head = "\n".join(row[1] for row in given)
+    for row in formulas:
+        if row[1] != "latex":
+            for v in (row[1], f"[{row[1]} for i = [1...3]]", f"sum(theta = 1, 3, theta * ({row[1]}))"):
+                yield from asks_of({"main.plot": f"{head}\nresult = {v}\ny(t) = {v}\n", **({"graph.json": dump({"graph": {"complex": True}, "expressions": None})} if len(v) % 2 else {})})
 
 
 def rows_of(path):
@@ -120,9 +139,9 @@ def rows_of(path):
     return out.pop("given"), [row for rows in out.values() for row in rows]
 
 
-def graph_of(formulas):
+def graph_of(formulas, **settings):
     items = [{"type": "expression", "id": str(n), "latex": s} for n, s in enumerate(formulas, 1)]
-    return {"version": 11, "graph": {"viewport": {"xmin": -10, "ymin": -10, "xmax": 10, "ymax": 10}}, "expressions": {"list": items}}
+    return {"version": 11, "graph": {"viewport": {"xmin": -10, "ymin": -10, "xmax": 10, "ymax": 10}, **settings}, "expressions": {"list": items}}
 
 
 def docs():
@@ -182,7 +201,7 @@ def tests():
 
 WORDS = ["=", "->", "(", ")", "[", "]", ",", ":", ".", "...", "+", "-", "*", "/", "^", "if", "then", "else", "for", "in", "with", "match", "when", "draw", "var", "x", "y", "1", "2.5",
          "a", "b", "0", '"', "#", "##", "\\", "'", "<", ">=", "==", "and", "not", "or", "folder", "table", "enum", "record", "part", "sequence", "every", "ticker", "test", "action", "wait",
-         "show", "label", "color", "click", "red", "yes", "no", "to", "of", "sum", "total", "length", "polygon", "latex", "include", "layers", "point", "number", "quote", ";", "matrix", ".cdf(", "^T", "\\n", "\\\n", "φ", "@", "    ", "\n"]
+         "show", "label", "color", "click", "red", "yes", "no", "to", "of", "sum", "total", "length", "polygon", "latex", "include", "layers", "point", "number", "quote", ";", "matrix", ".cdf(", "^T", "theta", "i", "y(t) = ", "fcn", "derivative(", "factorial(", "sum(k = 1, 3, ", "\\n", "\\\n", "φ", "@", "    ", "\n"]
 PIECE = re.compile(r"\w+|\s+|->|\.\.\.|[<>=!]=|.", re.S)
 
 
@@ -244,7 +263,7 @@ def texts(seed=1, many=1500):
 
 
 LATEX = [r"\left(", r"\right)", "+", "-", "=", ",", "x", "y", "a", "2", "0.5", r"\cdot ", r"\frac{1}{2}", r"\sin", "_{b}", "^{2}", r"\left\{", r"\right\}", r"\to ", "[", "]", "...", ">", r"\le ",
-         ":", r"\operatorname{for}", r"\operatorname{with}", r"\operatorname{length}", ".x", ".y", r"\sqrt{2}", r"\pi ", " ", "'", "!", r"\left|", r"\right|", "S_{hown}", r"\phi", "R", "}", "{", r"\begin{bmatrix}", r"\end{bmatrix}", "&", r"\\", ";", "^{T}", r"\log_{2}", r"\sqrt[3]{x}", r"\det", r".\operatorname{cdf}"]
+         ":", r"\operatorname{for}", r"\operatorname{with}", r"\operatorname{length}", ".x", ".y", r"\sqrt{2}", r"\pi ", " ", "'", "!", r"\left|", r"\right|", "S_{hown}", r"\phi", "R", "}", "{", r"\begin{bmatrix}", r"\end{bmatrix}", "&", r"\\", ";", "^{T}", r"\log_{2}", r"\sqrt[3]{x}", r"\det", r".\operatorname{cdf}", r"\theta", "i", "t", "3", "^", "^2", r"\frac", r"\frac{d}{dx}", r"\sum_{n=1}^{3}", r"\int_{0}^{1}", "dx", r"\cos", r"\ln", "^{-1}", r"y\left(t\right)="]
 
 
 def changed(graph, r):

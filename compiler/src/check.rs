@@ -17,12 +17,12 @@ use std::rc::Rc;
 
 /// how many values a function of Desmos takes: (name, fewest, most)
 #[rustfmt::skip]
-const ARGS: [(&str, usize, Option<usize>); 33] = [("max", 1, None), ("min", 1, None), ("sin", 1, Some(1)), ("cos", 1, Some(1)), ("tan", 1, Some(1)),
+const ARGS: [(&str, usize, Option<usize>); 34] = [("max", 1, None), ("min", 1, None), ("sin", 1, Some(1)), ("cos", 1, Some(1)), ("tan", 1, Some(1)),
     ("log", 1, Some(2)), ("ln", 1, Some(1)), ("exp", 1, Some(1)), ("floor", 1, Some(1)), ("ceil", 1, Some(1)), ("round", 1, Some(2)), ("mod", 2, Some(2)),
     ("sign", 1, Some(1)), ("join", 1, None), ("sort", 1, Some(2)), ("shuffle", 1, Some(2)), ("unique", 1, Some(1)), ("random", 0, Some(3)),
     ("total", 1, Some(1)), ("length", 1, Some(1)), ("polygon", 1, None), ("rgb", 3, Some(3)), ("hsv", 3, Some(3)), ("mean", 1, None), ("distance", 2, Some(2)),
     ("nthroot", 2, Some(2)), ("det", 1, Some(1)), ("trace", 1, Some(1)), ("rref", 1, Some(1)), ("rank", 1, Some(1)), ("rows", 1, Some(1)),
-    ("columns", 1, Some(1)), ("transpose", 1, Some(1))];
+    ("columns", 1, Some(1)), ("transpose", 1, Some(1)), ("derivative", 2, Some(2))];
 
 /// letters that mean something to Desmos by themselves
 pub fn is_free(n: &str) -> bool {
@@ -125,6 +125,21 @@ fn loops_apart(x: &Tree, clashes: &dyn Fn(&Str) -> bool, unused: &dyn Fn(&str) -
         out.push((new, v.clone()));
     }
     Tree::new(For(body, out))
+}
+
+/// `for i in ...` in a graph with complex numbers, where Desmos takes i for nothing but their unit: the loop's own gets another name
+fn without_unit(x: &Tree, unused: &dyn Fn(&str) -> Str) -> Tree {
+    let Some(_room) = room::enter() else { return x.clone() };
+    let x = over(x, &mut |y| without_unit(y, unused));
+    let (For(body, binds) | With(body, binds)) = &*x else { return x };
+    if !binds.iter().any(|(n, _)| &**n == "i") {
+        return x;
+    }
+    let new = unused("i");
+    let to = |n: &Str| if &**n == "i" { new.clone() } else { n.clone() };
+    let body = rename(body, &mut |n| to(n));
+    let binds = binds.iter().map(|(n, v)| (to(n), v.clone())).collect();
+    Tree::new(if matches!(*x, For(..)) { For(body, binds) } else { With(body, binds) })
 }
 
 /// What one run of an action writes. Two `if`s after each other that write the same name are left alone: their conditions
@@ -345,6 +360,7 @@ pub fn both_ways(decls: &[Decl]) -> Vec<(usize, Str)> {
 /// the source (builder knows those an earlier graph gave)
 pub fn check(decls: &mut [Decl], builder: &mut Builder, new_names: bool) -> Vec<String> {
     let kept = !new_names && !builder.names.is_empty();
+    let unit = builder.complex; // i is no name, but the unit of the complex numbers
     let (mut bad, mut defs, mut graph) = (vec![], Defs::new(), HashMap::<Str, Str>::new());
     for (at, d) in decls.iter().enumerate() {
         let is_raw = d.is(Kind::Raw);
@@ -352,6 +368,9 @@ pub fn check(decls: &mut [Decl], builder: &mut Builder, new_names: bool) -> Vec<
             continue;
         }
         for n in if is_raw { &d.defines[..] } else { std::slice::from_ref(d.name()) } {
+            if &**n == "i" && unit && !is_raw {
+                bad.push(d.told("i is the imaginary unit here, this graph calculates with complex numbers (graph.json): choose another name"));
+            }
             if matches!(&**n, "x" | "y" | "e") && !is_raw {
                 let means = if &**n == "e" { "2.718..." } else { "curves use it" };
                 bad.push(d.told(&format!("{n} means something to Desmos by itself ({means}): choose another name")));
@@ -377,7 +396,7 @@ pub fn check(decls: &mut [Decl], builder: &mut Builder, new_names: bool) -> Vec<
         }
         let key = if d.is(Kind::Every) { None } else { Some(builder.key(d)) }; // once: it counts items of the same title
         let locals = key.as_ref().filter(|_| kept).and_then(|key| builder.memory.locals.get(key));
-        own_names_apart(d, &defs, &|n| locals.is_some_and(|locals| locals.contains_key(n)));
+        own_names_apart(d, &defs, &|n| locals.is_some_and(|locals| locals.contains_key(n)), unit);
         let was = key.as_ref().and_then(|key| builder.was.get(key)).and_then(|w| w.get("order")).and_then(Value::as_str).unwrap_or("");
         for (x, v) in &d.fields {
             let setting = matches!(v, Field::Json(v) if !v.is_boolean()); // json "{...}", as Desmos has it
@@ -394,7 +413,8 @@ pub fn check(decls: &mut [Decl], builder: &mut Builder, new_names: bool) -> Vec<
                 bad.push(say(d, &what, &format!("there is no colour {n}: {}, or rgb(255, 120, 0)", known.join(", "))));
                 continue;
             }
-            let known: Names = d.params().iter().cloned().chain(bound_in(x).into_iter().map(|(_, n)| n)).collect();
+            let mut known: Names = d.params().iter().cloned().chain(bound_in(x).into_iter().map(|(_, n)| n)).collect();
+            known.extend(unit.then(|| "i".into()));
             let mut said = vec![];
             source.walk(x, act, d.params(), &known, &mut said);
             bad.extend(said.into_iter().map(|m| say(d, &what, &m)));
@@ -448,11 +468,11 @@ fn say(d: &Decl, what: &str, message: &str) -> String {
 }
 
 /// Parameters and loops with the name of a definition get another one: inside, the name means their own. mine: these names
-/// stay (memory.json has them for this declaration)
-fn own_names_apart(d: &mut Decl, defs: &Defs, mine: &dyn Fn(&str) -> bool) {
+/// stay (memory.json has them for this declaration). unit: nor can they be i
+fn own_names_apart(d: &mut Decl, defs: &Defs, mine: &dyn Fn(&str) -> bool, unit: bool) {
     let clashes = |n: &Str| defs.contains_key(n) && !mine(n);
     for p in d.params().to_vec() {
-        if !clashes(&p) {
+        if !clashes(&p) && !(unit && &*p == "i" && !mine("i")) {
             continue;
         }
         let n = unused(&p, defs, d);
@@ -461,10 +481,20 @@ fn own_names_apart(d: &mut Decl, defs: &Defs, mine: &dyn Fn(&str) -> bool) {
         d.body = d.body.as_ref().map(|x| rename(x, &mut |x| new(x)));
     }
     if d.formulas().into_iter().any(|x| any(x, |y| matches!(**y, For(..)))) {
-        let before = d.clone();
-        for x in d.formulas_mut() {
-            *x = loops_apart(x, &clashes, &|n| unused(n, defs, &before));
-        }
+        each_apart(d, &|x, before| loops_apart(x, &clashes, &|n| unused(n, defs, before)));
+    }
+    if unit && !mine("i") {
+        each_apart(d, &|x, before| without_unit(x, &|n| unused(n, &Defs::new(), before)));
+    }
+}
+
+/// f over the formulas of a declaration, with the declaration as it is then: its body comes first
+fn each_apart(d: &mut Decl, f: &dyn Fn(&Tree, &Decl) -> Tree) {
+    d.body = d.body.as_ref().map(|x| f(x, d));
+    let before = d.clone();
+    let has_body = usize::from(d.body.is_some());
+    for x in d.formulas_mut().into_iter().skip(has_body) {
+        *x = f(x, &before);
     }
 }
 
@@ -564,7 +594,13 @@ impl<'a> Source<'a> {
                     continue;
                 }
                 Set(..) => said.push("an action (->) stands inside a value".into()),
-                Builtin(f, xs, _) => said.extend(miscounted_builtin(f, xs.len())),
+                Builtin(f, xs, _) => {
+                    let wrong = miscounted_builtin(f, xs.len());
+                    if wrong.is_none() && &**f == "derivative" && !matches!(*xs[1], Name(_) | Word("theta")) {
+                        said.push("derivative(x^2, x) wants a name behind the comma: what the slope is along".into());
+                    }
+                    said.extend(wrong);
+                }
                 Dot(_, f, xs) => said.extend(miscounted_builtin(f, xs.len() + 1)),
                 Name(n) | Slope(n, _) if known.contains(n) => {}
                 Call(n, ..) if known.contains(n) => said.push(format!("{n} is not a function (write {n} * (...) for a product)")),

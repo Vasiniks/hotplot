@@ -3,6 +3,7 @@
 python tests/documented.py              a line for each function or notation of documented.txt where something is missing or differs, and the counts
 python tests/documented.py --write      writes that into docs/documented.md
 python tests/documented.py --matrices   the formulas of matrices.txt: compiled from Hotplot, and the values Desmos gives for that
+python tests/documented.py --spellings  the formulas of spellings.txt: is the code an import makes of each worth the same in Desmos?
 python tests/documented.py --offline    without Desmos and the engine
 
 Wants the compiler (cargo build --release --example requests), Node and a Chromium for the real Desmos (engine/tools/desmos.mjs), and hotplot-engine."""
@@ -19,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(ROOT))
 
-from hotplot.formula import bones  # noqa: E402
+from hotplot.formula import same_bones  # noqa: E402
 
 EXE = ".exe" if os.name == "nt" else ""
 GRAPH = {"version": 11, "graph": {"viewport": {"xmin": -10, "ymin": -10, "xmax": 10, "ymax": 10}}}
@@ -134,7 +135,7 @@ def look(compiler, offline):
             got = of_result(answer)
             if got is None:
                 r.wrong.append(("language", answer["mistakes"][0]["text"] if answer.get("mistakes") else str(answer.get("error"))))
-            elif bones(got) != bones(r.latex):
+            elif not same_bones(got, r.latex):
                 r.wrong.append(("language", f"becomes {got}"))
             notes = [m["text"] for m in answer.get("notes", ())]
             if notes and "geometry" not in r.section:
@@ -230,6 +231,27 @@ def matrices(compiler):
     return wrong
 
 
+def spellings(compiler):
+    """each formula of spellings.txt beside what the code of it is built into: both asked in Desmos"""
+    given, sections = read("spellings.txt")
+    rows = [r for those in sections.values() for r in those]
+    told = [(latex, code) for latex, code in rows if code != "latex"]
+    answer = compiler(do="compile", files={"main.plot": "".join(g[1] + "\n" for g in given) + "".join(f"result{n} = {code}\n" for n, (_, code) in enumerate(told))})
+    if "graph" not in answer:
+        sys.exit(json.dumps(answer)[:2000])
+    built = [e["latex"].split("=", 1)[1] for e in answer["graph"]["expressions"]["list"][len(given):]]
+    setup, left = [g[0] for g in given], [latex for latex, code in rows if code == "latex"]
+    wrong = 0
+    for (latex, code), new, a, b in zip(told, built, desmos([latex for latex, _ in told], setup), desmos(built, setup)):
+        if not agree(a, b):
+            wrong += 1
+            print(f"{latex}: {short(a)}, but {code} ({new}): {short(b)}")
+    print(f"Desmos: {len(told) - wrong} of {len(told)} spellings are worth what their code is")
+    those = [latex for latex, a in zip(left, desmos(left, setup)) if "value" in a]
+    print(f"{len(left)} stay latex; Desmos refuses all of them but {len(those)}: {'   '.join(those)}")
+    return wrong
+
+
 def pointed(got, want):
     """Desmos's points are [x, y]"""
     if isinstance(want, dict) and isinstance(got, list):
@@ -241,6 +263,8 @@ if __name__ == "__main__":
     compiler, offline = Compiler(), "--offline" in sys.argv
     if "--matrices" in sys.argv:
         sys.exit(1 if matrices(compiler) else 0)
+    if "--spellings" in sys.argv:
+        sys.exit(1 if spellings(compiler) else 0)
     rows, counts = look(compiler, offline)
     for r in rows:
         for kind, what in r.wrong:

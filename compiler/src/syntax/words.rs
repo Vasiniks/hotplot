@@ -15,10 +15,10 @@ pub const BUILTINS: [&str; 110] = [
 ];
 /// functions of Desmos, too, but no reserved words: what a program itself calls so comes first (load.rs, given_back)
 #[rustfmt::skip]
-pub const YIELDS: [&str; 37] = [
-    "anglebisector", "angles", "arccoth", "arccsch", "arcsech", "chisqdist", "chisqgof", "chisqtest", "columns", "conf", "det", "directedangles",
-    "discretedist", "dof", "estimate", "geodist", "glider", "lower", "nthroot", "null", "parallel", "perpendicular", "pleft", "pright", "rank",
-    "rows", "rref", "score", "stderr", "supplement", "trace", "transpose", "tscore", "ttest", "upper", "zproptest", "ztest",
+pub const YIELDS: [&str; 38] = [
+    "anglebisector", "angles", "arccoth", "arccsch", "arcsech", "chisqdist", "chisqgof", "chisqtest", "columns", "conf", "derivative", "det",
+    "directedangles", "discretedist", "dof", "estimate", "geodist", "glider", "lower", "nthroot", "null", "parallel", "perpendicular", "pleft", "pright",
+    "rank", "rows", "rref", "score", "stderr", "supplement", "trace", "transpose", "tscore", "ttest", "upper", "zproptest", "ztest",
 ];
 /// values Desmos has a word for
 #[rustfmt::skip]

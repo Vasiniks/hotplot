@@ -50,6 +50,7 @@ r = 1 + cos(3 * theta)
     color: black
 ```
 
+`y(t) = t^2` is a curve, too, as Desmos writes it, but no function: `y(3)` elsewhere is `y * 3`. What formulas need is a `fcn` with a name of its own.
 A curve is shown by `yes` or `no` only: a condition goes into the formula.
 
 ## Pictures

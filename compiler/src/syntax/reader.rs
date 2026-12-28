@@ -1,5 +1,6 @@
 //! One line of a source: the formula, option or action in it.
 use super::file::flat_group;
+use super::lines::looks_defined;
 use super::token::{Token, What, colored, marked};
 use super::words::*;
 use super::write::flat;
@@ -31,9 +32,13 @@ pub struct Reader {
     depth: usize,
 }
 
-/// y = ..., x = ...: Desmos draws it; r = ... with theta in it, too
+/// y = ..., x = ..., y(t) = ...: Desmos draws it; r = ... with theta in it, too
 pub fn is_curve(tokens: &[Token]) -> bool {
-    tokens.len() > 1 && tokens[1].is("=") && (tokens[0].is_any(&["x", "y"]) || tokens[0].is("r") && tokens.iter().any(|t| t.is("theta")))
+    let [first, second, ..] = tokens else { return false };
+    if second.is("(") && first.is_any(&["x", "y"]) && looks_defined(tokens) {
+        return true;
+    }
+    second.is("=") && (first.is_any(&["x", "y"]) || first.is("r") && tokens.iter().any(|t| t.is("theta")))
 }
 
 /// sell.spot as one word
@@ -147,6 +152,11 @@ impl Reader {
         Ok(v)
     }
 
+    /// a name for a loop, a sum or a parameter: theta may be one
+    pub fn own(&mut self, what: &str) -> Result<Str> {
+        if self.take("theta") { Ok("theta".into()) } else { self.ident(what) }
+    }
+
     pub fn string(&mut self) -> Result<String> {
         if self.what() != What::Text {
             return self.fail("expected a text in quotes");
@@ -193,7 +203,7 @@ impl Reader {
     }
 
     pub fn binding(&mut self, is_for: bool) -> Result<(Str, Tree)> {
-        let n = self.ident("a name")?;
+        let n = self.own("a name")?;
         if is_for && self.take("in") {
             // for k in [1, 2]: read, but Tidy up writes `=`
             self.loops.borrow_mut().push(self.t[self.i - 1].line);
@@ -571,7 +581,7 @@ impl Reader {
 
     /// k = 1, where a sum starts
     pub fn first(&mut self) -> Result<(Str, Tree)> {
-        let n = self.ident("a name")?;
+        let n = self.own("a name")?;
         self.need("=")?;
         Ok((n, self.sum()?))
     }

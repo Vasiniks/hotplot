@@ -26,4 +26,4 @@ In a browser about 330 brackets inside each other are the limit, and 5000 parts 
 
 `compiler/tests/documented.txt` lists every function and notation Desmos documents, with how Hotplot writes it. `python compiler/tests/documented.py` looks at each one: does it compile to that formula, come back from an import,
 have a place in the manual and a card, and do the real Desmos and the engine give the same value? `--write` puts what is missing or differs into [documented.md](documented.md). When Desmos adds something, add a line there.
-`--matrices` does the same for the formulas in `compiler/tests/matrices.txt`, whose values were worked out by hand.
+`--matrices` does the same for the formulas in `compiler/tests/matrices.txt`, whose values were worked out by hand, and `--spellings` for the ways to write a formula in `compiler/tests/spellings.txt`.

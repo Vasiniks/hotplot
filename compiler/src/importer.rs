@@ -4,7 +4,7 @@
 //! One that has a project.json and a names.txt (names.rs) gets those names and folders; what they leave out is told.
 //! Building the result gives the graph back exactly; that is checked at the end.
 use crate::arrange::{Arranger, Dot, Slot, each_slot};
-use crate::build::{Builder, Refused, compile_with, field_of, roomy};
+use crate::build::{Builder, Refused, compile_with, field_of, is_complex, roomy};
 use crate::bytes::{base64, from_base64, sha1_hex};
 use crate::check::{Actions, is_free, rings, sets_of};
 use crate::declaration::{Decl, Field, Fields, Kind, Var};
@@ -23,7 +23,7 @@ use crate::short::{actions_of, expand_all};
 use crate::steps::{endless, late};
 use crate::syntax::{self, BUILTINS, COLORS, is_block, is_reserved, write, yields};
 use crate::texts::in_note;
-use crate::tree::{self, Names, Node, Piece, Str, Tree, any, bound_in, each, is_action, is_constant, name, names_in, num, rename, transposed, word};
+use crate::tree::{self, Bound, Names, Node, Piece, Str, Tree, any, bound_in, each, is_action, is_constant, name, names_in, num, rename, sum_of, transposed, word};
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -56,6 +56,7 @@ pub struct Taker<'a> {
     pub state: Object,
     /// its functions
     fns: Names,
+    complex: bool,
     /// what is missing in the table of names, and what isn't as it should be but can be told
     pub problems: Vec<String>,
     pub remarks: Vec<String>,
@@ -93,6 +94,17 @@ fn sets_in(x: &Tree) -> Names {
 
 fn latex(text: &str) -> Tree {
     Tree::new(Node::Latex(vec![Piece::Text(text.into())]))
+}
+
+/// a tree without what stands in the sums over n
+fn without_sums(x: &Tree, n: &Str) -> Tree {
+    if let Some((m, inside)) = sum_of(x)
+        && m == n
+        && let Node::For(_, binds) = &**inside
+    {
+        return without_sums(&binds[0].1, n);
+    }
+    tree::over(x, &mut |y| without_sums(y, n))
 }
 
 /// small letters and digits with - between them, for a file
@@ -138,6 +150,7 @@ impl<'a> Taker<'a> {
             table,
             known,
             fns: functions(&state, None),
+            complex: is_complex(&state),
             state,
             problems: vec![],
             remarks: vec![],
@@ -163,6 +176,11 @@ impl<'a> Taker<'a> {
         Ok(out)
     }
 
+    /// does a name mean something to Desmos by itself in this graph?
+    fn is_free(&self, n: &str) -> bool {
+        is_free(n) || self.complex && n == "i"
+    }
+
     pub fn items(&self) -> Vec<Object> {
         items(&self.state).iter().filter_map(Value::as_object).cloned().collect()
     }
@@ -180,6 +198,10 @@ impl<'a> Taker<'a> {
                 let d = split_define(formula);
                 let (mut n, mut params) = (d.name, d.params);
                 let mut tree = None;
+                if n.as_ref().is_some_and(|n| self.is_free(n) && !self.fns.contains(n)) {
+                    (n, params) = (None, None); // i=3 among complex numbers, r(t)=t beside r=2: they define nothing
+                    tree = Some(latex(formula));
+                }
                 if let Some(first) = n.as_ref().and_then(|n| self.defined.get(n)) {
                     let twice = n.take().unwrap_or_else(|| "".into());
                     self.remarks.push(format!("{twice} is defined twice (id {first} and {id}): the second one is kept as a shape"));
@@ -289,7 +311,7 @@ impl<'a> Taker<'a> {
                 Some((first, rest)) if first.is_ascii_alphabetic() => format!("{}{}", first.to_ascii_lowercase(), rest.strip_suffix('}').unwrap_or(rest)),
                 _ => guess(n),
             };
-            if is_reserved(&name) || is_fragile(&name) || self.calls.contains(&*name) {
+            if is_reserved(&name) || is_fragile(&name) || self.calls.contains(&*name) || self.complex && name == "i" {
                 name += "Value";
             }
             let (base, mut k) = (name.clone(), 2);
@@ -331,12 +353,12 @@ impl<'a> Taker<'a> {
     /// None: this formula can't be told in the source. old: what the graph calls it
     fn names_of(&mut self, key: &Str, x: &Tree, params: &[Str], old: Option<&Str>) -> Option<HashMap<Str, Str>> {
         let mut own: IndexSet<Str> = params.iter().cloned().collect();
-        for (is_for, s) in bound_in(x) {
-            if self.defined.contains_key(&s) {
-                if is_for {
-                    return None;
-                }
-            } else {
+        for (word, s) in bound_in(x) {
+            let is_defined = self.defined.contains_key(&s);
+            if is_defined && (word == Bound::For || word == Bound::Sum && names_in(&without_sums(x, &s)).contains(&s)) {
+                return None;
+            }
+            if (!is_defined || word == Bound::Sum) && !(word == Bound::Curve && is_free(&s)) {
                 own.insert(s);
             }
         }
@@ -355,14 +377,15 @@ impl<'a> Taker<'a> {
                 guess(&s).into()
             });
             let (mut name, mut k) = (want.clone(), 2);
-            while used.contains(&name) || is_reserved(&name) || self.calls.contains(&name) || self.memory.names.contains_key(&name) {
+            let is_word = |name: &str| is_reserved(name) && name != "theta" || self.complex && name == "i";
+            while used.contains(&name) || is_word(&name) || self.calls.contains(&name) || self.memory.names.contains_key(&name) {
                 name = format!("{want}{k}").into();
                 k += 1;
             }
             used.insert(name.clone());
             mine.insert(s, name);
         }
-        let is_known = |n: &Str| mine.contains_key(n) || self.new.contains_key(n) || is_free(n);
+        let is_known = |n: &Str| mine.contains_key(n) || self.new.contains_key(n) || self.is_free(n);
         if !matches!(**x, Node::Latex(_))
             && let Some(free) = names_in(x).into_iter().find(|n| !is_known(n))
         {
@@ -383,7 +406,7 @@ impl<'a> Taker<'a> {
     /// drawn: its comparison is the curve itself
     fn told_as(&mut self, key: &Str, x: &Tree, params: &[Str], old: Option<&Str>, drawn: bool) -> Tree {
         let x = &transposed(x, self.defined.contains_key("T") || params.iter().any(|n| &**n == "T"));
-        let is_strange = |y: &Tree| matches!(&**y, Node::Builtin(f, ..) | Node::Dot(_, f, _) if !BUILTINS.contains(&&**f) && !yields(f) && !is_fragile(f));
+        let is_strange = |y: &Tree| matches!(&**y, Node::Builtin(f, ..) | Node::Dot(_, f, _) if sum_of(y).is_none() && !BUILTINS.contains(&&**f) && !yields(f) && !is_fragile(f));
         let own = if !any(x, is_strange) && sayable(x, drawn) { self.names_of(key, x, params, old) } else { None };
         let (x, own) = match own {
             Some(own) => (x.clone(), own),
@@ -1012,7 +1035,7 @@ fn learn_spelling(memory: &mut Memory, items: &[Object], state: &Object, project
     let (many, mut every) = (source.decls.len(), source.decls);
     every.extend(source.ticker);
     expand_all(&mut every);
-    let mut b = Builder::new(&every[..many], memory.clone());
+    let mut b = Builder::new(&every[..many], memory.clone(), &source.rest);
     let ticker = every.split_off(many).pop();
     let (made, _) = b.build(project, &mut every, ticker.as_ref(), source.rest)?;
     let made: HashMap<&str, &Object> = crate::graphs::items(&made).iter().filter_map(Value::as_object).map(|e| (text_of(e, "id"), e)).collect();
