@@ -3,3 +3,10 @@ __pycache__/
 example/graph.txt
 my-plots/
 engine/target/
+engine/web/dist/
+compiler/target/
+compiler/web/dist/
+extension/node_modules/
+extension/dist/
+extension/*.zip
+extension/src/editor/examples.json

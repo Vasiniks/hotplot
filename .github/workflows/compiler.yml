@@ -1,0 +1,22 @@
+name: Compiler (Rust)
+on:
+  push: { branches: [main], paths: [compiler/**, hotplot/**, .github/workflows/compiler.yml] }
+  pull_request: { paths: [compiler/**, hotplot/**, .github/workflows/compiler.yml] }
+  workflow_dispatch:
+concurrency: { group: "compiler-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: '3.14' }
+      - run: pip install pillow
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: compiler }
+      # compares its answers with those of the Python compiler
+      - run: cargo test --release --locked
+        working-directory: compiler

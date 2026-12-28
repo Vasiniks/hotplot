@@ -1,0 +1,55 @@
+name: Extension
+on:
+  push: { branches: [main], paths: [extension/**, engine/**, compiler/**, hotplot/**, .github/workflows/extension.yml] }
+  pull_request: { paths: [extension/**, engine/**, compiler/**, hotplot/**, .github/workflows/extension.yml] }
+  workflow_dispatch:
+  workflow_call:                                              # release.yml
+concurrency: { group: "extension-${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: npm, cache-dependency-path: extension/package-lock.json }
+      - uses: actions/setup-python@v7
+        with: { python-version: '3.14' }
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "engine\ncompiler", key: wasm }
+      - uses: taiki-e/install-action@v2
+        with: { tool: 'wasm-bindgen@0.2.131' }
+      - run: node engine/web/build.mjs
+      - run: node compiler/web/build.mjs
+      - run: npm ci --ignore-scripts
+        working-directory: extension
+      - run: npm run zip
+        working-directory: extension
+      - run: npm run check
+        working-directory: extension
+      - run: npm test
+        working-directory: extension
+      - uses: actions/upload-artifact@v7
+        with: { name: hotplot-extension, path: extension/hotplot-extension.zip, if-no-files-found: error }
+
+  # on the real desmos.com
+  browser:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults: { run: { working-directory: extension } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: npm, cache-dependency-path: extension/package-lock.json }
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@v8
+        with: { name: hotplot-extension, path: extension }
+      - run: unzip -q hotplot-extension.zip -d dist
+      - run: npx playwright-core install --with-deps --no-shell chromium
+      - run: xvfb-run -a npm run e2e -- pictures
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: pictures, path: extension/pictures, retention-days: 14 }

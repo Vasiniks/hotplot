@@ -1,0 +1,43 @@
+// Builds the extension into dist/.   --dev: uses the Python compiler (dev/compiler.py)   --zip: also hotplot-extension.zip, for the Chrome Web Store
+import { execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { marked } from 'marked';
+
+const here = fileURLToPath(new URL('.', import.meta.url)), out = join(here, 'dist'), top = join(here, '..');
+const dev = process.argv.includes('--dev'), zip = process.argv.includes('--zip');
+const version = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')).version;
+
+rmSync(out, { recursive: true, force: true });
+mkdirSync(out, { recursive: true });
+
+const folder = join(top, 'hotplot/playground/examples');
+writeFileSync(join(here, 'src/editor/examples.json'), JSON.stringify(readdirSync(folder).filter(f => f.endsWith('.plot')).sort().map(f => ({ name: f.replace(/^\d+ |\.plot$/g, ''), text: readFileSync(join(folder, f), 'utf8').replaceAll('\r\n', '\n') })), null, 1) + '\n');
+
+const common = { bundle: true, minify: !dev, sourcemap: dev ? 'inline' : false, target: 'chrome120', define: { DEV: String(dev) }, legalComments: 'none', logLevel: 'warning', loader: { '.ttf': 'file' }, assetNames: '[name]' };
+await Promise.all([
+  build({ ...common, entryPoints: { page: join(here, 'src/page/page.ts'), bridge: join(here, 'src/page/bridge.ts') }, outdir: out, format: 'iife' }),
+  build({ ...common, entryPoints: { editor: join(here, 'src/editor/main.ts'), engine: join(here, 'src/engine/main.ts'), compiler: join(here, 'src/compiler/worker.ts'), 'monaco.worker': join(here, 'node_modules/monaco-editor/esm/vs/editor/editor.worker.js') }, outdir: out, format: 'esm' }),
+  build({ ...common, entryPoints: { page: join(here, 'src/page/page.css'), window: join(here, 'src/editor/editor.css') }, outdir: out }),
+]);
+cpSync(join(here, 'src/editor/index.html'), join(out, 'editor.html'));
+cpSync(join(here, 'src/engine/index.html'), join(out, 'engine.html'));
+const manual = readFileSync(join(top, 'docs/language.md'), 'utf8');
+writeFileSync(join(out, 'manual.html'), readFileSync(join(here, 'src/editor/manual.html'), 'utf8').replace('<!-- manual -->', () => marked.parse(manual).replace(/<h([23])>(.*?)<\/h\1>/g, (_, n, t) => `<h${n} id="${t.replace(/<[^>]+>|&\w+;/g, '').toLowerCase().replace(/[^\w]+/g, '-')}">${t}</h${n}>`)));
+cpSync(join(here, 'icons'), join(out, 'icons'), { recursive: true });
+for (const [from, to] of [['compiler/web/dist', 'compiler'], ['engine/web/dist', 'engine']]) {
+  if (existsSync(join(top, from))) cpSync(join(top, from), join(out, to), { recursive: true });
+  else if (!dev) throw new Error(`${from} is missing: build it first (docs/extension.md)`);
+}
+
+const manifest = JSON.parse(readFileSync(join(here, 'manifest.json'), 'utf8'));
+writeFileSync(join(out, 'manifest.json'), JSON.stringify({ ...manifest, version, ...(dev ? { name: `${manifest.name} (development)`, host_permissions: ['http://127.0.0.1:8151/*'] } : {}) }, null, 2) + '\n');
+if (zip) {
+  const file = join(here, 'hotplot-extension.zip');
+  rmSync(file, { force: true });
+  if (process.platform === 'win32') execFileSync('powershell', ['-NoProfile', '-Command', `Compress-Archive -Path '${out}\\*' -DestinationPath '${file}'`]);
+  else execFileSync('zip', ['-qr', file, '.'], { cwd: out });
+}
+console.log(`hotplot ${version} -> ${zip ? 'hotplot-extension.zip' : 'dist'}${dev ? ' (development)' : ''}`);

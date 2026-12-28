@@ -27,7 +27,17 @@ def load(path):
             text = json.loads(text)
         except ValueError:
             text = re.sub(r"\\(['\"\\])", r"\1", text[1:-1]) if "\\\\" in text else text[1:-1]
-    return json.loads(text)
+    return whole(json.loads(text))
+
+
+UNSAID = {"center": "\\left(0,0\\right)", "width": "10", "height": "10"}
+
+
+def whole(state):
+    """Desmos leaves out where a picture is and how large if that is as in the beginning: a program says it"""
+    if not state.get("expressions", {}).get("list"):
+        return state
+    return {**state, "expressions": {**state["expressions"], "list": [{**e, **{k: v for k, v in UNSAID.items() if k not in e}} if e.get("type") == "image" else e for e in state["expressions"]["list"]]}}
 
 
 def save(state, path):
@@ -110,7 +120,7 @@ class Kinds:
 
     def __init__(self, trees, params):
         self.trees, self.params, self.known = trees, params, {}
-        self.asked = {}
+        self.asked, self.lists, self.cut = {}, {}, 0
 
     def of(self, name):
         if name not in self.known:
@@ -154,6 +164,19 @@ class Kinds:
     LISTS = {"join", "sort", "shuffle", "unique", "repeat"}
     ONE = {"total", "length", "count", "mean", "median", "max", "min", "stdev", "stdevp", "var", "varp", "mad", "quantile", "quartile", "polygon"}
 
+    def listed(self, name, seen):
+        """is this definition a list, by itself?"""
+        if name in seen:
+            self.cut += 1
+            return False
+        if name not in self.lists:
+            cut = self.cut
+            is_ = self.many(self.trees[name], dict.fromkeys(self.params.get(name) or (), False), (*seen, name))
+            if self.cut > cut and seen:                       # known only for this way here
+                return is_
+            self.lists[name] = is_
+        return self.lists[name]
+
     def many(self, x, own=(), seen=()):
         """is this a list? What a parameter is isn't known: it counts as one value"""
         k, go = x[0], lambda y: self.many(y, own, seen)
@@ -168,7 +191,7 @@ class Kinds:
                 if (x[1], given) not in self.asked:
                     self.asked[x[1], given] = self.many(self.trees[x[1]], dict(zip(params, given)), (*seen, x[1]))
                 return self.asked[x[1], given]
-            if x[1] in self.trees and x[1] not in seen and self.many(self.trees[x[1]], dict.fromkeys(self.params.get(x[1]) or (), False), (*seen, x[1])):
+            if x[1] in self.trees and self.listed(x[1], seen):
                 return True
             return k != "name" and any(go(y) for y in x[2])
         if k == "call":
