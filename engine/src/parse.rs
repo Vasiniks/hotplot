@@ -445,6 +445,9 @@ fn tokens(s: &str, names: &mut Names) -> Result<Vec<Tok>, Error> {
                             out.push(Tok::Word("log_".into()));
                         } else if WORDS.contains(&word.as_str()) || function_of(&word).is_some() && (word != "p" || out.last() == Some(&Tok::Dot)) {
                             out.push(Tok::Word(word));
+                        } else if let Some(x) = word.chars().find(|x| !x.is_ascii_alphabetic()).filter(|x| x.is_ascii_digit()) {
+                            let _ = x;
+                            return wrong(format!("Sorry, I don't understand the '{word}' symbol."));
                         } else {
                             // no function: a long name
                             let mut n = format!("\\{word}");
@@ -497,7 +500,7 @@ fn tokens(s: &str, names: &mut Names) -> Result<Vec<Tok>, Error> {
             ')' => out.push(Tok::Sign(")")),
             ',' => out.push(Tok::Sign(",")),
             _ => {
-                let all = ["(", ")", "[", "]", "+", "-", "*", "/", "=", "<", ">", ",", ":", "'", "!", "~", "%", ";", "&"];
+                let all = ["(", ")", "[", "]", "+", "-", "*", "/", "=", "<", ">", ",", ":", "'", "!", "~", ";", "&"];
                 match all.iter().find(|x| x.starts_with(ch)) {
                     Some(&x) => out.push(Tok::Sign(x)),
                     None if ch == '#' => return wrong("Use # to make a matrix. Type #22 for a 2\u{d7}2 matrix."),
@@ -752,6 +755,10 @@ impl Parser<'_> {
         loop {
             if self.at_binding(self.i) {
                 binds.push(self.binding()?);
+                let n = binds.last().unwrap().0;
+                if (self.is_function)(n) {
+                    return wrong(format!("Substituting for '{}' is not allowed because it is a function.", shown_name(&self.names.list[n as usize])));
+                }
                 if self.names.is_i(binds.last().unwrap().0) {
                     return wrong("Substituting for 'i' is not allowed.");
                 }
@@ -782,9 +789,9 @@ impl Parser<'_> {
         }
         if spans.is_empty() {
             // a list that depends on another variable of the same `for`
-            for (k, b) in binds.iter().enumerate() {
+            for b in binds.iter().rev() {
                 let mut on = None;
-                crate::graph::names_in_order(&b.1, &mut vec![], &mut |n| if binds.iter().enumerate().any(|(j, o)| j != k && o.0 == n) { on = Some(n) });
+                crate::graph::names_in_order(&b.1, &mut vec![], &mut |n| if binds.iter().any(|o| o.0 == n) { on = Some(n) });
                 if let Some(n) = on {
                     return wrong(format!("A definition on the right-hand side of 'for' can't depend on input variable '{}'.", shown_name(&self.names.list[n as usize])));
                 }
@@ -854,6 +861,9 @@ impl Parser<'_> {
     }
     fn set(&mut self, a: Ast) -> R<Ast> {
             self.i += 1;
+            if matches!(a, Ast::Num(n) if n.v() == std::f64::consts::E) {
+                return wrong("Variable 'e' cannot be updated.");
+            }
             let Ast::Name(n) = a else { return wrong("The left hand side of '→' should be a variable name like 'a'.") };
             if !self.operand_follows() {
                 return both_sides("->");
@@ -861,6 +871,9 @@ impl Parser<'_> {
             let mut v = self.sum()?;
             while self.at_word("with") {
                 v = self.bound(v)?;
+            }
+            if self.at("->") {
+                return wrong(if matches!(v, Ast::Name(_)) { "Cannot update a variable to an action." } else { "The left hand side of '→' should be a variable name like 'a'." });
             }
             Ok(Ast::Set(n, v.into()))
     }
@@ -1053,6 +1066,9 @@ impl Parser<'_> {
             } else if self.at("'") {
                 return wrong("Sorry, I don't understand this use of prime notation.");
             } else if *self.peek() == Tok::Dot {
+                if matches!(self.t[self.i - 1], Tok::Num(_)) {
+                    return wrong("Sorry, I don't understand this use of '.' after a constant number.");
+                }
                 self.i += 1;
                 a = self.member(a)?;
             } else {
@@ -1103,7 +1119,7 @@ impl Parser<'_> {
             Tok::Name(n) => {
                 let name = &self.names.list[n as usize];
                 match name.as_str() {
-                    "x" | "y" | "z" => {}
+                    "x" | "y" | "z" | "r" | "g" | "b" => {}
                     "p" if !(self.is_function)(n) => {}
                     _ if (self.is_function)(n) => return wrong(format!("Function '{}' cannot be called with dot notation.", shown_name(name))),
                     _ => return wrong("Sorry, I don't understand the way that '.' is used here."),
@@ -1125,7 +1141,8 @@ impl Parser<'_> {
         if matches!(w.as_str(), "real" | "imag") && self.at("(") {
             return wrong(format!("'.{w}' cannot be followed by parentheses."));
         }
-        let Some((f, extra, name)) = function_of(&w).filter(|f| (self.names.complex || !matches!(f.2, "real" | "imag" | "conj" | "arg")) && !w.ends_with("Test") && w != "points" && !(w == "p" && matches!(self.t[self.i - 1], Tok::Word(_)))) else {
+        let of_things = matches!(crate::complain::wanted(&w), Some("a polygon" | "a circle or arc" | "a vector"));
+        let Some((f, extra, name)) = function_of(&w).filter(|f| !of_things && (self.names.complex || !matches!(f.2, "real" | "imag" | "conj" | "arg")) && !w.ends_with("Test") && w != "points" && !(w == "p" && matches!(self.t[self.i - 1], Tok::Word(_)))) else {
             return wrong(format!("Sorry, I don't understand the way that '{}' is used here.", "."));
         };
         let mut args = vec![a];
@@ -1261,6 +1278,9 @@ impl Parser<'_> {
                     let mut strokes = 0;
                     while self.take("'") {
                         strokes += 1;
+                    }
+                    if !(self.is_function)(n) && !(self.is_known)(n) && self.at("(") {
+                        return wrong(format!("Function '{}' is not defined.", shown_name(&self.names.list[n as usize])));
                     }
                     if !(self.is_function)(n) || !self.take("(") {
                         return wrong("Sorry, I don't understand this use of prime notation.");
@@ -1700,7 +1720,8 @@ pub fn parse(text: &str, names: &mut Names, is_function: &dyn Fn(Name) -> bool, 
     if t.len() == 1 {
         return wrong("You haven't written anything yet.");
     }
-    let brackets = check_brackets(&t);
+    // one that Desmos wrote itself (\left without \right) is no typing mistake
+    let brackets = check_brackets(&t).or_else(|e| if text.matches("\\left").count() > text.matches("\\right").count() { wrong(UNCLEAR) } else { Err(e) });
     let mut p = Parser { t, i: 0, names, is_function, is_known, draws, integral: false, inside: 0, ended: 0, later: None };
     let y = p.whole();
     let y = match p.later { Some(e) if y.is_ok() => wrong(e), _ => y };
@@ -1754,6 +1775,15 @@ pub fn split_start(latex: &str) -> Option<(String, Vec<&str>, &str)> {
 
 /// "f(a,b)=body" -> (f, Some([a, b]), body); "a=body" -> (a, None, body); None when it is no definition (y=2x is a line to draw)
 pub fn split_define(latex: &str) -> Option<(String, Option<Vec<String>>, &str)> {
+    split_any(latex).filter(|h| !["x", "y", "e"].contains(&h.0.as_str()))
+}
+/// "y(t)=t^2" -> (y, [t], t^2): only a way to draw a curve. y(3) stays 3y everywhere, and the graph has no name more.
+pub fn split_curve(latex: &str) -> Option<(String, Vec<String>, &str)> {
+    let (name, params, body) = split_any(latex)?;
+    let params = params.filter(|p| !p.is_empty() && !p.contains(&name) && !body.trim().is_empty())?;
+    ["x", "y", "e"].contains(&name.as_str()).then_some((name, params, body))
+}
+fn split_any(latex: &str) -> Option<(String, Option<Vec<String>>, &str)> {
     let skip = |s: &str| {
         let mut r = s.trim_start();
         while let Some(x) = r.strip_prefix("\\ ") {
@@ -1767,7 +1797,7 @@ pub fn split_define(latex: &str) -> Option<(String, Option<Vec<String>>, &str)> 
         if rest.starts_with("_{") {
             let end = rest.find('}')?;
             let sub: String = rest[2..end].split_whitespace().collect();
-            return sub.chars().all(|c| c.is_ascii_alphanumeric()).then(|| (format!("{c}_{{{sub}}}"), long + end + 1));
+            return (!sub.is_empty() && sub.chars().all(|c| c.is_ascii_alphanumeric())).then(|| (format!("{c}_{{{sub}}}"), long + end + 1));
         }
         if rest.starts_with('_') {
             let d = rest[1..].chars().next()?;
@@ -1777,9 +1807,6 @@ pub fn split_define(latex: &str) -> Option<(String, Option<Vec<String>>, &str)> 
     };
     let mut at = skip(latex);
     let (name, n) = one_name(&latex[at..])?;
-    if ["x", "y", "e"].contains(&name.as_str()) {
-        return None;
-    }
     at += n + skip(&latex[at + n..]);
     let mut rest = &latex[at..];
     let mut params = None;

@@ -342,7 +342,10 @@ impl Graph {
     /// what an action definition or a click would set, in order
     pub fn act_of(&mut self, d: u32) -> Result<Vec<Write>, Rc<str>> {
         self.ready(d);
-        let Some(code) = self.defs[d as usize].code.clone() else { return Err("this action is in error".into()) };
+        let Some(code) = self.defs[d as usize].code.clone() else {
+            let d = &self.defs[d as usize];
+            return Err(d.error.as_ref().map_or("this action is in error".into(), |e| e.text.as_str().into()));
+        };
         self.count += 1;
         let before = (self.reader, self.failed.take(), self.reading.len(), std::mem::replace(&mut self.acting, true));
         self.reader = self.count;
@@ -595,29 +598,24 @@ impl Graph {
             Node::Fitted(d, k, name) => self.fitted_value(*d, *k, *name).num(),
             Node::Slider(p) => {
                 let [Some(v), least, most, step] = p.map(|x| x.map(|x| self.num(c, x))) else { return NAN };
-                if [least, most, step].iter().flatten().any(|x| x.v().is_nan()) {
-                    self.fail("Invalid slider limits. Try using any number.");
-                }
-                self.slide(v, least, most, step)
+                let [least, most, step] = [least, most, step].map(|x| x.filter(|x| x.v().is_finite()));
+                Self::slide(v, least, most, step)
             }
             _ => NAN,
         }
     }
 
     /// what a slider makes of a number: on its steps, between its hard ends
-    fn slide(&mut self, v: Num, least: Option<Num>, most: Option<Num>, step: Option<Num>) -> Num {
+    fn slide(v: Num, least: Option<Num>, most: Option<Num>, step: Option<Num>) -> Num {
         let mut v = v;
         // at an end or past it: the end, though it may be no step
         if least.is_some_and(|a| v.v() < a.v()) || most.is_some_and(|b| v.v() > b.v()) {
-        } else if let Some(s) = step.filter(|s| s.v() > 0.0) {
+        } else if let Some(s) = step.map(|s| if s.v() < 0.0 { s.neg() } else { s }).filter(|s| s.v() > 0.0) {
             let from = least.unwrap_or(ZERO);
             v = v.sub(from).div(s).round().mul(s).add(from);
         }
         match (least, most) {
-            (Some(a), Some(b)) if a.v() > b.v() => {
-                self.fail("Invalid slider limits. Min should be less than max.");
-                v
-            }
+            (Some(a), Some(b)) if a.v() > b.v() => a,
             (Some(a), _) if v.v() < a.v() => a,
             (_, Some(b)) if v.v() > b.v() => b,
             _ => v,
@@ -1145,7 +1143,7 @@ impl Graph {
         } else if (!from.is_finite() || !to.is_finite()) && self.failed.is_some() {
             Val::undefined(ty)
         } else if !from.is_finite() || !to.is_finite() {
-            self.fail("Summation bounds must be finite numbers.")
+            self.fail(if b.kind == Big::Product { "Product bounds must be finite numbers." } else { "Summation bounds must be finite numbers." })
         } else {
             let (from, to) = ((from + 0.5).floor(), (to + 0.5).floor());
             let count = if to < from { 0 } else { (to - from) as u64 + 1 };
@@ -1184,7 +1182,7 @@ impl Graph {
                     let x = self.val(c, b.body);
                     if y.as_ref().is_some_and(|y| y.len() != x.len()) {
                         self.loop_key = key;
-                        return self.fail("Can't sum a list whose length depends on the summation index.");
+                        return self.fail(&format!("Can't sum a list whose length depends on summation index '{}'.", b.name));
                     }
                     y = Some(match (y, x) {
                         (None, x) => x,
@@ -1327,6 +1325,9 @@ impl Graph {
         match count {
             None => l.at(if n == 0 { usize::MAX } else { (dice.next() * n as f64) as usize }),
             Some(k) => {
+                if matches!(l, Val::Nums(_)) && n == 0 {
+                    return Val::Nums(Row::new(vec![NAN; k as usize]));
+                }
                 let at: Vec<usize> = (0..k as usize).map(|_| if n == 0 { usize::MAX } else { (dice.next() * n as f64) as usize }).collect();
                 choose(&l, &at)
             }

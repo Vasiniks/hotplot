@@ -47,11 +47,16 @@ const GEOMETRY: [(&str, &str); 38] = [
     ("coterminal", "an angle"), ("supplement", "a directed angle"), ("sphere", "a center point and a radius value"), ("surface", ""), ("image", ""), ("inv", ""),
     ("translation", ""), ("reflection", ""), ("restriction", ""), ("strokeWidth", ""), ("slopeOf", ""),
 ];
+/// what a function of the geometry calculator asks for
+pub fn wanted(name: &str) -> Option<&'static str> {
+    GEOMETRY.iter().find(|g| g.0 == name).map(|g| g.1)
+}
 pub fn of_geometry(name: &str, kinds: &[Ty]) -> Option<String> {
     let (_, wants) = GEOMETRY.iter().find(|g| g.0 == name)?;
     let first = kinds.first().map(|k| k.element());
     let fits = match (*wants, kinds.len()) {
         ("", _) => true,
+        _ if !matches!(name, "line" | "circle" | "angle" | "directedangle" | "coterminal" | "glider") && kinds.iter().any(|k| k.element() == Ty::Thing(crate::value::Thing::Space)) => true,
         ("a polygon", 1) => first == Some(Ty::Polygon) || first == Some(Ty::Empty) && matches!(name, "area" | "perimeter"),
         ("a circle or arc" | "a vector", 1) => first == Some(Ty::Empty),
         ("3 points", 3) | ("2 points", 2) => kinds.iter().all(|k| k.element() == Ty::Point),

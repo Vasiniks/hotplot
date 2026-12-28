@@ -1309,7 +1309,7 @@ pub fn trouble(g: &mut Graph, i: usize, used: &mut Vec<(u32, bool)>) -> Option<T
     let mut found = says.error;
     // (what is wrong with its looks or with a click says nothing: names nobody defines are offered)
     for (name, d) in g.items[i].parts.clone() {
-        if g.items[i].json["type"] == "expression" && (name == "click" || crate::graph::FORMULA_PARTS.contains(&name)) {
+        if g.items[i].json["type"] == "expression" && (matches!(name, "click" | "from" | "to") || crate::graph::FORMULA_PARTS.contains(&name)) {
             continue;
         }
         g.ready(d);

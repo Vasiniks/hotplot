@@ -38,7 +38,7 @@ web-sys = { version = "0.3", features = [
     "ColorSpaceConversion", "ContextAttributes2d", "CssStyleDeclaration", "DataTransfer", "Document", "DomRect",
     "DragEvent", "Element", "Event", "EventTarget", "File", "FileList", "FocusOptions", "HtmlAnchorElement",
     "HtmlCanvasElement", "HtmlDocument", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement", "ImageBitmap",
-    "ImageBitmapOptions", "ImageData", "InputEvent", "KeyboardEvent", "MouseEvent", "Node", "OffscreenCanvas",
+    "ImageBitmapOptions", "ImageData", "InputEvent", "KeyboardEvent", "MouseEvent", "Navigator", "Node", "OffscreenCanvas",
     "OffscreenCanvasRenderingContext2d", "PointerEvent", "ResizeObserver", "ResizeObserverBoxOptions",
     "ResizeObserverOptions", "ResizeObserverSize", "Response", "TextMetrics", "Url", "WheelEvent", "Window", "console",
 ] }

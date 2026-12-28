@@ -200,11 +200,12 @@ impl Graph {
         Some(if out.is_empty() { What::Nothing } else { What::Pictures(out, mask) })
     }
 
-    /// The items in the order they are drawn: pictures behind the graph paper, then formulas and pictures in front of it.
+    /// The items in the order they are drawn: pictures behind the graph paper, then formulas and pictures in front of it, last the folders in
+    /// front of everything.
     pub fn order(&self) -> Vec<usize> {
-        let behind = |i: &usize| self.items[*i].kind == Kind::Image && !self.items[*i].front;
-        let all = 0..self.items.len();
-        all.clone().filter(|i| behind(i)).chain(all.filter(|i| !behind(i))).collect()
+        let mut all: Vec<usize> = (0..self.items.len()).collect();
+        all.sort_by_key(|&i| { let i = &self.items[i]; if i.over { 2 } else { (i.kind != Kind::Image || i.front) as u8 } });
+        all
     }
 
     // ---------------------------------------------------------------- clicks

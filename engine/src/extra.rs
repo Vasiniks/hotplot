@@ -310,6 +310,9 @@ all! {
     " s/n" "sn" 2 SP |v| Ok(Val::of_space(v[0].space().map(|a| a.div(v[1].num()))));
     " s.s" "ss" 2 N |v| { let (a, b) = (v[0].space(), v[1].space()); Ok(Val::Num(a[0].mul(b[0]).add(a[1].mul(b[1])).add(a[2].mul(b[2])))) };
     " sxs" "ss" 2 SP |v| { let (a, b) = (v[0].space(), v[1].space()); let part = |i: usize, j: usize| a[i].mul(b[j]).sub(a[j].mul(b[i])); Ok(Val::of_space([part(1, 2), part(2, 0), part(0, 1)])) };
+    " cr" "c" 1 N |v| Ok(Val::Num(part_of_colour(&v[0], 0)));
+    " cg" "c" 1 N |v| Ok(Val::Num(part_of_colour(&v[0], 1)));
+    " cb" "c" 1 N |v| Ok(Val::Num(part_of_colour(&v[0], 2)));
     " sx" "s" 1 N |v| Ok(Val::Num(v[0].space()[0]));
     " sy" "s" 1 N |v| Ok(Val::Num(v[0].space()[1]));
     " sz" "s" 1 N |v| Ok(Val::Num(v[0].space()[2]));
@@ -574,7 +577,14 @@ pub(crate) fn squares(z: f64, k: f64) -> f64 {
 pub(crate) fn nearest(x: f64) -> f64 {
     (x + 0.5).floor()
 }
+/// C.r, C.g, C.b
+fn part_of_colour(c: &Val, k: usize) -> Num {
+    if let Val::Color(c) = c { c[k] } else { crate::num::NAN }
+}
 fn choose(n: f64, k: f64) -> f64 {
+    if n.is_infinite() {
+        return f64::NAN;
+    }
     let whole = k.fract() == 0.0;
     if whole && k < 0.0 {
         // as in Pascal's triangle, continued upwards
@@ -584,6 +594,9 @@ fn choose(n: f64, k: f64) -> f64 {
     if whole && k < 1e6 && !y.is_finite() { (0..k as u64).fold(1.0, |s, i| s * (n - i as f64) / (i as f64 + 1.0)) } else { y }
 }
 fn fall(n: f64, k: f64) -> f64 {
+    if n.is_infinite() {
+        return f64::NAN;
+    }
     if n < 0.0 && n.fract() == 0.0 && k <= n {
         return f64::INFINITY;
     }

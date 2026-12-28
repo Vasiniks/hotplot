@@ -526,10 +526,17 @@ mod tests {
     /// TOGETHER: another file to compare with instead
     #[test]
     fn tables_and_regressions_as_in_desmos() {
-        std::thread::Builder::new().stack_size(512 << 20).spawn(compare_graphs).unwrap().join().unwrap();
-    }
-    fn compare_graphs() {
         let file = std::env::var("TOGETHER").unwrap_or(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/together.json").into());
+        std::thread::Builder::new().stack_size(512 << 20).spawn(|| compare_graphs(file)).unwrap().join().unwrap();
+    }
+    /// tests/edges.json: infinity, comparisons, recursion, sliders, scope, points in space, tones ...; made with tools/cases.mjs.
+    /// "differs": known not to be the same (random draws above all)
+    #[test]
+    fn edges_as_in_desmos() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/edges.json").to_string();
+        std::thread::Builder::new().stack_size(512 << 20).spawn(|| compare_graphs(file)).unwrap().join().unwrap();
+    }
+    fn compare_graphs(file: String) {
         let graphs: Json = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
         let (mut bad, mut count) = (vec![], 0);
         for one in graphs.as_array().unwrap() {
@@ -545,7 +552,7 @@ mod tests {
                 Ok(g) => g,
                 Err(e) => { bad.push(e); continue }
             };
-            for (i, p) in one["said"].as_array().unwrap().iter().enumerate() {
+            for (i, p) in one["said"].as_array().unwrap().iter().enumerate().filter(|p| p.1["differs"] != true) {
                 count += 1;
                 let mut wrong = vec![];
                 let mut same = |what: &str, ours: Json, theirs: Json, close: f64| if !near(&ours, &theirs, close) { wrong.push(format!("{what}: here {ours}, Desmos {theirs}")) };
@@ -589,7 +596,7 @@ mod tests {
                 if !wrong.is_empty() {
                     let l = &g.items[i].json;
                     let l = if l["columns"].is_array() { l["columns"].as_array().unwrap().iter().map(|c| format!("{}: {}", c["latex"], c["values"])).collect::<Vec<_>>().join("; ") } else { l["latex"].to_string() };
-                    bad.push(format!("{l}\n      {}", wrong.join("\n      ")));
+                    bad.push(format!("{l}\n      {}{}", wrong.join("\n      "), if std::env::var("PLACES").is_ok() { format!("\n      at {} {i}", one["name"]) } else { String::new() }));
                 }
             }
         }

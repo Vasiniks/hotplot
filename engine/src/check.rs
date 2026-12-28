@@ -103,6 +103,8 @@ impl Graph {
                 known.insert(n, vec![]);
                 let d = &self.defs[n as usize];
                 if let Some(ast) = d.ast.clone().filter(|a| !matches!(**a, Ast::Cells(_) | Ast::Fitted(..))) {
+                    // an end of a slider that is no number counts for nothing
+                    let ast = match &*ast { Ast::Slider(p) => p[0].clone().unwrap().into(), _ => ast };
                     let below = self.collect_free(&ast, d.params.as_deref().unwrap_or(&[]), known);
                     known.insert(n, below);
                 }
@@ -180,7 +182,7 @@ impl Graph {
                 if let Some(d) = own {
                     d // a definition is worked out under its own name
                 } else {
-                    let mut ast = self.read(&body);
+                    let mut ast = if name.is_none() { self.read_row(&body) } else { self.read_body(name.as_deref().unwrap_or(""), &body) };
                     self.grow();
                     // a function has a value if its parameters don't matter
                     if let (Some(p), Ok(a)) = (&params, &ast) {
@@ -217,6 +219,13 @@ impl Graph {
         let ast = self.defs[n as usize].ast.clone();
         let truth = matches!(ast.as_deref(), Some(Ast::When(c, None)) if c.len() == 1 && c[0].1.is_none()) && !latex.trim_start().trim_start_matches("\\left").starts_with("\\{");
         if let Some(a) = ast.filter(|a| !self.free_names(a, &[]).is_empty()) {
+            if let Ast::When(cases, None) = &*a {
+                if let [(Ast::Compare(sides, how), None)] = &cases[..] {
+                    if how.len() > 1 && how.iter().all(|h| *h == Cmp::Eq) && self.never(sides) {
+                        return Some((Ty::Cond, Val::Num(crate::num::NAN)));
+                    }
+                }
+            }
             // nothing in it matters
             let free = self.free_names(&a, &[]);
             let ty = self.kind_with(&label, &a, &[], &free).ok()?;
@@ -267,8 +276,56 @@ impl Graph {
                 self.fresh(d);
                 said.error = self.defs[d as usize].failed.as_ref().map(|f| f.to_string());
             }
+            said.error = said.error.or_else(|| self.wrong_ends(i));
         }
         said
+    }
+    /// what is wrong with the ends of a slider or of a curve
+    fn wrong_ends(&mut self, i: usize) -> Option<String> {
+        use crate::curves::Shape;
+        let id = self.items[i].id.clone();
+        let sliding = self.items[i].def.is_some_and(|d| matches!(self.defs[d as usize].ast.as_deref(), Some(Ast::Slider(_) | Ast::Num(_) | Ast::Neg(_)))) && self.items[i].json["slider"].is_object();
+        let mut ends = [None; 2];
+        if let Some(e) = self.items[i].def.and_then(|d| { self.ready(d); self.defs[d as usize].error.as_ref() }).filter(|e| e.text.starts_with(crate::graph::ON_ITSELF)) {
+            return Some(e.text.clone());
+        }
+        if sliding {
+            let s = self.items[i].json["slider"].clone();
+            for (k, (key, wanted)) in [("min", s["hardMin"] == true), ("max", s["hardMax"] == true), ("step", true)].into_iter().enumerate() {
+                let Some(l) = s[key].as_str().filter(|l| wanted && !l.trim().is_empty()) else { continue };
+                let label = format!("item {id} slider {key} ");
+                let d = match self.names.find(&label) {
+                    Some(d) => d,
+                    None => {
+                        let d = self.add_formula(label.trim_end(), l, usize::MAX);
+                        if let Some(a) = self.defs[d as usize].ast.clone() {
+                            self.link(d, &a);
+                        }
+                        d
+                    }
+                };
+                let Some(v) = self.finite(d) else { return Some(format!("Invalid slider {key}. Try using any number.")) };
+                if k < 2 {
+                    ends[k] = Some(v);
+                }
+            }
+        } else if self.items[i].curve.as_ref().is_some_and(|c| matches!(c.shape, Shape::Polar | Shape::Path)) {
+            // ("domain" is what it was called once; Desmos doesn't look at it)
+            let now = ["parametricDomain", "polarDomain"].iter().any(|d| self.items[i].json[d].is_object());
+            for (k, (part, key)) in [("from", "min"), ("to", "max")].into_iter().filter(|_| now).enumerate() {
+                let Some(d) = self.items[i].parts.iter().find(|p| p.0 == part).map(|p| p.1) else { continue };
+                let Some(v) = self.finite(d) else { return Some(format!("Invalid domain {key}. Try using any number.")) };
+                ends[k] = Some(v);
+            }
+        }
+        let what = if sliding { "slider" } else { "domain" };
+        matches!(ends, [Some(a), Some(b)] if a > b).then(|| format!("Invalid {what} limits. Min should be less than max."))
+    }
+    fn finite(&mut self, d: u32) -> Option<f64> {
+        self.ready(d);
+        self.fresh(d);
+        let d = &self.defs[d as usize];
+        match d.val { Val::Num(n) if d.error.is_none() && d.failed.is_none() && d.ty == Ty::Num => Some(n.v()).filter(|v| v.is_finite()), _ => None }
     }
     fn says_now(&mut self, i: usize) -> Says {
         let e = &self.items[i].json;
@@ -292,6 +349,9 @@ impl Graph {
             return Says { error: self.kind_of(d).err().map(|e| e.text), ..Says::default() };
         }
         let label = format!("item {}", self.items[i].id);
+        if crate::parse::split_curve(&latex).is_some_and(|c| c.1.len() > 1) {
+            return Says::default();
+        }
         if self.names.complex {
             if let Some((_, Some(_), _)) = split_define(&latex).filter(|_| self.names.head(&latex).is_none()) {
                 return Says { error: Some("You can't use 'i' as a parameter of this function because 'i' is already defined.".into()), ..Says::default() };
@@ -300,6 +360,21 @@ impl Graph {
         let head = self.names.head(&latex);
         let [x, y, r, turn, t] = ["x", "y", "r", "\\theta", "t"].map(|n| self.names.id(n));
         self.grow();
+        // y(x)=2+q is judged like f(x)=2+q
+        let head = head.or_else(|| crate::parse::split_curve(&latex).map(|(n, p, b)| (n, Some(p), b)));
+        if split_define(&latex).is_some_and(|h| h.0 == "\\theta" && h.1.is_none() && !h.2.trim().is_empty()) {
+            return Says { error: Some("Sorry, you can't graph \u{3b8} as a function of anything yet.".into()), ..Says::default() };
+        }
+        let head = head.filter(|(n, p, b)| p.is_some() || !self.names.find(n).is_some_and(|m| self.is_equation(m, n, b)));
+        if let Some((n, _, b)) = self.names.head(&latex).filter(|h| head.is_none() && h.1.is_none()) {
+            let m = self.names.id(&n);
+            self.grow();
+            let own = self.read(b).is_ok_and(|a| crate::graph::reads_or_sets(&a, m));
+            if own && !self.twice.contains(&m) {
+                let polar = m == r;
+                return Says { error: Some(if polar { "Polar equations must be linear in r." } else { "We only support implicit equations of x and y." }.into()), offers: if polar { vec![self.shown_name(r)] } else { vec![] }, ..Says::default() };
+            }
+        }
         let no = |text: String| Says { error: Some(text), ..Says::default() };
         let (name, params, body) = match head {
             Some((n, p, b)) => (Some(self.names.id(&n)), p.map(|p| p.iter().map(|p| self.names.id(p)).collect::<Vec<Name>>()), b),
@@ -316,25 +391,11 @@ impl Graph {
         if name.is_some() && body.trim().is_empty() {
             return no("You need something on both sides of the '=' symbol.".into());
         }
-        let ast = match self.read(body) {
+        let ast = match if let Some(n) = name { let n = self.names.list[n as usize].clone(); self.read_body(&n, body) } else { self.read_row(body) } {
             Ok(a) => a,
             Err(e) => return no(e.text),
         };
         self.grow();
-        // a=a+1 is no definition but an equation
-        if let (Some(n), None) = (name, &params) {
-            let mut own = false;
-            names_in_order(&ast, &mut vec![], &mut |m| own |= m == n);
-            if own && n == r {
-                return Says { error: Some("Polar equations must be linear in r.".into()), offers: vec![self.shown_name(r)], ..Says::default() };
-            }
-            if own {
-                return no("We only support implicit equations of x and y.".into());
-            }
-        }
-        if name == Some(turn) && params.is_none() {
-            return no("Sorry, you can't graph \u{3b8} as a function of anything yet.".into());
-        }
         // (2)^T: nothing to turn around, so T is a name
         let ast = match ast {
             Ast::Transposed(a, t) if !self.free_names(&a, &[]).is_empty() || self.kind_with(&label, &a, &[], &[]).is_ok_and(|k| !matches!(k.element(), Ty::Empty | Ty::Thing(Thing::Matrix))) => Ast::Op(crate::parse::Op::Pow, a, Ast::Name(t).into()),
@@ -500,6 +561,9 @@ impl Graph {
                 if *p == h {
                     return Err(format!("Cannot use function name '{shown}' as a function parameter.").into());
                 }
+                if self.shown_name(*p) == "e" {
+                    return Err("You can't use 'e' as a parameter of this function because 'e' is already defined.".into());
+                }
                 if params[..k].contains(p) {
                     return Err(format!("Cannot use '{}' for multiple parameters of this function.", self.shown_name(*p)).into());
                 }
@@ -601,6 +665,21 @@ impl Graph {
         }
     }
 
+    /// x=1=2: false, whatever x is
+    fn never(&mut self, sides: &[Ast]) -> bool {
+        (1..sides.len()).any(|k| {
+            let pair = &sides[k - 1..=k];
+            if !pair.iter().all(|s| self.free_names(s, &[]).is_empty()) {
+                return false;
+            }
+            let test = Ast::When(vec![(Ast::Compare(pair.to_vec(), vec![Cmp::Eq]), None)], None);
+            let Ok((code, Ty::Num)) = crate::code::compile_function(self, &test, &[], 0) else { return false };
+            let before = self.begin_reading();
+            let v = self.run_with(&code, &[]);
+            self.end_reading(before, &mut vec![]);
+            v.num().v().is_nan()
+        })
+    }
     fn judge_equation(&mut self, label: &str, a: &Ast, sides: &[Ast], how: &[Cmp], f: &Free) -> Result<(), Fault> {
         let (x, y, r, turn) = (f.x, f.y, f.r, f.turn);
         const IMPLICIT: &str = "We only support implicit equations of x and y.";
@@ -622,10 +701,16 @@ impl Graph {
         // as a condition: kinds that can't be compared are found there
         let tested = Ast::When(vec![(a.clone(), None)], None);
         self.kind_with(label, &tested, &[], &f.all).map_err(|e| text_of(&e))?;
+        if how.len() == 2 && equal == 0 && f.all.is_empty() && sides.iter().any(|s| matches!(s, Ast::Name(_))) {
+            return Err("We only plot double inequalities of x and y.".into());
+        }
         if f.all.is_empty() {
             return Ok(());
         }
         if how.len() > 1 && equal > 0 {
+            if self.never(sides) {
+                return Ok(());
+            }
             return Err("This calculator cannot plot chained equations.".into());
         }
         if how.len() > 2 {
@@ -634,6 +719,9 @@ impl Graph {
         let is = |s: &Ast, n: Name| matches!(s, Ast::Name(m) if *m == n);
         let hangs = |g: &Graph, s: &Ast| g.free_names(s, &[]);
         if how.len() == 2 {
+            if !f.has(x) && !f.has(y) && sides.iter().all(|s| matches!(s, Ast::Name(_))) && f.all.len() > 1 {
+                return Err("We only plot double inequalities of x and y.".into());
+            }
             if !f.has(x) && !f.has(y) && hangs(self, &sides[1]).is_empty() {
                 return Err(self.define(&f.others(&[])));
             }
@@ -736,7 +824,7 @@ fn degree(a: &Ast, n: Name) -> Option<u32> {
 const NO_SPACE: &str = "This calculator cannot plot a 3d point.";
 /// (1,2,3), or a list of such, with nothing but numbers in it: a row of its own would have to draw that
 fn written_in_space(a: &Ast) -> bool {
-    let number = |a: &Ast| matches!(a, Ast::Num(_)) || matches!(a, Ast::Neg(a) if matches!(**a, Ast::Num(_)));
+    let number = |a: &Ast| matches!(a, Ast::Num(n) if n.v().is_finite() && ![std::f64::consts::E, std::f64::consts::PI].contains(&n.v())) || matches!(a, Ast::Neg(a) if matches!(**a, Ast::Num(_)));
     match a {
         Ast::Group(xs) => xs.len() == 3 && xs.iter().all(number),
         Ast::List(xs) => !xs.is_empty() && xs.iter().all(|x| matches!(x, Ast::Group(_)) && written_in_space(x)),

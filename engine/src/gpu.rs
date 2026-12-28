@@ -34,7 +34,13 @@ pub struct Gpu {
 
 impl Gpu {
     pub async fn new(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<(Gpu, wgpu::Adapter), String> {
-        let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: surface, ..Default::default() }).await
+        // Chrome on Windows can't choose and says so each time it is asked to
+        #[cfg(target_arch = "wasm32")]
+        let chooses = !web_sys::window().and_then(|w| w.navigator().user_agent().ok()).is_some_and(|a| a.contains("Windows"));
+        #[cfg(not(target_arch = "wasm32"))]
+        let chooses = true;
+        let power_preference = if chooses { wgpu::PowerPreference::HighPerformance } else { wgpu::PowerPreference::None };
+        let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference, compatible_surface: surface, ..Default::default() }).await
             .map_err(|e| format!("no graphics card to draw with: {e}"))?;
         let format = match surface.map(|s| s.get_capabilities(&adapter).formats) {
             Some(all) => [FORMAT, OTHER].into_iter().find(|f| all.contains(f)).ok_or(format!("the window doesn't take the colours as {FORMAT:?}"))?,

@@ -209,7 +209,7 @@ impl Graph {
             }
             fs.push((self.codes[code as usize].clone(), ty.is_list()));
         }
-        let bounds = |g: &mut Graph, from: f64, to: f64| (g.part_value(i, "from").map_or(from, |v| v.num().v()), g.part_value(i, "to").map_or(to, |v| v.num().v()));
+        let bounds = |g: &mut Graph, from: f64, to: f64| [("from", from), ("to", to)].map(|(part, or)| match g.part_value(i, part) { Some(Val::Num(n)) if n.v().is_finite() => n.v(), _ => or }).into();
         let [left, right, bottom, top] = self.viewport;
         // on an axis with equal steps for equal factors the unit is a power of ten
         let log = self.log_axes();
@@ -309,7 +309,7 @@ impl Graph {
             if matches!(c.shape, Shape::Up | Shape::Across) && hasty(self, &mut f, from, to, steps, &screen) {
                 steps *= 13;
             }
-            d.lines = follow(self, &mut f, from, to, steps, &screen, how != Cmp::Eq || dashed);
+            d.lines = follow(self, &mut f, from, to, steps, &screen, how != Cmp::Eq || dashed || self.items[i].json["fill"] == true);
             if how != Cmp::Eq {
                 // everything on one side, to the edge of the screen
                 let up = matches!(how, Cmp::Gt | Cmp::Ge);
@@ -419,7 +419,7 @@ fn hasty(g: &mut Graph, f: &mut dyn FnMut(&mut Graph, f64) -> Option<P>, from: f
     })
 }
 
-/// the pieces of a line: as many places as it takes to be right to a quarter of a pixel, broken where it jumps or isn't there; `whole`: also what is out of sight
+/// the pieces of a line: as many places as it takes to be right to a quarter of a pixel, broken where it jumps or isn't there; `whole`: also what is out of sight, as what is filled has its border there
 fn follow(g: &mut Graph, f: &mut dyn FnMut(&mut Graph, f64) -> Option<P>, from: f64, to: f64, steps: usize, screen: &Screen, whole: bool) -> Vec<Vec<P>> {
     // a part of the line; it goes on with the last piece if it begins where that ends
     fn add(out: &mut Vec<Vec<P>>, from: P, to: P) {

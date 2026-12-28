@@ -88,6 +88,8 @@ pub struct Item {
     pub curve: Option<crate::curves::Curve>,
     /// a picture in front of the graph paper
     pub front: bool,
+    /// drawn after everything else: its folder is "in front of everything"
+    pub over: bool,
     /// the folder it lies in, by its place in the list
     pub folder: Option<usize>,
 }
@@ -249,16 +251,20 @@ impl Graph {
         let mut heads = vec![];
         for &e in list {
             let head = if e["type"] == "expression" { g.names.head(e["latex"].as_str().unwrap_or("")) } else { None };
-            if let Some((n, params, _)) = &head {
+            if let Some((n, Some(_), _)) = &head {
                 let n = g.names.id(n);
-                if !g.defined.insert(n) {
-                    g.twice.insert(n);
-                }
-                if params.is_some() {
-                    g.functions.insert(n);
-                }
+                g.functions.insert(n);
             }
             heads.push(head);
+        }
+        for head in &mut heads {
+            let Some((name, params, body)) = head else { continue };
+            let n = g.names.id(name);
+            if params.is_none() && (name == "\\theta" || g.is_equation(n, name, body)) || params.as_ref().is_some_and(|p| p.contains(name)) {
+                *head = None;
+            } else if !g.defined.insert(n) {
+                g.twice.insert(n);
+            }
         }
         for e in list.iter().filter(|e| e["type"] == "table") {
             g.name_columns(e);
@@ -275,6 +281,8 @@ impl Graph {
         for (i, e) in g.items.iter_mut().zip(list.iter()) {
             i.folder = e["folderId"].as_str().and_then(|f| folders.get(f).copied());
             i.hidden |= i.folder.is_some_and(|f| list[f]["hidden"] == true);
+            i.over = i.folder.is_some_and(|f| list[f]["inFrontOfEverything"] == true);
+            i.front |= i.over;
         }
         g.shown.resize_with(g.items.len(), || None);
         let ticker = &json["expressions"]["ticker"];
@@ -332,6 +340,52 @@ impl Graph {
         self.grow();
         self.put(n, None, ast, item);
         n
+    }
+    /// a=a+1 and a=1=1 define nothing: they are equations
+    pub fn is_equation(&mut self, n: Name, name: &str, body: &str) -> bool {
+        if !body.contains(name.chars().next().unwrap_or(' ')) && !body.contains(['=', '<', '>']) && !name.starts_with('\\') {
+            return false; // most of them: nothing to read
+        }
+        let draws = self.draw_places;
+        let ast = self.read_body(name, body);
+        self.grow();
+        self.draw_places = draws;
+        let Ok(ast) = ast else { return false };
+        reads_or_sets(&ast, n) || matches!(&ast, Ast::Compare(_, how) if how[0] == crate::parse::Cmp::Eq)
+    }
+    /// The body of a definition. In r=\\theta\\{r>0\\} the r of the condition is what stands before it.
+    pub fn read_body(&mut self, name: &str, body: &str) -> Result<Ast, Error> {
+        let ast = self.read(body)?;
+        if name != "r" {
+            return Ok(ast);
+        }
+        let r = self.names.id("r");
+        self.grow();
+        let mut rest = vec![];
+        factors(&ast, &mut |f| if !is_condition_on(f, r) { rest.push(f.clone()) });
+        if rest.iter().any(|f| reads_or_sets(f, r)) {
+            return Ok(ast);
+        }
+        let Some(rest) = rest.into_iter().reduce(|a, b| Ast::Op(crate::parse::Op::Beside, a.into(), b.into())) else { return Ok(ast) };
+        fn put(a: Ast, r: Name, rest: &Ast) -> Ast {
+            match a {
+                Ast::Op(op @ (crate::parse::Op::Mul | crate::parse::Op::Beside), a, b) => Ast::Op(op, put(*a, r, rest).into(), put(*b, r, rest).into()),
+                a if is_condition_on(&a, r) => Ast::With(a.into(), vec![(r, rest.clone())]),
+                a => a,
+            }
+        }
+        Ok(put(ast, r, &rest))
+    }
+    /// A row without a definition. y(t)=t^2 is y=x^2, and x(t)=t^2 is x=y^2.
+    pub fn read_row(&mut self, latex: &str) -> Result<Ast, Error> {
+        let Some((name, params, body)) = crate::parse::split_curve(latex).filter(|c| c.1.len() == 1) else { return self.read(latex) };
+        let (to, along) = if name == "x" { ("x", "y") } else { ("y", "x") };
+        let mut body = self.read(body)?;
+        let [to, along, own] = [to, along, &params[0]].map(|n| self.names.id(n));
+        if own != along {
+            body = Ast::With(body.into(), vec![(own, Ast::Name(along))]);
+        }
+        Ok(Ast::Compare(vec![Ast::Name(to), body], vec![crate::parse::Cmp::Eq]))
     }
     pub fn put(&mut self, n: Name, params: Option<Vec<Name>>, ast: Result<Ast, Error>, item: usize) {
         let d = &mut self.defs[n as usize];
@@ -411,7 +465,7 @@ impl Graph {
     fn add_item(&mut self, e: &Json, head: Option<(String, Option<Vec<String>>, &str)>) {
         let at = self.items.len();
         let id = e["id"].as_str().map(String::from).unwrap_or_else(|| at.to_string());
-        let mut item = Item { id: id.clone(), kind: Kind::Formula, def: None, curve: None, columns: vec![], parts: vec![], json: e.clone(), hidden: e["hidden"] == true && e["showLabel"] != true, label_only: e["hidden"] == true && e["showLabel"] == true, folder: None, front: e["foreground"] == true };
+        let mut item = Item { id: id.clone(), kind: Kind::Formula, def: None, curve: None, columns: vec![], parts: vec![], json: e.clone(), hidden: e["hidden"] == true && e["showLabel"] != true, label_only: e["hidden"] == true && e["showLabel"] == true, folder: None, front: e["foreground"] == true, over: false };
         let mut parts: Vec<(&'static str, &str)> = vec![];
         match e["type"].as_str().unwrap_or("") {
             "folder" => item.kind = Kind::Folder,
@@ -430,7 +484,11 @@ impl Graph {
                 if let Some((name, params, body)) = head {
                     let n = self.names.id(&name);
                     let params = params.map(|p| p.iter().map(|p| self.names.id(p)).collect());
-                    let ast = self.read(body);
+                    let ast = if params.as_ref().is_some_and(|p: &Vec<Name>| p.iter().any(|&p| self.names.list[p as usize] == "e")) {
+                        wrong("You can't use 'e' as a parameter of this function because 'e' is already defined.")
+                    } else {
+                        self.read_body(&name, body)
+                    };
                     self.grow();
                     if self.twice.contains(&n) || self.defs[n as usize].fixed {
                         // whoever reads it gets the mistake; the definitions themselves are fine
@@ -455,8 +513,13 @@ impl Graph {
                         self.starts.push((f, args, n));
                     }
                     item.def = Some(n);
+                } else if crate::parse::split_curve(latex).is_some_and(|c| c.1.len() > 1) {
+                    // y(a,b)=a+b: nothing to draw, nothing to say
                 } else if !latex.is_empty() {
-                    let n = self.add_formula(&format!("item {id}"), latex, at);
+                    let n = self.names.id(&format!("item {id} "));
+                    let ast = self.read_row(latex);
+                    self.grow();
+                    self.put(n, None, ast, at);
                     item.def = Some(n);
                     if matches!(self.defs[n as usize].ast.as_deref(), Some(Ast::Compare(..))) {
                         item.kind = Kind::NotYet("a curve or an area");
@@ -523,17 +586,18 @@ impl Graph {
                 return Ok(None);
             }
             match s[key].as_str().filter(|l| !l.trim().is_empty()) {
+                // (what is wrong with an end is said by the row alone: check.rs)
                 Some(l) => {
                     let a = self.read(l);
                     self.grow();
-                    a.map(Some)
+                    Ok(a.ok())
                 }
                 None => Ok(Some(Ast::Num(crate::num::float(or)))),
             }
         };
         let least = read("min", s["hardMin"] == true, -10.0)?;
         let most = read("max", s["hardMax"] == true, 10.0)?;
-        let step = read("step", s["step"].as_str().is_some_and(|x| !x.trim().is_empty()), 0.0)?;
+        let step = read("step", s["step"].as_str().is_some_and(|x| !x.trim().is_empty()), 0.0)?; // (-1 is as good as 1)
         if least.is_none() && most.is_none() && step.is_none() {
             return Ok(ast);
         }
@@ -766,7 +830,11 @@ impl Graph {
         all
     }
     fn circle_text(&mut self, n: Name) -> String {
-        let all: Vec<String> = self.circle(n).into_iter().map(|m| self.shown_name(m)).collect();
+        let all = self.circle(n);
+        if let Some(&s) = all.iter().find(|m| matches!(self.defs[**m as usize].ast.as_deref(), Some(Ast::Slider(_)))) {
+            return format!("{ON_ITSELF}'{}'.", self.shown_name(s));
+        }
+        let all: Vec<String> = all.into_iter().map(|m| self.shown_name(m)).collect();
         if all.len() < 2 {
             return format!("'{}' can't be defined in terms of itself.", self.shown_name(n));
         }
@@ -1062,6 +1130,29 @@ pub fn names_in(a: &Ast, bound: &mut Vec<Name>, out: &mut HashSet<Name>) {
     });
 }
 /// every name a formula reads itself, in the order they stand in it; `bound`: those that belong to a function, a `for`, a sum around it
+fn factors(a: &Ast, out: &mut dyn FnMut(&Ast)) {
+    match a {
+        Ast::Op(crate::parse::Op::Mul | crate::parse::Op::Beside, a, b) => {
+            factors(a, out);
+            factors(b, out);
+        }
+        a => out(a),
+    }
+}
+/// \\{r>0\\}
+fn is_condition_on(a: &Ast, n: Name) -> bool {
+    matches!(a, Ast::When(c, None) if c.len() == 1 && c[0].1.is_none()) && reads_or_sets(a, n)
+}
+/// is n read in it, or given a new value?
+pub fn reads_or_sets(a: &Ast, n: Name) -> bool {
+    let mut own = false;
+    names_in_order(a, &mut vec![], &mut |m| own |= m == n);
+    a.walk(&mut |a| own |= matches!(a, Ast::Set(m, _) if *m == n));
+    own
+}
+/// how the mistake of a slider that ends at itself begins
+pub const ON_ITSELF: &str = "Slider limits cannot depend on the slider variable ";
+
 pub fn names_in_order(a: &Ast, bound: &mut Vec<Name>, out: &mut dyn FnMut(Name)) {
     names_where(a, bound, &mut |n, _| out(n));
 }

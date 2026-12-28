@@ -112,7 +112,7 @@ impl Num {
     }
     #[inline]
     pub fn neg(self) -> Num {
-        Num { n: if self.d == 1.0 { 0.0 - self.n } else { -self.n }, d: self.d }
+        Num { n: -self.n, d: self.d }
     }
     #[inline]
     pub fn abs(self) -> Num {
@@ -153,6 +153,9 @@ impl Num {
         if b.n == 0.0 {
             return NAN;
         }
+        if b.v().is_infinite() && self.v().is_finite() && (self.v() < 0.0) == (b.v() < 0.0) {
+            return self;
+        }
         self.sub(b.mul(self.div(b).floor()))
     }
     pub fn sign(self) -> Num {
@@ -160,6 +163,9 @@ impl Num {
     }
     pub fn pow(self, b: Num) -> Num {
         let (a, x) = (self.v(), b.v());
+        if x.is_infinite() && a.abs() == 1.0 {
+            return NAN; // as in JavaScript, not as in C
+        }
         if b.d == 1.0 {
             if self.d != 0.0 && x.abs() <= 1100.0 {
                 let k = x.abs() as i32;
@@ -256,7 +262,7 @@ pub fn factorial(x: f64) -> f64 {
 
 /// red, green, blue from 0 to 255
 pub fn hsv(h: f64, s: f64, v: f64) -> [f64; 3] {
-    let (h, s, v) = (if h.is_nan() { 0.0 } else { h.rem_euclid(360.0) }, s.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
+    let (h, s, v) = (if !h.is_finite() { 0.0 } else { h.rem_euclid(360.0) }, s.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
     let c = v * s;
     let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
     let m = v - c;
