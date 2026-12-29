@@ -766,7 +766,7 @@ mod tests {
         for c in &all {
             let state = json!({ "graph": { "viewport": { "xmin": -10, "xmax": 10, "ymin": -6.25, "ymax": 6.25 } }, "expressions": { "list": c["list"] } });
             let mut g = Graph::load(&state, (800.0, 500.0)).unwrap();
-            let lines: Vec<Vec<[f64; 2]>> = g.curves(c["item"].as_u64().unwrap() as usize, &mut vec![]).unwrap_or_default().into_iter().flat_map(|d| d.lines).filter(|l| l.len() > 1).collect();
+            let lines: Vec<Vec<[f64; 2]>> = g.curves(c["item"].as_u64().unwrap() as usize, &mut vec![]).unwrap_or_default().iter().flat_map(|d| d.lines.clone()).filter(|l| l.len() > 1).collect();
             let through = c["through"].as_array().unwrap();
             assert_eq!(lines.is_empty(), through.is_empty(), "{}", c["name"]);
             for p in through {

@@ -119,7 +119,9 @@ impl Screen {
         surface.configure(&gpu.device, &config);
         desk.panel.new_card();
         let p = pictures.of(g, &mut gpu, Some(desk));
-        Screen { surface, config, gpu, scene: Scene::new(g, p, scale), pictures }
+        let mut scene = Scene::new(g, p, scale);
+        (scene.live, scene.card) = (true, Some(gpu.device.clone()));
+        Screen { surface, config, gpu, scene, pictures }
     }
     pub fn pictures(&self) -> usize {
         self.pictures.sizes.len()
@@ -187,7 +189,8 @@ impl Stage {
     }
     /// how long until there is something to do; a picture that was shown has waited for the screen already
     pub fn rest(&mut self, g: &mut Graph) -> f64 {
-        if self.desk.again || !self.desk.wants.is_empty() { 1.0 } else { self.due(g).min(self.desk.due()).max(1.0) }
+        let curves = self.screen.as_ref().and_then(|s| s.scene.due()).unwrap_or(f64::INFINITY);
+        if self.desk.again || !self.desk.wants.is_empty() { 1.0 } else { self.due(g).min(self.desk.due()).min(curves).max(1.0) }
     }
     /// the ticker, if it is due; what the tick did and how many milliseconds that took
     pub fn tick(&mut self, g: &mut Graph) -> Option<(Done, f64)> {
@@ -207,6 +210,7 @@ impl Stage {
 
     /// Draws if something changed. `wait`: until the card is done; `shown`: just before it comes to the screen
     pub fn draw(&mut self, g: &mut Graph, wait: bool, shown: impl FnOnce()) -> Option<Took> {
+        self.desk.again |= self.screen.as_mut().is_some_and(|s| s.scene.arrived());
         if !std::mem::take(&mut self.desk.again) {
             return None;
         }

@@ -169,6 +169,15 @@ pub struct Graph {
     pub shown: Vec<Option<crate::frame::Shown>>,
     /// of curves, to be used again when only the paper moves
     pub kept: HashMap<usize, crate::curves::Kept>,
+    /// of those that the evaluator does: the code, what it read, and when
+    pub slowly: HashMap<usize, (Vec<Rc<Code>>, Vec<u32>, u64)>,
+    /// curves are worked out beside the pictures (live.rs): what has to be done for them, which are in work, what they were, and how many pixels
+    /// more than can be seen are wanted
+    pub live: bool,
+    pub tasks: HashMap<usize, crate::curves::Task>,
+    pub busy: HashSet<usize>,
+    pub drawn: HashMap<usize, std::sync::Arc<Vec<crate::curves::Drawn>>>,
+    pub more: f64,
 
     pub now: u64,
     pub count: u64,
@@ -227,7 +236,7 @@ impl Graph {
         let list = &all[..];
         let mut g = Graph { listed, names: Names::default(), defs: vec![], items: vec![], codes: vec![], instances: HashMap::new(), open: vec![], unsolved: vec![], made: vec![], floor: 0, varying: vec![], compiled: HashMap::new(), readers: vec![], below: HashMap::new(),
             draw_places: 0, own: vec![], functions: HashSet::new(), lost: HashSet::new(), defined: HashSet::new(), twice: HashSet::new(), columns: HashSet::new(), own_cells: HashMap::new(), fits: HashMap::new(), recursive: HashSet::new(), started: HashSet::new(), starts: vec![], kinds_changed: 0, said: vec![], ticker: None, min_step: None, dt: 0, index: 1, role: Role::Plain, graph: json["graph"].clone(), options: Json::Null, degrees: json["graph"]["degreeMode"] == true && json["graph"]["complex"] != true, viewport,
-            size, shown: vec![], kept: HashMap::new(),
+            size, shown: vec![], kept: HashMap::new(), slowly: HashMap::new(), live: false, tasks: HashMap::new(), busy: HashSet::new(), drawn: HashMap::new(), more: 0.0,
             now: 1, count: 0, reader: 0, reading: vec![], failed: None, slots: Vec::with_capacity(1 << 14), base: 0, ix: 0, loop_key: 0, seed: 0, draws: 0,
             depth: 0, too_deep: false, step: crate::run::STEP, around: 0, waits: None, known: HashMap::new(), known_for: 0,
             acting: false, drawn_slots: vec![], watch: false, slow: 0.0, compiling: 0.0 };

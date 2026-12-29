@@ -102,6 +102,14 @@ mod threads {
 #[cfg(not(target_arch = "wasm32"))]
 pub use threads::later;
 
+/// something large isn't needed anymore: to give back its memory takes milliseconds, which a picture hasn't
+pub fn away<T: Send + 'static>(old: T) {
+    #[cfg(not(target_arch = "wasm32"))]
+    later(move || drop(old));
+    #[cfg(target_arch = "wasm32")]
+    drop(old);
+}
+
 /// the results of f(0), f(1) ... f(n-1), worked out side by side where that is possible
 pub fn all<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
     #[cfg(not(target_arch = "wasm32"))]

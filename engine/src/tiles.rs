@@ -56,8 +56,8 @@ struct Crossing {
     open: bool,
 }
 
-/// `n`: how many conditions, one or two. `blocks`: only these, from left, top to right, bottom, on the whole grid.
-pub fn tile(f: &mut Values, grid: &Grid, [tx, ty]: [i32; 2], n: usize, line_only: bool, blocks: Option<[i32; 4]>) -> Tile {
+/// `n`: how many conditions, one or two
+pub fn tile(f: &mut Values, grid: &Grid, [tx, ty]: [i32; 2], n: usize, line_only: bool) -> Tile {
     let mut out = Tile::default();
     let (left, top) = (tx * SIDE, ty * SIDE);
     let xs: Vec<f64> = (0..N as i32).map(|i| grid.at(left + i, 0)[0]).collect();
@@ -66,15 +66,7 @@ pub fn tile(f: &mut Values, grid: &Grid, [tx, ty]: [i32; 2], n: usize, line_only
     let mut known = vec![[0.0f64; 2]; N * N];
     let mut have = vec![false; N * N];
     let (mut px, mut py, mut asked, mut answers) = (vec![], vec![], vec![], vec![]);
-    let mut now: Vec<(u8, u8)> = vec![];
-    for y in 0..SIDE / BLOCK {
-        for x in 0..SIDE / BLOCK {
-            let (bx, by) = (tx * SIDE / BLOCK + x, ty * SIDE / BLOCK + y);
-            if blocks.is_none_or(|b| bx >= b[0] && by >= b[1] && bx < b[2] && by < b[3]) {
-                now.push(((x * BLOCK) as u8, (y * BLOCK) as u8));
-            }
-        }
-    }
+    let mut now: Vec<(u8, u8)> = (0..SIDE / BLOCK).flat_map(|y| (0..SIDE / BLOCK).map(move |x| ((x * BLOCK) as u8, (y * BLOCK) as u8))).collect();
     let mut full = vec![false; (N - 1) * (N - 1)];
     let mut any_full = false;
     let mut cells: Vec<(u8, u8)> = vec![];

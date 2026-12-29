@@ -44,14 +44,14 @@ pub enum What {
     Pictures(Vec<Place>, Mask),
     Polygons(Vec<(u32, Corners)>),
     Points(Vec<(u32, [f64; 2])>),
-    Curves(Vec<crate::curves::Drawn>),
+    Curves(std::sync::Arc<Vec<crate::curves::Drawn>>),
 }
 
 pub struct Shown {
     pub what: What,
     /// the tick it was put together in, from which definitions
     pub built: u64,
-    used: Vec<u32>,
+    pub used: Vec<u32>,
 }
 
 /// Desmos takes a click this close to a point or an outline, in pixels

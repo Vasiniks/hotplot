@@ -259,9 +259,18 @@ impl Inked {
         let mut full = vec![0f32; w * h];
         let mut from = 0;
         for &(paint, to) in &sheet.parts {
-            let (solid, covers) = match paint { Paint::Plain => (false, 1.0), Paint::Picture(_) => (true, 1.0), Paint::Words(i) => match words(i) { Some(part) => (true, part), None => { from = to; continue } } };
-            for t in sheet.indices[from as usize..to as usize].chunks_exact(3) {
-                let v = [0, 1, 2].map(|k| &sheet.vertices[t[k] as usize]);
+            let moved;
+            let (vertices, indices) = match paint {
+                Paint::Mesh(k) => {
+                    let (m, [x, y, right, down]) = &sheet.meshes[k];
+                    moved = m.vertices.iter().map(|v| crate::scene::Vertex { at: [v.at[0] * x + right, v.at[1] * y + down], ..*v }).collect::<Vec<_>>();
+                    (&moved, &m.indices[..])
+                }
+                _ => (&sheet.vertices, &sheet.indices[from as usize..to as usize]),
+            };
+            let (solid, covers) = match paint { Paint::Plain | Paint::Mesh(_) => (false, 1.0), Paint::Picture(_) => (true, 1.0), Paint::Words(i) => match words(i) { Some(part) => (true, part), None => { from = to; continue } } };
+            for t in indices.chunks_exact(3) {
+                let v = [0, 1, 2].map(|k| &vertices[t[k] as usize]);
                 let p = v.map(|v| [v.at[0] / scale as f32, v.at[1] / scale as f32]);
                 let twice = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[1][1] - p[0][1]) * (p[2][0] - p[0][0]);
                 if twice == 0.0 {

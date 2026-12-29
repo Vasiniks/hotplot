@@ -28,6 +28,7 @@ mod interest;
 #[allow(dead_code)] // the window has to show it
 mod keypad;
 mod labels;
+mod live;
 mod look;
 mod maths;
 mod menus;

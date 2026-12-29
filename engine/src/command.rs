@@ -53,7 +53,7 @@ fn command() -> Result<(), String> {
     let each = args.iter().position(|a| a == "--each").map(|i| args.remove(i)).is_some();
     let partly = args.iter().position(|a| a == "--partly").map(|i| args.remove(i)).is_some();
     let [what, file, rest @ ..] = args.as_slice() else {
-        return Err("write: hotplot-engine run|values|frame|time|draws graph.json, shot graph.json picture.png, or play|bench graph.json script.json (options in docs/engine.md)".into());
+        return Err("write: hotplot-engine run|values|frame|time|draws|smooth graph.json, shot graph.json picture.png, or play|bench graph.json script.json (options in docs/engine.md)".into());
     };
     let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     let mut json = serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
@@ -66,7 +66,7 @@ fn command() -> Result<(), String> {
         print::set_values(&mut g, &serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?)?;
     }
     let loaded = start.elapsed();
-    complain(&g, partly || what == "run" || what == "shot")?;
+    complain(&g, partly || what == "run" || what == "shot" || what == "smooth")?;
     match what.as_str() {
         "values" => print::values(&mut g, out.as_deref())?,
         "time" => {
@@ -114,6 +114,7 @@ fn command() -> Result<(), String> {
         }
         "shot" if panel == Some(true) => window::shot_of_window(&mut g, &json, &folder, rest.first().ok_or("shot wants a file: shot graph.json picture.png")?, window, scale.unwrap_or(1.0), &script(clicks)?)?,
         "shot" => window::shot(&mut g, &folder, rest.first().ok_or("shot wants a file: shot graph.json picture.png")?, scale.unwrap_or(1.0), runs.unwrap_or(0), mouse.as_ref().and_then(|m| m.as_array()).map_or(&[][..], |m| m))?,
+        "smooth" => window::smooth(&mut g, &folder, scale.unwrap_or(1.0), runs.unwrap_or(120))?,
         "bench" => {
             let file = rest.first().ok_or("bench wants a script: bench graph.json script.json")?;
             let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;

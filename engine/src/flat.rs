@@ -117,6 +117,7 @@ pub struct Flat {
 const MOST: usize = 200_000;
 const DEEPEST: usize = if cfg!(target_arch = "wasm32") { 120 } else { 400 };
 const ROUNDS: usize = 200_000;
+const MOST_WAYS: usize = 400;
 
 // ---------------------------------------------------------------- from the tree
 
@@ -150,7 +151,15 @@ struct Known {
 #[derive(Clone)]
 enum Ix {
     Known(Rc<Vec<usize>>, usize, u32),
-    Moving(Ref),
+    Moving(Ref, Option<Span>),
+}
+/// what is known about a number that is any of a stretch of elements: from which to before which, and what has to be added for its place in the
+/// list that was asked for
+#[derive(Clone, Copy)]
+struct Span {
+    from: usize,
+    to: usize,
+    shift: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -201,6 +210,8 @@ struct Walk<'a> {
     lifted: HashMap<(usize, u8), Ref>,
     /// so that their addresses stay their own
     kept: Vec<Rc<Vec<Val>>>,
+    /// where a stretch of elements has to be cut, because they are made in different ways
+    cuts: Vec<usize>,
     zero: Ref,
 }
 
@@ -243,57 +254,100 @@ fn moving(code: &Code, params: &[bool], ix: bool, each: bool) -> Vec<bool> {
     out
 }
 
-/// of a function that gives a list
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Which {
-    #[cfg_attr(not(test), allow(dead_code))]
-    All,
-    One(usize),
-    /// the one that the next variable after the function's own names, from 0: the same steps for all of them
-    Any,
+/// steps for stretches of the elements of a list, each from the element at which it begins; the variable behind the function's own is the
+/// number of the element, from 0
+pub struct Stretches {
+    pub flat: Flat,
+    pub from: Vec<usize>,
 }
 
 impl Graph {
     /// Functions of the same variables in flat form: their values, one after the other. For each function (and element) one number, or two for
     /// a point or a complex number. To be asked between `begin_reading` and `end_reading`.
-    pub fn flat(&mut self, codes: &[Rc<Code>], vars: usize, which: Which) -> Option<Flat> {
+    #[cfg(test)]
+    pub fn flat(&mut self, codes: &[Rc<Code>], vars: usize) -> Option<Flat> {
+        self.walked(|w| codes.iter().try_for_each(|c| { let f = w.asked(c, vars)?; w.whole(f) })).map(|f| f.0)
+    }
+    /// ... of the first `many` elements where a function gives a list: as few programs as there are ways in which they are made
+    pub fn stretches(&mut self, codes: &[Rc<Code>], vars: usize, many: usize) -> Option<Stretches> {
+        if many == 0 {
+            return None;
+        }
+        self.walked(|w| {
+            let all = codes.iter().map(|c| w.asked(c, vars)).collect::<R<Vec<_>>>()?;
+            let (mut todo, mut from) = (vec![(0, many)], vec![]);
+            while let Some((a, b)) = todo.pop() {
+                let before = w.out.outs.len();
+                w.cuts.clear();
+                if all.iter().try_for_each(|&f| w.stretch(f, vars as u32, a, b)).is_ok() {
+                    from.push(a);
+                    continue;
+                }
+                w.out.outs.truncate(before);
+                let mut cuts: Vec<usize> = w.cuts.drain(..).filter(|c| a < *c && *c < b).collect();
+                cuts.sort();
+                cuts.dedup();
+                if cuts.is_empty() || w.g.failed.is_some() || from.len() + todo.len() > MOST_WAYS {
+                    return Err(Refused);
+                }
+                cuts.push(b);
+                let mut parts = vec![];
+                let mut at = a;
+                for c in cuts {
+                    parts.push((at, c));
+                    at = c;
+                }
+                todo.extend(parts.into_iter().rev());
+            }
+            Ok(from)
+        }).map(|(flat, from)| Stretches { flat, from })
+    }
+    fn walked<T>(&mut self, act: impl FnOnce(&mut Walk) -> R<T>) -> Option<(Flat, T)> {
         let (failed, base, ix, key) = (self.failed.take(), self.base, self.ix, self.loop_key);
-        let mut w = Walk { g: self, out: Flat::default(), seen: HashMap::new(), gone: vec![], frames: vec![], around: vec![], ids: 0, deep: 0, called: HashMap::new(), lifted: HashMap::new(), kept: vec![], zero: 0 };
-        w.zero = w.op(Op::Const(0)).ok()?;
-        let mut done = codes.iter().all(|code| {
-            let args = (0..vars as u32).map(|v| w.op(Op::Var(v)).map(V::One)).collect::<R<Vec<V>>>();
-            args.and_then(|a| w.whole(code, a, vars as u32, which)).is_ok()
-        });
+        let mut w = Walk { g: self, out: Flat::default(), seen: HashMap::new(), gone: vec![], frames: vec![], around: vec![], ids: 0, deep: 0, called: HashMap::new(), lifted: HashMap::new(), kept: vec![], cuts: vec![], zero: 0 };
+        let y = w.op(Op::Const(0)).and_then(|zero| { w.zero = zero; act(&mut w) });
         let out = std::mem::take(&mut w.out);
-        done &= self.failed.is_none();
+        let fine = self.failed.is_none();
         (self.failed, self.base, self.ix, self.loop_key) = (failed, base, ix, key);
-        done.then_some(out)
+        y.ok().filter(|_| fine).map(|y| (out, y))
     }
 }
 
 impl Walk<'_> {
-    fn whole(&mut self, code: &Rc<Code>, args: Vec<V>, next: u32, which: Which) -> R<()> {
-        let f = self.frame(code, args)?;
+    /// a function with the places as its arguments
+    fn asked(&mut self, code: &Rc<Code>, vars: usize) -> R<usize> {
+        let args = (0..vars as u32).map(|v| self.op(Op::Var(v)).map(V::One)).collect::<R<Vec<V>>>()?;
+        self.frame(code, args)
+    }
+    #[cfg(test)]
+    fn whole(&mut self, f: usize) -> R<()> {
+        let code = self.frames[f].code.clone();
         let ty = code.tys[code.root as usize];
         let v = self.value(f, code.root)?;
         if !ty.is_list() {
             return self.give(&v, ty);
         }
-        if which == Which::Any {
-            let k = self.op(Op::Var(next))?;
-            let one = self.element(&v, &Ix::Moving(k))?;
-            return self.give(&one, ty.element());
-        }
         let (counts, level, _) = self.length(&v)?;
         if level != 0 {
             return Err(Refused);
         }
-        let all = if let Which::One(k) = which { k..k + 1 } else { 0..counts[0] };
-        for k in all {
+        for k in 0..counts[0] {
             let one = self.element(&v, &Ix::Known(Rc::new(vec![k]), 0, 0))?;
             self.give(&one, ty.element())?;
         }
         Ok(())
+    }
+    /// elements `from..to`, which has to be made in one way
+    fn stretch(&mut self, f: usize, next: u32, from: usize, to: usize) -> R<()> {
+        let code = self.frames[f].code.clone();
+        let ty = code.tys[code.root as usize];
+        let v = self.value(f, code.root)?;
+        if !ty.is_list() {
+            return self.give(&v, ty);
+        }
+        let ix = if to == from + 1 { Ix::Known(Rc::new(vec![from]), 0, 0) } else { Ix::Moving(self.op(Op::Var(next))?, Some(Span { from, to, shift: 0 })) };
+        let one = self.element(&v, &ix)?;
+        self.give(&one, ty.element())
     }
     fn give(&mut self, v: &V, ty: Ty) -> R<()> {
         if is_pair(ty) {
@@ -376,7 +430,7 @@ impl Walk<'_> {
             V::One(a) | V::Test(a) => !self.gone[*a as usize],
             V::Pair(a, b) => !self.gone[*a as usize] && !self.gone[*b as usize],
             V::Later(_, _, Ix::Known(_, level, id)) => within(*level, *id),
-            V::Later(_, _, Ix::Moving(r)) => !self.gone[*r as usize],
+            V::Later(_, _, Ix::Moving(r, _)) => !self.gone[*r as usize],
         }
     }
 
@@ -604,7 +658,7 @@ impl Walk<'_> {
                     v => {
                         let (i, one) = (self.one(v)?, self.number(1.0)?);
                         let i = self.un(Un::Floor, i)?;
-                        Ix::Moving(self.bin(Bin::Sub, i, one)?)
+                        Ix::Moving(self.bin(Bin::Sub, i, one)?, None)
                     }
                 };
                 self.element(&l, &ix)?
@@ -733,6 +787,10 @@ impl Walk<'_> {
             let y = self.one(&y)?;
             // as a fraction, 1/3 has roots of negative numbers that 0.333 has not
             if self.kind(y, 0) == Exact::Fraction {
+                // each by itself then
+                if let Ix::Moving(_, Some(s)) = &self.frames[f].ix {
+                    self.cuts.extend(s.from + s.shift + 1..s.to + s.shift);
+                }
                 return Err(Refused);
             }
             return self.op(Op::Power(x, y, Root::Even));
@@ -891,7 +949,7 @@ impl Walk<'_> {
         let (f, id, own) = match l {
             V::Known(k) => {
                 let Ix::Known(at, level, within) = ix else {
-                    let Ix::Moving(i) = ix else { return Err(Refused) };
+                    let Ix::Moving(i, _) = ix else { return Err(Refused) };
                     if k.level > 0 {
                         return Err(Refused);
                     }
@@ -920,7 +978,8 @@ impl Walk<'_> {
                         }
                         // (loops never go beyond the end)
                     }
-                    Ix::Moving(i) => {
+                    Ix::Moving(_, Some(_)) => {}
+                    Ix::Moving(i, None) => {
                         let (n, level, _) = self.length(l)?;
                         if level > 0 {
                             return Err(Refused);
@@ -960,15 +1019,15 @@ impl Walk<'_> {
                             own
                         }
                         // the last takes what is left, and finds nothing beyond its end
-                        Ix::Moving(_) if nth + 1 == lists.len() => rest.clone(),
-                        Ix::Moving(i) => {
+                        Ix::Moving(i, _) if nth + 1 == lists.len() => Ix::Moving(*i, None),
+                        Ix::Moving(i, _) => {
                             if deep > 0 {
                                 return Err(Refused);
                             }
                             let (i, n) = (*i, self.fact(n[0].max(1) as f64)?);
                             let (own, by) = (self.bin(Bin::Mod, i, n)?, self.bin(Bin::Div, i, n)?);
-                            rest = Ix::Moving(self.un(Un::Floor, by)?);
-                            Ix::Moving(own)
+                            rest = Ix::Moving(self.un(Un::Floor, by)?, None);
+                            Ix::Moving(own, None)
                         }
                     };
                     now.push(self.element(list, &own)?);
@@ -980,7 +1039,7 @@ impl Walk<'_> {
                 for (v, x) in l.vars.iter().zip(now) {
                     self.frames[f].slots[v.0 as usize] = Some(x);
                 }
-                let loose = matches!(ix, Ix::Moving(_)) as u32;
+                let loose = matches!(ix, Ix::Moving(..)) as u32;
                 self.frames[f].loose += loose;
                 let v = self.value(f, l.body);
                 self.frames[f].loose -= loose;
@@ -991,10 +1050,34 @@ impl Walk<'_> {
                 v
             }
             Node::MakeList(xs) => {
+                if let Ix::Moving(_, Some(s)) = ix {
+                    self.cuts.extend(s.from + s.shift + 1..s.to + s.shift);
+                }
                 let k = Self::same(ix).ok_or(Refused)?;
                 match xs.get(k) { Some(&x) => self.with_ix(f, own, |w| w.value(f, x)), None => self.undefined(ty) }
             }
             Node::Join(xs) => {
+                if let Ix::Moving(i, Some(s)) = ix {
+                    let mut at = 0;
+                    for &x in xs.iter() {
+                        let v = self.with_ix(f, own.clone(), |w| w.value(f, x))?;
+                        let t = code.tys[x as usize];
+                        let n = if t.is_list() || t == Ty::Empty { let (n, level, _) = self.length(&v)?; if level > 0 { return Err(Refused) } n[0] } else { 1 };
+                        if s.from >= at && s.to <= at + n {
+                            if s.to == s.from + 1 {
+                                return if t.is_list() { self.element(&v, &Ix::Known(Rc::new(vec![s.from - at]), 0, 0)) } else { Ok(v) };
+                            }
+                            let by = self.fact(at as f64)?;
+                            let i = self.bin(Bin::Sub, *i, by)?;
+                            return self.element(&v, &Ix::Moving(i, Some(Span { from: s.from - at, to: s.to - at, shift: s.shift + at })));
+                        }
+                        at += n;
+                        if s.from < at && at < s.to {
+                            self.cuts.push(at + s.shift);
+                        }
+                    }
+                    return Err(Refused);
+                }
                 let mut k = Self::same(ix).ok_or(Refused)?;
                 for &x in xs.iter() {
                     let v = self.with_ix(f, own.clone(), |w| w.value(f, x))?;
@@ -1647,6 +1730,7 @@ mod tests {
             &["\\operatorname{total}([nx+m\\operatorname{for}n=[1,2,3],m=[4,5]])>y"],
             &["[nx+m\\operatorname{for}n=[1,2,3],m=[4,5]]>y^2"],
             &["\\operatorname{join}(x\\cdot[1,2],y,[3,4])>xy"],
+            &["K(t)=\\operatorname{join}(t\\cdot[1,2,3],[1,2]t^2,t)", "\\operatorname{join}(K(x),-K(y))>xy"],
             &["L=[1...5]", "h(a)=\\operatorname{total}(a^2)", "h(xL-y)>40"],
             &["x!>y+3"],
             &["1<x-y^2", "2y<3"],
@@ -1657,7 +1741,7 @@ mod tests {
             &["c_{omplex}=1", "c=\\frac{2\\pi i}{\\ln(16)+2\\pi i}", "\\operatorname{real}(e^{c\\ln(x+iy)})>0.3"],
             &["c_{omplex}=1", "\\operatorname{imag}(\\sin(x+iy)+\\frac{1}{x+iy})>0.3"],
         ];
-        let mut by_number = 0;
+        let mut by_number = vec![];
         for lines in cases {
             let mut g = graph(lines);
             let i = lines.len() - 1;
@@ -1667,7 +1751,7 @@ mod tests {
                 let (code, ty) = g.instance(*n, &params, &vec![Ty::Num; params.len()], &[]).unwrap_or_else(|e| panic!("{lines:?}: {}", e.text));
                 let code = g.codes[code as usize].clone();
                 g.begin_reading();
-                let flat = g.flat(&[code.clone()], params.len(), Which::All).unwrap_or_else(|| panic!("{lines:?} was refused"));
+                let flat = g.flat(&[code.clone()], params.len()).unwrap_or_else(|| panic!("{lines:?} was refused"));
                 let plan = Plan::new(flat);
                 let mut d = plan.desk();
                 let places: Vec<[f64; 2]> = (0..300).map(|k| [((k * 7919) % 2003) as f64 / 100.0 - 10.0 + (k % 3) as f64 * 0.0037, ((k * 104729) % 1201) as f64 / 100.0 - 6.0 + (k % 5) as f64 * 0.0011]).collect();
@@ -1688,10 +1772,11 @@ mod tests {
                 // each element by its number
                 if ty.is_list() {
                     let parts = if is_pair(ty.element()) { 2 } else { 1 };
-                    if let Some(any) = g.flat(&[code.clone()], params.len(), Which::Any) {
-                        let any = Plan::new(any);
-                        by_number += 1;
-                        for e in 0..wide / parts {
+                    let ways = g.stretches(&[code.clone()], params.len(), wide / parts).unwrap_or_else(|| panic!("{lines:?}: no stretches"));
+                    by_number.push(ways.from.len());
+                    for (n, &from) in ways.from.iter().enumerate() {
+                        let any = Plan::new(ways.flat.only(&(n * parts..(n + 1) * parts).collect::<Vec<_>>()));
+                        for e in from..ways.from.get(n + 1).copied().unwrap_or(wide / parts) {
                             let mut own = vec![];
                             let k = vec![e as f64; x.len()];
                             any.all(&mut any.desk(), &[&x[..], if params.len() == 2 { &y[..] } else { &k[..] }, &k[..]][..params.len() + 1], &mut own);
@@ -1716,7 +1801,8 @@ mod tests {
                 }
             }
         }
-        assert_eq!(by_number, 3);
+        // in how many ways the elements of these lists are made
+        assert_eq!(by_number, [1, 1, 3, 6, 1, 2]);
     }
     /// what can't be flat is said to be so, and other values aren't disturbed
     #[test]
@@ -1727,7 +1813,7 @@ mod tests {
             let (code, _) = g.instance(c.parts[0].0, &g.defs[c.parts[0].0 as usize].params.clone().unwrap(), &[Ty::Num; 2], &[]).unwrap_or_else(|e| panic!("{}", e.text));
             let code = g.codes[code as usize].clone();
             g.begin_reading();
-            assert!(g.flat(&[code], 2, Which::All).is_none(), "{lines:?}");
+            assert!(g.flat(&[code], 2).is_none(), "{lines:?}");
             assert!(g.failed.is_none());
         }
     }
