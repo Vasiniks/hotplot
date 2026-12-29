@@ -16,10 +16,12 @@ interface Running {
   focus(): void;
   stop(): void;
 }
-interface Engine { default(): Promise<unknown>; start(canvas: HTMLCanvasElement, state: string, options: string): Promise<Running> }
+interface Engine { default(): Promise<unknown>; pictures_from(f: (url: string) => Promise<ImageBitmap | null>): void; start(canvas: HTMLCanvasElement, state: string, options: string): Promise<Running> }
 
 const NUMBER = 1, POINT = 3, NUMBERS = 7, POINTS = 9;         // engine/src/print.rs
 const NAME = /^\s*((?:\\[A-Za-z]+|[A-Za-z])(?:_(?:\{[A-Za-z0-9]+\}|[A-Za-z0-9]))?)\s*=/;
+const pictures = new Map<number, (picture: ImageBitmap | null) => void>();
+let asked = 0;
 let running: Running | null = null, given: Graph | null = null, stats = 0, names = new Map<string, string>();
 
 const graph = () => { if (running) given = JSON.parse(running.state()) as Graph; return given!; };
@@ -37,6 +39,7 @@ async function hear(m: ToEngine) {
     try {
       const address = './engine/engine.js', engine = await import(address) as Engine;
       await engine.default();
+      engine.pictures_from(url => new Promise(done => { pictures.set(++asked, done); say({ type: 'picture', turn: asked, url }); }));
       running = await engine.start(document.getElementById('view') as HTMLCanvasElement, JSON.stringify(m.graph), JSON.stringify({ list: m.list }));
       running.on_change(() => { const g = graph(); read(g); say({ type: 'edited', graph: g }); });
       running.on_error(failed);
@@ -46,6 +49,7 @@ async function hear(m: ToEngine) {
     } catch (e) { failed(e); }
   } else if (m.type === 'load') { given = m.graph; read(given); running?.load(JSON.stringify(m.graph)); }
   else if (m.type === 'list') running?.show_list(m.on);
+  else if (m.type === 'picture') { pictures.get(m.turn)?.(m.picture); pictures.delete(m.turn); }
   else if (m.type === 'values') say({ type: 'values', values: running ? values(running, m.ids) : {} });
   else {
     say({ type: 'state', turn: m.turn, graph: graph() });

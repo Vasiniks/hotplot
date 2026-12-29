@@ -216,6 +216,45 @@ const tests = {
     await until(async () => /var amount = 4\n {4}slider: 0 to 8/.test(await text()) && /y = amount \* sin\(x\)/.test(await text()), true, 'the code of the graph');
     await write((await text()).replace('amount = 4', 'amount = 2')); await until(() => latex('1'), 'a_{mount}=2', 'the item with its own id');
   },
+  async 'pictures in the engine: linked and written into the graph, chosen, moved, stretched'() {
+    // half red, half blue. The first server allows everybody, the second desmos.com alone, the third nobody
+    const png = await page.evaluate(() => { const c = document.createElement('canvas'); c.width = 40; c.height = 20; const p = c.getContext('2d'); p.fillStyle = '#e03c3c'; p.fillRect(0, 0, 20, 20); p.fillStyle = '#3c78dc'; p.fillRect(20, 0, 20, 20); return c.toDataURL('image/png'); });
+    const body = Buffer.from(png.split(',')[1], 'base64');
+    for (const [host, allows] of [['open', '*'], ['ours', 'https://www.desmos.com'], ['closed', 'https://nobody.test']]) await b.context.route(`https://${host}.test/**`, r => r.fulfill({ status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': allows }, body }));
+    const image = (id, image_url, x, y) => ({ type: 'image', id, name: id, image_url, center: `\\left(${x},${y}\\right)`, width: '4', height: '2' });
+    const drawing = `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><rect width="20" height="20" fill="#e03c3c"/><rect x="20" width="20" height="20" fill="#3c78dc"/></svg>')}`;
+    await page.evaluate(list => Calc.setState({ version: 11, graph: { viewport: { xmin: -10, xmax: 10, ymin: -10, ymax: 10 } }, expressions: { list } }), [image('open', 'https://open.test/a.png', -5, 5), image('ours', 'https://ours.test/a.png', 5, 5), image('raw', png, 0, 0), image('drawing', drawing, -5, -5), image('closed', 'https://closed.test/a.png', 5, -5)]);
+    await until(text, /closed/, 'the code'); await button('Engine').click(); await until(sync, /in the engine/, 'the engine at work');
+    const place = await page.locator('.hotplot-engine').boundingBox(), unit = place.width / 20;
+    const at = (x, y) => [place.x + place.width / 2 + x * unit, place.y + place.height / 2 - y * unit];
+    const colors = async (...spots) => {
+      const shot = (await page.screenshot()).toString('base64');
+      return page.evaluate(async ([shot, spots]) => {
+        const i = new Image(); i.src = `data:image/png;base64,${shot}`; await i.decode();
+        const c = document.createElement('canvas'); c.width = i.width; c.height = i.height; const p = c.getContext('2d'); p.drawImage(i, 0, 0);
+        return spots.map(([x, y]) => { const [r, g, b] = p.getImageData(Math.round(x), Math.round(y), 1, 1).data; return r > 180 && g < 100 ? 'red' : b > 180 && r < 100 ? 'blue' : 'other'; }).join(' ');
+      }, [shot, spots]);
+    };
+    // (away from the lines of the grid, which lie over them)
+    const halves = (x, y) => [at(x - 0.77, y + 0.63), at(x + 0.77, y + 0.63)];
+    await until(() => colors(...halves(-5, 5), ...halves(5, 5), ...halves(0, 0), ...halves(-5, -5), ...halves(5, -5)), 'red blue red blue red blue red blue other other', 'the pictures');
+    const drag = async (from, to) => { await page.mouse.move(...at(...from)); await page.mouse.down(); await page.mouse.move(...at(...to), { steps: 6 }); await page.mouse.up(); };
+    await page.mouse.click(...at(1.4, 0.6));
+    // what the engine wrote, as the code editor shows it
+    const field = async key => (await text()).split('image "raw"')[1].match(new RegExp(`${key}: (.*)`))[1];
+    await drag([0, 0], [2, -2]);
+    await until(async () => { const [x, y] = (await field('center')).match(/-?[\d.]+/g).map(Number); return Math.hypot(x - 2, y + 2) < 0.1; }, true, 'the middle');
+    await drag([4, -2], [5, -2]);
+    await until(async () => Math.abs(await field('width') - 6) < 0.15 && await field('height'), '2', 'the edge: the middle stays, the height too');
+    await drag([5, -1], [8, 0]);
+    await until(async () => { const [w, h] = [Number(await field('width')), Number(await field('height'))]; return Math.abs(w - 12) < 0.3 && Math.abs(w / h - 3) < 0.15; }, true, 'the corner: as wide for its height as before');
+    await picture('pictures');
+    await button('Engine').click(); await page.waitForFunction(() => !document.querySelector('.hotplot-engine'));
+    const raw = await page.evaluate(() => Calc.getState().expressions.list.find(e => e.id === 'raw'));
+    assert.ok(Math.abs(raw.width - 12) < 0.3, `Desmos has it too: ${raw.width}`); assert.equal(raw.image_url, png);
+    // the browser says what it refused
+    b.log.splice(0, b.log.length, ...b.log.filter(l => !/https:\/\/(ours|closed)\.test\//.test(l)));
+  },
 };
 
 let failed = 0;

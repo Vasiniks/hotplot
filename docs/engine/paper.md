@@ -113,10 +113,45 @@ own `Hand`. Pinching isn't connected: winit gives it on macOS only; on Windows a
 | coordinates | beside a grey point under the mouse; a click keeps them, with a black point | there |
 | tracing | with the button held: x to the pixel's digits, y worked out from that | there. Far from the curve Desmos isn't quite at the nearest place |
 | plain points | a click shows and hides coordinates | there |
-| movable points | grow to their halo in the hand | there |
+| movable points | grow to their halo in the hand. A coordinate that is a multiple of a plain number with something added (2a-1) moves that number; a typed one moves if the point has a name or a `dragMode` | there |
+| pictures | chosen, moved and stretched: [below](#pictures-in-the-hand) | there |
 | things to click | a halo, a wider line under the line, darker label, other pictures; the click counts on release | there |
 | `lockViewport`, `trace`, `pointsOfInterest` | | there |
 | audio trace, Braille | | not there (left out on purpose) |
+
+## Pictures in the hand
+
+Recorded in 254 cases (`tools/pictures.mjs`, `tests/pictures.json`; API v1.13, the main rules also on the real site) and done by `grips.rs` and `mouse.rs`: 4,426 of 4,428 checks agree. Three pictures of chosen ones beside Desmos's: 0.13% (as below).
+
+**Choosing.** A press on the topmost picture at that place, inside its frame and mask, chooses the item, also with the list closed. Transparent, secret, read-only ones and all values of
+`draggable` and `dragMode` make no difference; hidden ones and those that couldn't be loaded aren't there. One whose click action can act is clicked instead. A press on empty paper, Escape
+and Shift with a press let go of it; Delete and Backspace remove the item. The body is no handle: dragging it moves the paper, from the third event on.
+
+**Marks.** A frame (#6993c7, 3 px, turned with the picture) and up to nine dots: corners, middles of the sides, the middle. #2d70b3, radius 4.6, around it 13.8 at 0.35; under the mouse both
+become 12, while it is moved 13.8. They lie in the picture's own layer. The pictures of a list are framed one by one and have no dots. Nothing turns a picture.
+
+**Reach.** 14 px (a finger about 22); of several dots the last drawn. Before them come movable points, clickable shapes and curves within 10 px, even if another picture lies over these.
+
+**What a dot does.**
+
+| | |
+|---|---|
+| the middle | moves; each coordinate gets the fewest digits within half a pixel |
+| a side | the middle stays, the size is twice the distance; past the middle it becomes negative. Digits: within a pixel |
+| a corner | the middle stays, width and height keep their proportion: the mouse is put on the diagonal. Digits: within 0.14 of a pixel along it. In the middle nothing is written |
+
+**What it writes.** A typed number is written anew, a missing field is added (it was (0,0), 10 and 10). A formula writes the last plain number in it that it is a multiple of, with something
+added: `b` in a+b, also through other definitions; its slider keeps it to its steps and hard ends. Nothing can move a², 2/a, |a|, f(a), 1+0. One name moves one thing: x before y, the
+middle before the width, that before the height; what is left has no dot. If the middle is a point's name there is no dot either: the point itself is there. One drag is one step back.
+A locked view changes nothing of this.
+
+Different: a drag of a corner is worked out once for each event. Desmos does it again in every frame, so its last digits go on changing while the button is held. After a drag Desmos also
+writes the picture's other numbers anew (.5 becomes 0.5); the engine leaves them.
+
+**Loading.** The browser reads them in an `<img crossorigin="anonymous">`, as Desmos does, so the same kinds work, whatever the server calls them: png, jpeg, gif (the first picture), webp, svg,
+from the web or as `data:` with or without base64. Blanks around an address don't count; `//host` and `http:` become `https:`. The server has to allow other sites (`Access-Control-Allow-Origin`).
+The extension's frame has another origin than desmos.com; what is allowed to desmos.com alone the page fetches for it. Each is tried twice, then the row says "Failed to load image." with
+"Retry.". Larger ones than the graphics card takes are halved. The desktop program can't read svg.
 
 ## Numbers
 
