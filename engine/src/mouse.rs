@@ -470,6 +470,11 @@ pub fn to_line(v: &View, lines: &[Vec<P>], at: P) -> Option<(f64, P)> {
         let mut a = v.pixel(l[0]);
         for (k, q) in l.iter().enumerate().skip(l.len().min(2) - 1) {
             let b = v.pixel(*q);
+            // most are far away, and there may be hundreds of thousands
+            if best.is_some_and(|(off, _)| a[0].max(b[0]) < at[0] - off || a[0].min(b[0]) > at[0] + off || a[1].max(b[1]) < at[1] - off || a[1].min(b[1]) > at[1] + off) {
+                a = b;
+                continue;
+            }
             let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
             let long = dx * dx + dy * dy;
             let t = if long > 0.0 { (((at[0] - a[0]) * dx + (at[1] - a[1]) * dy) / long).clamp(0.0, 1.0) } else { 0.0 };
