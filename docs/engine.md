@@ -199,9 +199,12 @@ Found by asking the API (v1.13), and copied:
   Two places know floats only: what hangs on the index of a sum or a product, and a function that calls itself. There `0.1+0.2` is
   `0.30000000000000004`. A sum whose body doesn't hang on the index is that value times the count, and exact. `distance` takes floats, too.
 - **The last digit** of `sin`, `ln`, `^` ... is the browser's: Desmos asks the browser's own functions, and so does the engine in a page (`src/js.rs`), so
-  both say the same. On the desktop there is no browser, and the last digit can be another. Not the same to the last digits: integrals, factorials of
-  broken numbers, `nCr` of broken numbers, `erf`, and what the distributions make of them; in the cases measured the difference was below 1e-12 of the value. Integrals over very many waves are the exception: there
-  Desmos gives up early (`sin` from 0 to 1000000 is -105.04 there, and is 0.06 in truth), and the engine gives up elsewhere.
+  both say the same. On the desktop there is no browser, and the last digit can be another. Factorials of broken numbers, `nCr`, `nPr`, `erf` and the
+  distributions can be off in the last one to three digits: in the cases measured the difference was below 1e-13 of the value.
+- **Integrals** use Desmos's rule, so `\int_{0}^{1}\frac{1}{\sqrt{x}}dx` is 1.9999999928 here as well. What has no area is undefined: more than
+  2^-26 of the way without a value, or growth faster than about x^-0.963 at an end. Desmos halves the way 30 times at most, the engine goes on:
+  `sin` from 0 to 1000 is -26.99 in Desmos and 0.4376 here, which is right. Between infinite ends the last digits differ, and a hill far from 0
+  (`e^{-\left(x-50\right)^{2}}`) is missed by both, not always the same ones.
 - `sin`, `cos` and `tan` are exact at multiples of pi/2. A negative number to the power p/q has a real root when q is odd.
 - **`with` and `for` replace a name inside the definitions the formula reads** too; a function's parameter doesn't.
 - In an `if` whose branches are lists, a single value becomes as long as the *last* list written in it.
@@ -276,7 +279,7 @@ browser (`real`), where Desmos rounds lines and letters as it does for its users
 Known to be different:
 
 - Random numbers (above).
-- Integrals have a method of their own: the last digits differ (`\int_{0}^{1}\frac{1}{\sqrt{x}}dx` is 2, in Desmos 1.9999999928).
+- Integrals over more than about 60 waves, or up to infinity (above).
 - `okhsv` at the very edge of the colours a screen has: up to 0.5 of 255 in one channel.
 - What is left on the graph paper is in [paper.md](engine/paper.md): a label may take another of two equally empty places.
 

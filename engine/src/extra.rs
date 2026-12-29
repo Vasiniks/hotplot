@@ -591,6 +591,11 @@ fn choose(n: f64, k: f64) -> f64 {
         // as in Pascal's triangle, continued upwards
         return if n.fract() == 0.0 && n < 0.0 && k <= n { (if (n - k) % 2.0 == 0.0 { 1.0 } else { -1.0 }) * choose(-k - 1.0, n - k) } else { 0.0 };
     }
+    if whole && n.fract() == 0.0 && n >= k && k.min(n - k) < 1e6 {
+        // every step is a whole number, and exact up to 2^53
+        let k = k.min(n - k);
+        return (1..=k as u64).fold(1.0, |s, i| s * (n - k + i as f64) / i as f64);
+    }
     let y = fall(n, k) / libm::tgamma(k + 1.0);
     if whole && k < 1e6 && !y.is_finite() { (0..k as u64).fold(1.0, |s, i| s * (n - i as f64) / (i as f64 + 1.0)) } else { y }
 }
