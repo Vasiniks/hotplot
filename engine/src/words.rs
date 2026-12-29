@@ -91,25 +91,6 @@ pub fn filled(path: &Path, t: &Text) -> Option<(Picture, [f32; 2])> {
     Some((Picture { width, height, pixels }, [left, top]))
 }
 
-/// lines with round ends in one colour; `corner`: what of them is the picture's upper left
-pub fn line_picture(pieces: &[Vec<[f32; 2]>], width: f32, color: [f32; 4], corner: [f32; 2], (w, h): (u32, u32)) -> Option<Picture> {
-    let mut b = PathBuilder::new();
-    for p in pieces.iter().filter(|p| !p.is_empty()) {
-        b.move_to(p[0][0], p[0][1]);
-        p[1..].iter().for_each(|q| b.line_to(q[0], q[1]));
-        if p.len() == 1 {
-            b.line_to(p[0][0], p[0][1]);
-        }
-    }
-    let mut pixels = vec![0; (w * h * 4) as usize];
-    let mut map = PixmapMut::from_bytes(&mut pixels, w, h)?;
-    let mut paint = Paint { anti_alias: true, ..Default::default() };
-    let [r, g, b2, a] = color;
-    paint.set_color(tiny_skia::Color::from_rgba((r / a).min(1.0), (g / a).min(1.0), (b2 / a).min(1.0), a.min(1.0))?);
-    map.stroke_path(&b.finish()?, &paint, &Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() }, Transform::from_translate(-corner[0], -corner[1]), None);
-    Some(Picture { width: w, height: h, pixels })
-}
-
 /// the outline of one letter, each of its points moved by `to`
 pub fn letter(f: &AnyFont, g: ab_glyph::GlyphId, to: impl Fn(ab_glyph::Point) -> (f32, f32), b: &mut PathBuilder) {
     let Some(o) = f.outline(g) else { return };

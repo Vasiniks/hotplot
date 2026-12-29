@@ -13,7 +13,7 @@ pub const AROUND: i32 = 24;
 pub const WIDEST: f64 = 8.0;
 /// what all areas together may take on the card, and how many there are at most
 pub const ROOM: u64 = if cfg!(target_arch = "wasm32") { 256 << 20 } else { 512 << 20 };
-pub const MOST: usize = 32;
+pub const MOST: usize = 64;
 /// numbers in a row of their texture
 const ROW: usize = 1024;
 

@@ -11,6 +11,8 @@ const MOST_WORK: f64 = 2500.0;
 const LONGEST: usize = 4000;
 /// an area is left to the processor if more than this share of the places would be wrong (`wrong`): only those near a border can be, so a few are many
 pub const MOST_WRONG: f64 = 0.02;
+/// ... and until the processor's picture is there, of places that are off by some pixels
+pub const MOST_OFF: f64 = 0.1;
 
 /// The function `value` of the place, for a program that knows `number` and `area` (area.wgsl). It reads numbers that may change (`numbers`), so that
 /// it stays the same while a slider moves. None: something in it has no counterpart on the card.
@@ -175,19 +177,21 @@ pub fn numbers(f: &Flat, out: &mut Vec<f32>) {
 
 /// How much of the paper the card would draw wrong, by a look at some places: there the formula is worked out as the card does it, every step
 /// rounded to 24 bits, and in full. A place counts if a border may be near and would be off by more than a fraction of a pixel, or if one is
-/// undefined and the other not.
-pub fn wrong(p: &Plan, k: usize, grid: &Grid, size: [f64; 2]) -> f64 {
+/// undefined and the other not. The second share counts only those that are off by some pixels: as long as the paper moves that is good enough.
+/// `below`: what is below nothing is filled.
+pub fn wrong(p: &Plan, k: usize, below: Option<bool>, grid: &Grid, size: [f64; 2]) -> [f64; 2] {
     const PLACES: usize = 192;
-    const OFF: f64 = 0.15;
+    const OFF: [f64; 2] = [0.15, 4.0];
     // the places themselves have only 24 bits
     let far = |k: usize, ends: [f64; 2]| if grid.log[k] { grid.unit[k] / std::f64::consts::LN_10 } else { ends[0].abs().max(ends[1].abs()) * grid.unit[k] } * f32::EPSILON as f64;
     let (a, b) = (grid.at(0, 0), grid.at(size[0] as i32, size[1] as i32));
-    if (0..2).any(|k| !(far(k, [a[k], b[k]]) < OFF)) {
-        return 1.0;
+    let fine = OFF.map(|off| (0..2).all(|k| far(k, [a[k], b[k]]) < off));
+    if !fine[1] {
+        return [1.0; 2];
     }
     // spread evenly, and never in rows
     let at: Vec<[f64; 2]> = (1..=PLACES).map(|n| [(n as f64 * 0.7548776662466927).fract() * size[0], (n as f64 * 0.5698402909980532).fract() * size[1]]).collect();
-    let all: Vec<[f64; 2]> = [[0.0, 0.0], [0.5, 0.0], [0.0, 0.5]].iter().flat_map(|d| at.iter().map(move |p| grid.between(p[0] + d[0], p[1] + d[1]))).collect();
+    let all: Vec<[f64; 2]> = [[0.0, 0.0], [0.5, 0.0], [-0.5, 0.0], [0.0, 0.5], [0.0, -0.5]].iter().flat_map(|d| at.iter().map(move |p| grid.between(p[0] + d[0], p[1] + d[1]))).collect();
     let (xs, ys): (Vec<f64>, Vec<f64>) = all.iter().map(|p| (p[0], p[1])).unzip();
     let ks = vec![k as f64; xs.len()];
     let wide = p.flat.outs.len();
@@ -195,19 +199,39 @@ pub fn wrong(p: &Plan, k: usize, grid: &Grid, size: [f64; 2]) -> f64 {
     p.all(&mut p.desk(), &[&xs, &ys, &ks], &mut full);
     p.as_card(&[&xs[..PLACES], &ys[..PLACES], &ks[..PLACES]], &mut card);
     let value = |v: &[f64], n: usize| if wide == 2 && v[n * wide + 1] != 0.0 { f64::NAN } else { v[n * wide] };
-    let bad = (0..PLACES).filter(|&n| {
+    let mut bad = [0; 2];
+    for n in 0..PLACES {
         let (v, c) = (value(&full, n), value(&card, n));
-        if v.is_nan() || c.is_nan() {
-            return v.is_nan() != c.is_nan();
+        if v.is_nan() && c.is_nan() {
+            continue;
         }
-        let slope = ((value(&full, n + PLACES) - v) * 2.0).hypot((value(&full, n + 2 * PLACES) - v) * 2.0);
+        let [right, left, over, under] = [1, 2, 3, 4].map(|d| value(&full, n + d * PLACES));
+        // for a pixel
+        let slope = (right - left).hypot(over - under);
+        let slope = if slope.is_nan() { 0.0 } else { slope };
+        if v.is_nan() || c.is_nan() {
+            // empty either way: nothing is filled where a number is too large for the card and on the wrong side
+            let there = if v.is_nan() { c } else { v };
+            let empty = below.is_some_and(|below| if below { there > 0.0 } else { there < 0.0 }) && there.abs() > 40.0 * slope;
+            bad.iter_mut().for_each(|b| *b += !empty as usize);
+            continue;
+        }
+        // Within this pixel the value goes up and down by as much as it is away from the border, as at the edge of a fractal: there is no border
+        // that could be in the wrong place.
+        let (across, along) = ((right + left - 2.0 * v).abs(), (over + under - 2.0 * v).abs());
+        let jumps = (right - v).abs() + (left - v).abs() + (over - v).abs() + (under - v).abs();
+        if !jumps.is_finite() || across + along > 0.5 * slope && v.abs() <= 2.0 * jumps {
+            continue;
+        }
         // the card's own functions are a little worse than rounding
         let off = (c - v).abs() * 3.0;
-        // nothing changes here: only the wrong side would be wrong
-        let slope = if slope.is_nan() { 0.0 } else { slope };
-        off > OFF * slope && v.abs() <= off + 40.0 * slope
-    }).count();
-    bad as f64 / PLACES as f64
+        for (b, most) in bad.iter_mut().zip(OFF) {
+            // nothing changes here: only the wrong side would be wrong
+            *b += (off > most * slope && v.abs() <= off + 40.0 * slope) as usize;
+        }
+    }
+    let share = bad.map(|b| b as f64 / PLACES as f64);
+    [if fine[0] { share[0] } else { 1.0 }, share[1]]
 }
 
 #[cfg(test)]
@@ -231,7 +255,7 @@ mod tests {
     /// near by the card is good enough, deep in it is not
     #[test]
     fn the_card_knows_when_it_is_wrong() {
-        let sees = |lines: &[&str], v: [f64; 4]| { let (p, g) = area(lines, v); wrong(&p, 0, &g, [1000.0, 600.0]) };
+        let sees = |lines: &[&str], v: [f64; 4]| { let (p, g) = area(lines, v); wrong(&p, 0, Some(true), &g, [1000.0, 600.0])[0] };
         let home = [-10.0, 10.0, -6.0, 6.0];
         for l in [&["\\sin(x^2+y^2)<\\cos(xy)"][..], &["\\sin(20x)\\sin(20y)>0"], &["f(x,y)=\\frac{\\cos(x)}{\\sin(y)}+\\frac{\\sin(x)}{\\cos(x)}", "2f(x,y)<\\sin(x)"], &["\\operatorname{mod}(x,3)>\\operatorname{mod}(y,2)"], &["\\sum_{n=1}^{30}\\frac{\\sin(nx)}{n}>y"]] {
             crate::areas::check(&source(&area(l, home).0.flat).unwrap());
@@ -257,5 +281,39 @@ mod tests {
         let (a, b) = (of("3"), of("5"));
         assert_eq!(a.0, b.0);
         assert_ne!(a.1, b.1);
+    }
+    /// FRACTALS=file cargo test where_fractals_go -- --ignored --nocapture: whether the card gets each one, and why not
+    #[test]
+    #[ignore]
+    fn where_fractals_go() {
+        let all: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(std::env::var("FRACTALS").unwrap()).unwrap()).unwrap();
+        for c in all.as_array().unwrap() {
+            let list: Vec<_> = c["lines"].as_array().unwrap().iter().enumerate().map(|(i, l)| json!({ "type": "expression", "id": i.to_string(), "latex": l, "color": "#c74440" })).collect();
+            let last = list.len() - 1;
+            let mut said = format!("{:30}", c["name"].as_str().unwrap());
+            for (name, v) in c["views"].as_object().unwrap() {
+                let v: Vec<f64> = v.as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+                let state = json!({ "version": 11, "expressions": { "list": list }, "graph": { "complex": c["complex"], "viewport": { "xmin": v[0], "xmax": v[1], "ymin": v[2], "ymax": v[3] } } });
+                let mut g = Graph::load(&state, (1000.0, 600.0)).unwrap();
+                if g.items[last].curve.is_none() {
+                    said += "no curve";
+                    break;
+                }
+                let begin = std::time::Instant::now();
+                let Some((m, many)) = g.steps(last, None) else {
+                    said += "no steps";
+                    break;
+                };
+                let (made, p) = (begin.elapsed().as_secs_f64() * 1e3, m.plan(0));
+                if name == "home" {
+                    said += &format!("{many:3} areas {:6} steps, work {:7.0}, made in {made:6.1} ms, card {:5}", p.flat.ops.len(), p.flat.work(), source(&p.flat).is_some());
+                }
+                let grid = Grid { from: [v[0], v[3]], unit: [1000.0 / (v[1] - v[0]), 600.0 / (v[3] - v[2])], log: [false; 2] };
+                let below = matches!(g.items[last].curve.as_ref().unwrap().parts[0].1, Cmp::Lt | Cmp::Le);
+                let [exact, near] = wrong(p, 0, Some(below), &grid, [1000.0, 600.0]).map(|w| w * 100.0);
+                said += &format!(" | {name} {exact:5.1}% {near:5.1}%");
+            }
+            println!("{said}");
+        }
     }
 }

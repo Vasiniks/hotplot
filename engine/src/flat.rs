@@ -207,6 +207,10 @@ struct Walk<'a> {
     deep: usize,
     /// calls that were written out: the function and what it was given
     called: HashMap<(u32, Vec<(u8, u64, u64)>), usize>,
+    /// what the frame of such a call gave: a function that calls itself twice would otherwise be gone through 2^n times
+    gave: HashMap<usize, V>,
+    /// calls so far of functions that draw random numbers: each of them may give another one
+    drew: u32,
     lifted: HashMap<(usize, u8), Ref>,
     /// so that their addresses stay their own
     kept: Vec<Rc<Vec<Val>>>,
@@ -304,7 +308,7 @@ impl Graph {
     }
     fn walked<T>(&mut self, act: impl FnOnce(&mut Walk) -> R<T>) -> Option<(Flat, T)> {
         let (failed, base, ix, key) = (self.failed.take(), self.base, self.ix, self.loop_key);
-        let mut w = Walk { g: self, out: Flat::default(), seen: HashMap::new(), gone: vec![], frames: vec![], around: vec![], ids: 0, deep: 0, called: HashMap::new(), lifted: HashMap::new(), kept: vec![], cuts: vec![], zero: 0 };
+        let mut w = Walk { g: self, out: Flat::default(), seen: HashMap::new(), gone: vec![], frames: vec![], around: vec![], ids: 0, deep: 0, called: HashMap::new(), gave: HashMap::new(), drew: 0, lifted: HashMap::new(), kept: vec![], cuts: vec![], zero: 0 };
         let y = w.op(Op::Const(0)).and_then(|zero| { w.zero = zero; act(&mut w) });
         let out = std::mem::take(&mut w.out);
         let fine = self.failed.is_none();
@@ -751,7 +755,11 @@ impl Walk<'_> {
             };
             key.as_mut().unwrap().push(one);
         }
+        let again = key.is_some();
         let known = key.as_ref().and_then(|k| self.called.get(&(code, k.clone()))).copied();
+        if let Some(v) = known.and_then(|f| self.gave.get(&f)).filter(|v| self.holds(v)) {
+            return Ok(v.clone());
+        }
         let f = match known {
             Some(f) => f,
             None => {
@@ -763,11 +771,17 @@ impl Walk<'_> {
                 f
             }
         };
+        self.drew += self.frames[f].chance as u32;
+        let drew = self.drew - self.frames[f].chance as u32;
         self.deep += 1;
         let root = self.frames[f].code.root;
         let v = self.value(f, root);
         self.deep -= 1;
-        v
+        let v = v?;
+        if again && self.drew == drew {
+            self.gave.insert(f, v.clone());
+        }
+        Ok(v)
     }
 
     fn two_numbers(&mut self, f: usize, op: Bin, a: Id, b: Id) -> R<Ref> {
@@ -1714,6 +1728,27 @@ mod tests {
         Graph::load(&json!({ "expressions": { "list": list }, "graph": { "complex": lines[0] == "c_{omplex}=1", "viewport": { "xmin": -10, "xmax": 10, "ymin": -6, "ymax": 6 } } }), (1000.0, 600.0)).unwrap()
     }
 
+    /// A function that calls itself more than once is gone through once for each value and not 4^n times; inside a loop, too, and one with
+    /// random numbers still draws them each time.
+    #[test]
+    fn repeated_calls_are_remembered() {
+        let f = "f(a,n)=\\arctan(f(a,n-1).y,f(a,n-1).x)(\\cos(\\left|f(a,n-1)\\right|),\\sin(\\left|f(a,n-1)\\right|))+a";
+        let flat = |lines: &[&str]| {
+            let mut g = graph(lines);
+            let c = g.items[lines.len() - 1].curve.clone().unwrap();
+            let params = g.defs[c.parts[0].0 as usize].params.clone().unwrap();
+            let (code, _) = g.instance(c.parts[0].0, &params, &vec![Ty::Num; params.len()], &[]).unwrap_or_else(|e| panic!("{}", e.text));
+            let code = g.codes[code as usize].clone();
+            g.begin_reading();
+            g.flat(&[code], params.len()).unwrap()
+        };
+        let steps = |n: u32| flat(&[f, "f(a,1)=a", &format!("\\left|f((x,y),{n})\\right|\\le1")]).ops.len();
+        let (some, more) = (steps(10), steps(40));
+        assert!(some < 120 && more < 4 * some + 20, "{some} and {more} steps");
+        let looped = flat(&[f, "f(a,1)=a", "\\sum_{k=1}^{3}\\left|f((x+k,y),20)\\right|<9"]).ops.len();
+        assert!(looped < 500, "{looped} steps in a loop");
+    }
+
     /// the flat form gives what the evaluator gives; the lines before the last are definitions
     #[test]
     fn flat_is_the_same() {
@@ -1730,6 +1765,9 @@ mod tests {
             &["P=[(1,2),(-3,1),(4,-2)]", "\\left|P-(x,y)\\right|<[1,2,3]"],
             &["m(x,y,n)=\\left\\{n=0:(0,0),s(m(x,y,n-1),x,y)\\right\\}", "s(p,x,y)=(p.x^2-p.y^2+x,2p.xp.y+y)", "m(x,y,8).x^2+m(x,y,8).y^2<4"],
             &["g(a,n)=\\left\\{n\\le 0:a,\\left|a\\right|>4:a,g(a^2+x,n-1)\\right\\}", "g(y,12)<2"],
+            &["f(a,n)=\\arctan(f(a,n-1).y,f(a,n-1).x)(\\cos(\\left|f(a,n-1)\\right|),\\sin(\\left|f(a,n-1)\\right|))+a", "f(a,1)=a", "\\left|f((x,y),4)\\right|\\le1"],
+            &["f(a,n)=\\left\\{n=0:a,\\sin(f(a,n-1))+f(a,n-1)\\right\\}", "\\sum_{k=1}^{3}(f(x+k,4)+f(y,4)+f(x+k,4))>y"],
+            &["f(a,n)=\\left\\{n=0:a,\\operatorname{total}([1,2]f(a,n-1))-f(a,n-1)\\right\\}", "\\sum_{k=1}^{3}\\sum_{j=1}^{k}f(jx+k,3)f(jx+k,3)>y"],
             &["x^{\\frac{1}{3}}+y^{\\frac{2}{3}}<2"],
             &["x^{1.5}+\\sqrt{y}<4"],
             &["x^y>1"],
