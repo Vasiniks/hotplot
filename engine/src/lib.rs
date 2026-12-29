@@ -1,5 +1,6 @@
 //! Runs Desmos graphs without Desmos: as a program (command.rs, window.rs) or in a web page (web.rs). See docs/engine.md
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))] // comparing runs, printing values and the like is for the program only
+mod areas;
 mod below;
 mod boxes;
 mod check;
@@ -47,6 +48,7 @@ mod print;
 mod rows;
 mod run;
 mod scene;
+mod shade;
 mod shown;
 mod fold;
 mod fonts;

@@ -215,9 +215,8 @@ impl Graph {
         self.kept.extend(kept.map(|k| (i, k)));
         Some(drawn)
     }
-    /// what has to be done for the curves of an item, everything that hangs on other items worked out; `more`: also so many pixels out of sight
-    fn to_trace(&mut self, i: usize, used: &mut Vec<u32>, more: f64) -> Option<Task> {
-        let c = self.items[i].curve.clone()?;
+    /// the functions of a curve and what they give; None if there is nothing to draw
+    fn functions(&mut self, c: &Curve) -> Option<Vec<(Rc<Code>, Ty)>> {
         let mut fs = vec![];
         for (n, _) in &c.parts {
             let params = self.defs[*n as usize].params.clone().unwrap();
@@ -229,6 +228,36 @@ impl Graph {
             }
             fs.push((self.codes[code as usize].clone(), ty));
         }
+        Some(fs)
+    }
+    /// how many there are: the shortest of the lists
+    fn how_many(&mut self, fs: &[(Rc<Code>, Ty)], vars: usize) -> usize {
+        let mut count = None;
+        for (code, ty) in fs {
+            if ty.is_list() {
+                let v = self.run_with(code, &[0.0; 2][..vars]);
+                count = Some(count.unwrap_or(usize::MAX).min(v.len()));
+            }
+        }
+        count.unwrap_or(1)
+    }
+    /// The steps of an area or an equation in x and y with one condition, and how many elements it has. `before`: what this gave the last time.
+    pub fn steps(&mut self, i: usize, before: Option<&Maker>) -> Option<(Maker, usize)> {
+        let c = self.items[i].curve.clone()?;
+        if c.shape != Shape::Plane || c.parts.len() != 1 {
+            return None;
+        }
+        let fs = self.functions(&c)?;
+        let state = self.begin_reading();
+        let many = self.how_many(&fs, 2);
+        let maker = self.maker(&fs, 2, many, before.map_or(&[][..], |m| &m.plans));
+        self.end_reading(state, &mut vec![]);
+        Some((maker?, many))
+    }
+    /// what has to be done for the curves of an item, everything that hangs on other items worked out; `more`: also so many pixels out of sight
+    fn to_trace(&mut self, i: usize, used: &mut Vec<u32>, more: f64) -> Option<Task> {
+        let c = self.items[i].curve.clone()?;
+        let fs = self.functions(&c)?;
         // on an axis with equal steps for equal factors the unit is a power of ten
         let log = self.log_axes();
         let on = |v: f64, k: usize| if log[k] { v.log10() } else { v };
@@ -241,26 +270,20 @@ impl Graph {
             unit, log,
         };
         let before = self.begin_reading();
-        // how many there are: the shortest of the lists
-        let mut count = None;
-        for (code, ty) in &fs {
-            if ty.is_list() {
-                let v = self.run_with(code, &[0.0; 2][..if c.shape == Shape::Plane { 2 } else { 1 }]);
-                count = Some(count.unwrap_or(usize::MAX).min(v.len()));
-            }
-        }
-        let many = count.unwrap_or(1);
-        let maker = self.maker(&fs, if c.shape == Shape::Plane { 2 } else { 1 }, many, i);
+        let vars = if c.shape == Shape::Plane { 2 } else { 1 };
+        let many = self.how_many(&fs, vars);
+        let kept = self.kept.remove(&i);
+        let maker = self.maker(&fs, vars, many, kept.as_ref().and_then(|k| k.of.as_ref()).map_or(&[][..], |m| &m.plans));
+        self.kept.extend(kept.map(|k| (i, k)));
         let task = if c.shape == Shape::Plane { self.planes(i, &c, &fs, maker, many, sight, before.2, used) } else { self.lines(i, &c, &fs, maker, many, sight) };
         self.end_reading(before, used);
         Some(task)
     }
 
     /// the flat form of the functions of a curve; None: the evaluator has to do it
-    fn maker(&mut self, fs: &[(Rc<Code>, Ty)], vars: usize, many: usize, i: usize) -> Option<Maker> {
+    fn maker(&mut self, fs: &[(Rc<Code>, Ty)], vars: usize, many: usize, before: &[Arc<Plan>]) -> Option<Maker> {
         let codes: Vec<Rc<Code>> = fs.iter().map(|f| f.0.clone()).collect();
         let s = self.stretches(&codes, vars, many)?;
-        let before = self.kept.get(&i).and_then(|k| k.of.as_ref()).map_or(&[][..], |m| &m.plans);
         let wide = s.flat.outs.len() / s.from.len();
         let one = s.from.len() == 1;
         let plans = (0..s.from.len()).map(|n| {
@@ -337,14 +360,12 @@ impl Graph {
         let n = c.parts.len();
         // inside is above zero
         let turned: Vec<bool> = c.parts.iter().map(|p| matches!(p.1, Cmp::Lt | Cmp::Le)).collect();
-        let near = |a: P, b: P| (0..2).all(|k| (a[k] / b[k] - 1.0).abs() < 1e-9);
         let mut kept = self.kept.remove(&i).filter(|k| k.turned == turned && k.line_only == line_only).unwrap_or_default();
-        // pixels from the place the tiles are counted from
-        let away = |g: &Grid| [0, 1].map(|k| { let (a, b) = ([left, top][k], g.from[k]); (if log[k] { (a / b).log10() } else { a - b }) * unit[k] * [1.0, -1.0][k] });
-        if !near(kept.grid.unit, unit) || kept.grid.log != log || away(&kept.grid).iter().any(|x| !(x.abs() < 1e8)) {
+        let [x, y] = kept.grid.away([left, top], unit, log).unwrap_or_else(|| {
             kept.grid = Grid { from: [left, top], unit, log };
             kept.tiles.clear();
-        }
+            [0.0; 2]
+        });
         let slow = self.slowly.remove(&i);
         let same = match &maker {
             Some(m) => kept.of.as_ref().is_some_and(|o| o.from == m.from && o.plans.len() == m.plans.len() && o.plans.iter().zip(&m.plans).all(|(a, b)| a.flat.same(&b.flat))),
@@ -354,7 +375,6 @@ impl Graph {
             kept.tiles.clear();
         }
         (kept.turned, kept.line_only) = (turned, line_only);
-        let [x, y] = away(&kept.grid);
         // squares of 8 pixels that are looked at: one more on each side
         let square = |v: f64| (v / BLOCK as f64).floor() as i32;
         let per = SIDE / BLOCK;
@@ -407,8 +427,11 @@ pub struct Maker {
     from: Vec<usize>,
 }
 impl Maker {
-    fn of(&self, k: usize) -> &Plan {
+    pub fn plan(&self, k: usize) -> &Arc<Plan> {
         &self.plans[self.from.partition_point(|&f| f <= k).max(1) - 1]
+    }
+    fn of(&self, k: usize) -> &Plan {
+        self.plan(k)
     }
 }
 

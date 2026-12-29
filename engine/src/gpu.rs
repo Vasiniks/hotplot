@@ -27,6 +27,7 @@ pub struct Gpu {
     /// meshes that were in the last picture, and how they lie on the screen
     meshes: std::collections::HashMap<u64, (Rooms, wgpu::Buffer, wgpu::BindGroup)>,
     screen_layout: wgpu::BindGroupLayout,
+    pub areas: crate::areas::Slots,
     /// that a picture has too much in it was said
     told: bool,
     /// the list beside the graph: its triangles, and the picture with its letters; None until there is a list
@@ -90,10 +91,11 @@ impl Gpu {
         let screens = [(); 2].map(|_| screen(&device, &screen_layout));
         let rooms = vec![(room(&device, 1 << 20, wgpu::BufferUsages::VERTEX), room(&device, 1 << 18, wgpu::BufferUsages::INDEX))];
         let info = adapter.get_info();
+        let areas = crate::areas::Slots::new(crate::areas::Programs::new(&device, format, SAMPLES));
         let mut g = Gpu {
             white: Gpu::texture(&device, &queue, &layout, &how, &Picture { width: 1, height: 1, pixels: vec![255; 4] }, false),
             name: format!("{} ({})", info.name, info.backend),
-            format, device, queue, pipeline, layout, how, screens, rooms, meshes: Default::default(), screen_layout, told: false, side: None, pictures: vec![], words: vec![], smooth: None,
+            format, device, queue, pipeline, layout, how, screens, rooms, meshes: Default::default(), screen_layout, areas, told: false, side: None, pictures: vec![], words: vec![], smooth: None,
         };
         g.device.on_uncaptured_error(std::sync::Arc::new(|e| crate::give_up(&format!("the graphics card: {e}"))));
         g.words.clear();
@@ -242,6 +244,7 @@ impl Gpu {
             self.smooth = Some((width, height, t.create_view(&Default::default())));
         }
         let mut e = self.device.create_command_encoder(&Default::default());
+        self.areas.prepare(&self.queue, &mut e, &sheet.areas, sheet.scale as f32, sheet.inverted, left as f32);
         let [r, g, b] = if sheet.inverted { sheet.paper.map(|c| 1.0 - c) } else { sheet.paper };
         let mut pass = e.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
@@ -273,6 +276,12 @@ impl Gpu {
                     }
                     pass.set_bind_group(0, &self.screens[0].1, &[]);
                     k = usize::MAX;
+                    continue;
+                }
+                Paint::Area(i) => {
+                    self.areas.draw(&mut pass, &sheet.areas[i]);
+                    pass.set_pipeline(&self.pipeline);
+                    pass.set_bind_group(0, &self.screens[0].1, &[]);
                     continue;
                 }
                 Paint::Plain => &self.white,

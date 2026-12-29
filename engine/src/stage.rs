@@ -120,7 +120,7 @@ impl Screen {
         desk.panel.new_card();
         let p = pictures.of(g, &mut gpu, Some(desk));
         let mut scene = Scene::new(g, p, scale);
-        (scene.live, scene.card) = (true, Some(gpu.device.clone()));
+        scene.for_window(&gpu);
         Screen { surface, config, gpu, scene, pictures }
     }
     pub fn pictures(&self) -> usize {

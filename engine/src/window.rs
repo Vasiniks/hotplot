@@ -33,12 +33,23 @@ pub struct Options {
     pub file: Option<std::path::PathBuf>,
 }
 
-pub fn shot(g: &mut Graph, folder: &Path, file: &str, scale: f64, times: usize, mouse: &[Json]) -> Result<(), String> {
-    let (mut gpu, _) = block_on(Gpu::new(&wgpu::Instance::default(), None))?;
+/// WGPU_BACKEND (vulkan, dx12, gl) chooses how the card is spoken to
+fn instance() -> wgpu::Instance {
+    wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+}
+/// `live`: as a window shows it once everything is worked out
+pub fn shot(g: &mut Graph, folder: &Path, file: &str, scale: f64, times: usize, mouse: &[Json], live: bool) -> Result<(), String> {
+    let (mut gpu, _) = block_on(Gpu::new(&instance(), None))?;
     let p = Pictures::new(folder.into(), None).of(g, &mut gpu, None);
     let mut scene = Scene::new(g, p, scale);
     let mut sheet = Sheet::default();
+    if live { scene.for_window(&gpu) }
     scene.draw(g, &mut sheet);
+    while let Some(ms) = scene.due().filter(|_| live) {
+        std::thread::sleep(Duration::from_secs_f64(ms / 1e3));
+        scene.draw(g, &mut sheet);
+    }
+    if live { println!("{} areas drawn by the card itself", sheet.areas.len()) }
     if !mouse.is_empty() {
         let mut player = crate::mouse::Player::new(scene);
         std::mem::swap(&mut player.sheet, &mut sheet);
@@ -61,10 +72,10 @@ pub fn shot(g: &mut Graph, folder: &Path, file: &str, scale: f64, times: usize, 
 /// `times` pictures of each, 60 a second, as tools/smooth.mjs moves Desmos. Printed: the median and the worst twentieth, what the processor did
 /// of it, and in how many pictures a curve was still an older one, moved.
 pub fn smooth(g: &mut Graph, folder: &Path, scale: f64, times: usize) -> Result<(), String> {
-    let (mut gpu, _) = block_on(Gpu::new(&wgpu::Instance::default(), None))?;
+    let (mut gpu, _) = block_on(Gpu::new(&instance(), None))?;
     let p = Pictures::new(folder.into(), None).of(g, &mut gpu, None);
     let mut scene = Scene::new(g, p, scale);
-    (scene.live, scene.card) = (true, Some(gpu.device.clone()));
+    scene.for_window(&gpu);
     let mut sheet = Sheet::default();
     let (size, home) = (g.size, g.viewport);
     let (w, h) = ((size.0 * scale).round() as u32, (size.1 * scale).round() as u32);
@@ -78,7 +89,7 @@ pub fn smooth(g: &mut Graph, folder: &Path, scale: f64, times: usize) -> Result<
         let made = start.elapsed().as_secs_f64() * 1e3;
         gpu.draw(&mut sheet, None, &view, w, h);
         gpu.wait();
-        ([start.elapsed().as_secs_f64() * 1e3, made], scene.due() == Some(1.0))
+        ([start.elapsed().as_secs_f64() * 1e3, made], scene.behind())
     };
     let settled = |g: &mut Graph, picture: &mut dyn FnMut(&mut Graph) -> ([f64; 2], bool)| -> f64 {
         let start = Instant::now();
@@ -121,7 +132,7 @@ pub fn smooth(g: &mut Graph, folder: &Path, scale: f64, times: usize) -> Result<
 /// The whole window as `run` would show it, the list and a graph of g.size beside it, on a screen with this scaling, after the steps of a script.
 /// {"picture": "name"} and {"state": "name"} in it write name.png and name.json beside `file`.
 pub fn shot_of_window(g: &mut Graph, state: &Json, folder: &Path, file: &str, window: Option<(f64, f64)>, scale: f64, script: &[Json]) -> Result<(), String> {
-    let (mut gpu, _) = block_on(Gpu::new(&wgpu::Instance::default(), None))?;
+    let (mut gpu, _) = block_on(Gpu::new(&instance(), None))?;
     let mut pictures = Pictures::new(folder.into(), None);
     let mut desk = Desk::new(state, g, true);
     let (w, h) = window.unwrap_or_else(|| (beside(g.size.0), g.size.1));

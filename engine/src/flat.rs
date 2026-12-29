@@ -1354,7 +1354,7 @@ pub fn compare(op: Cmp, a: f64, b: f64) -> bool {
 
 impl Flat {
     /// the same steps, whatever the numbers they were given
-    fn alike(&self, o: &Flat) -> bool {
+    pub fn alike(&self, o: &Flat) -> bool {
         self.ops == o.ops && self.outs == o.outs && self.loops == o.loops && self.tables == o.tables
     }
     /// ... and the same numbers
@@ -1540,7 +1540,21 @@ impl Plan {
         Desk { lanes, rounds: vec![] }
     }
     /// The values for up to WIDE places: `give` gets each output's number and its lane.
-    pub fn run(&self, d: &mut Desk, vars: &[&[f64]], mut give: impl FnMut(usize, &[f64])) {
+    pub fn run(&self, d: &mut Desk, vars: &[&[f64]], give: impl FnMut(usize, &[f64])) {
+        self.steps::<false>(d, vars, give);
+    }
+    /// the values as the graphics card would work them out: every step is rounded to its 24 bits
+    pub fn as_card(&self, vars: &[&[f64]], out: &mut Vec<f64>) {
+        let (n, wide, from) = (vars[0].len(), self.flat.outs.len(), out.len());
+        out.resize(from + n * wide, 0.0);
+        let mut d = self.desk();
+        d.lanes.iter_mut().flatten().for_each(|x| *x = *x as f32 as f64);
+        for start in (0..n).step_by(WIDE) {
+            let part: Vec<&[f64]> = vars.iter().map(|v| &v[start..(start + WIDE).min(n)]).collect();
+            self.steps::<true>(&mut d, &part, |k, lane| lane.iter().enumerate().for_each(|(i, x)| out[from + (start + i) * wide + k] = *x));
+        }
+    }
+    fn steps<const CARD: bool>(&self, d: &mut Desk, vars: &[&[f64]], mut give: impl FnMut(usize, &[f64])) {
         let n = vars[0].len();
         debug_assert!(n <= WIDE);
         let f = &self.flat;
@@ -1663,6 +1677,9 @@ impl Plan {
                     }
                     d.rounds.pop();
                 }
+            }
+            if CARD && !matches!(op, Op::Begin(_) | Op::End(_)) {
+                d.lanes[to].iter_mut().for_each(|x| *x = *x as f32 as f64);
             }
             i += 1;
         }

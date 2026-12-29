@@ -21,8 +21,19 @@ pub struct Grid {
 }
 impl Grid {
     pub fn at(&self, x: i32, y: i32) -> P {
+        self.between(x as f64, y as f64)
+    }
+    /// How many pixels a view's left upper corner lies from where these are counted from, right and down; None: they don't fit that view.
+    pub fn away(&self, corner: P, unit: P, log: [bool; 2]) -> Option<P> {
+        if self.log != log || !(0..2).all(|k| (self.unit[k] / unit[k] - 1.0).abs() < 1e-9) {
+            return None;
+        }
+        let far = [0, 1].map(|k| { let (a, b) = (corner[k], self.from[k]); (if log[k] { (a / b).log10() } else { a - b }) * unit[k] * [1.0, -1.0][k] });
+        far.iter().all(|x| x.abs() < 1e8).then_some(far)
+    }
+    pub fn between(&self, x: f64, y: f64) -> P {
         let along = |from: f64, by: f64, log: bool| if log { from * 10f64.powf(by) } else { from + by };
-        [along(self.from[0], x as f64 / self.unit[0], self.log[0]), along(self.from[1], -(y as f64) / self.unit[1], self.log[1])]
+        [along(self.from[0], x / self.unit[0], self.log[0]), along(self.from[1], -y / self.unit[1], self.log[1])]
     }
 }
 

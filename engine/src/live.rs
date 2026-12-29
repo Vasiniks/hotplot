@@ -1,9 +1,12 @@
 //! Curves and areas in a window: a picture never waits for them. What they look like is worked out beside it, by other threads or (in a web page)
 //! a few milliseconds in every picture, and until that is done the last one is drawn moved and scaled as the paper is.
-use crate::curves::{Drawn, Kept, Task};
+use crate::areas::{Area, Program};
+use crate::curves::{Drawn, Kept, Maker, Task};
+use crate::flat::Plan;
 use crate::frame::{Shown, What};
 use crate::graph::Graph;
 use crate::scene::{Mesh, Style, View};
+use crate::tiles::Grid;
 use std::sync::Arc;
 use web_time::{Duration, Instant};
 
@@ -72,15 +75,61 @@ pub struct Item {
     /// the paper as it was in the last picture, and when it moved
     at: Option<(View, Instant)>,
     pub seen: u64,
+    /// what the card draws of it itself
+    pub card: Option<Card>,
+}
+
+/// an item that the card draws: here its form is only worked out for the mouse, once nothing about it changes anymore
+pub struct Card {
+    pub steps: Option<Maker>,
+    /// for each program the steps it was made of; None: they have no such form
+    pub programs: Vec<(Arc<Plan>, Option<Arc<Program>>)>,
+    pub grid: Grid,
+    pub areas: Vec<Arc<Area>>,
+    /// for each element the steps and the view that it was looked at with, and how much would have been wrong
+    pub wrong: Vec<(Arc<Plan>, View, f64)>,
+    /// a program is still being made
+    pub waits: bool,
+    /// it is drawn by the card now, and since when it looks like this
+    pub draws: bool,
+    since: Instant,
+    known: bool,
+}
+impl Default for Card {
+    fn default() -> Card {
+        Card { steps: None, programs: vec![], grid: Grid::default(), areas: vec![], wrong: vec![], waits: false, draws: false, since: Instant::now(), known: false }
+    }
 }
 
 impl Item {
+    /// the last picture isn't what it should be
+    pub fn behind(&self) -> bool {
+        match &self.card { Some(c) if c.draws => false, Some(c) if c.waits => true, _ => self.busy() || self.made.as_ref().is_some_and(|m| m.more > 0.0) }
+    }
+    /// its areas for this picture
+    pub fn on_card(&mut self, g: &mut Graph, i: usize, view: View, new: Vec<Arc<Area>>, left: &mut f64) {
+        let c = self.card.get_or_insert_default();
+        if !c.draws || c.areas.len() != new.len() || c.areas.iter().zip(&new).any(|(a, b)| !a.same(b)) {
+            (c.since, c.known) = (Instant::now(), false);
+        }
+        (c.areas, c.draws) = (new, true);
+        if c.since.elapsed() >= STILL && (!c.known || self.busy()) {
+            let c = self.card.as_mut().unwrap();
+            c.known = true;
+            // so that no more than can be seen is worked out
+            self.at = Some((view, c.since));
+            self.picture(g, i, view, left, &None, |_, _| None);
+        }
+    }
     /// something is still being worked out
     pub fn busy(&self) -> bool {
         self.running.is_some() || self.back.is_some()
     }
     /// it will be worked out once more, for a paper that stands still
     pub fn rough(&self) -> Option<Duration> {
+        if let Some(c) = self.card.as_ref().filter(|c| c.draws) {
+            return (!c.known).then(|| STILL.saturating_sub(c.since.elapsed()));
+        }
         let since = self.at.as_ref()?.1.elapsed();
         self.made.as_ref().filter(|m| m.more > 0.0 && !self.busy()).map(|_| STILL.saturating_sub(since))
     }
@@ -172,7 +221,7 @@ impl Item {
             }
             // a paper that has just moved goes on moving
             g.more = if self.at.as_ref().unwrap().1.elapsed() < STILL && self.made.as_ref().is_some_and(|m| m.view != view || m.more > 0.0) { MORE } else { 0.0 };
-            g.tasks.remove(&i);
+            // if somebody else asked before, it is there already
             g.show(i);
             let more = g.more;
             let task = g.tasks.remove(&i);

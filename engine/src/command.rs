@@ -40,6 +40,12 @@ fn command() -> Result<(), String> {
         Some("joined") => maths::JOINED.store(true, std::sync::atomic::Ordering::Relaxed),
         _ => return Err("--names is index or joined".into()),
     }
+    let areas = option("--areas");
+    match areas.as_deref() {
+        None | Some("card") => {}
+        Some("processor") => crate::areas::ON.store(false, std::sync::atomic::Ordering::Relaxed),
+        _ => return Err("--areas is card or processor".into()),
+    }
     let scale = option("--scale").map(|s| s.parse().ok().filter(|s| (0.5..=4.0).contains(s)).ok_or("--scale is written 1.25")).transpose()?;
     // "yes" or "no" behind it; alone it is yes
     let panel = args.iter().position(|a| a == "--panel").map(|i| {
@@ -102,7 +108,7 @@ fn command() -> Result<(), String> {
                 std::fs::write(&file, state.to_string()).map_err(|e| format!("{file}: {e}"))?;
             }
             if let Some(file) = picture {
-                window::shot(&mut g, &folder, &file, scale.unwrap_or(1.0), 0, &[])?;
+                window::shot(&mut g, &folder, &file, scale.unwrap_or(1.0), 0, &[], areas.is_some())?;
             }
             if !same {
                 std::process::exit(1);
@@ -113,7 +119,7 @@ fn command() -> Result<(), String> {
             window::run(&mut g, &json, window::Options { folder, seconds, script, shot: picture, panel: panel.unwrap_or(true), file: Some(file.into()) }, asked)?;
         }
         "shot" if panel == Some(true) => window::shot_of_window(&mut g, &json, &folder, rest.first().ok_or("shot wants a file: shot graph.json picture.png")?, window, scale.unwrap_or(1.0), &script(clicks)?)?,
-        "shot" => window::shot(&mut g, &folder, rest.first().ok_or("shot wants a file: shot graph.json picture.png")?, scale.unwrap_or(1.0), runs.unwrap_or(0), mouse.as_ref().and_then(|m| m.as_array()).map_or(&[][..], |m| m))?,
+        "shot" => window::shot(&mut g, &folder, rest.first().ok_or("shot wants a file: shot graph.json picture.png")?, scale.unwrap_or(1.0), runs.unwrap_or(0), mouse.as_ref().and_then(|m| m.as_array()).map_or(&[][..], |m| m), areas.is_some())?,
         "smooth" => window::smooth(&mut g, &folder, scale.unwrap_or(1.0), runs.unwrap_or(120))?,
         "bench" => {
             let file = rest.first().ok_or("bench wants a script: bench graph.json script.json")?;
