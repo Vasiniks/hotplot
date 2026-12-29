@@ -10,29 +10,30 @@ if (pictures) mkdirSync(pictures, { recursive: true });
 const b = await start(), { page } = b;
 let f;
 const picture = async name => { if (pictures) await page.screenshot({ path: join(pictures, `${name}.png`) }); };
-const until = async (look, want, what) => {
+const until = async (look, want, what, ms = 8000) => {
   let got;
-  for (const end = Date.now() + 8000; Date.now() < end; await sleep(80)) { got = await look(); if (want instanceof RegExp ? want.test(got) : got === want) return got; }
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(80)) { got = await look(); if (want instanceof RegExp ? want.test(got) : got === want) return got; }
   assert.fail(`${what}: ${JSON.stringify(got)} instead of ${want}`);
 };
 const sync = () => f.locator('#sync').textContent();
 const latex = id => page.evaluate(id => Calc.getState().expressions.list.find(e => e.id === id)?.latex ?? null, id);
-const text = () => b.real().evaluate(() => window.hotplot.text());
+// (async: while the editor is being made anew there is no frame to ask)
+const text = async () => b.real().evaluate(() => window.hotplot.text());
 const button = name => page.getByRole('button', { name, exact: true });
 const write = async t => { await b.real().evaluate(t => window.hotplot.write(t), t); };
 const put = async (line, column) => { await b.real().evaluate(([l, c]) => window.hotplot.put(l, c), [line, column]); };
 const engine = () => page.frames().find(x => /engine\.html$/.test(x.url()));
 
-// ---- films: a point at (a+s-3, 2), of a graph 20 wide and 11.25 high
-const moving = (playing = false) => ({ version: 11, graph: { viewport: { xmin: -10, xmax: 10, ymin: -5.625, ymax: 5.625 } }, expressions: {
+// ---- films: a point at (a+s-3, 2), of a graph 20 wide and 11.25 high; a goes on by one in so many ms
+const moving = (playing = false, slow = 100) => ({ version: 11, graph: { viewport: { xmin: -10, xmax: 10, ymin: -5.625, ymax: 5.625 } }, expressions: {
   list: [['a=0'], ['s=0', { slider: { hardMin: true, hardMax: true, min: '-5', max: '5', step: '1' } }], ['\\left(a+s-3,2\\right)', { color: '#2d70b3', pointSize: '40' }], ['g_{o}=a\\to a+1']].map(([latex, more], k) => ({ type: 'expression', id: `m${k + 1}`, color: '#c74440', latex, ...more })),
-  ticker: { handlerLatex: 'a\\to a+\\frac{\\operatorname{dt}}{100}', minStepLatex: '10', open: true, playing } } });
+  ticker: { handlerLatex: `a\\to a+\\frac{\\operatorname{dt}}{${slow}}`, minStepLatex: '10', open: true, playing } } });
 const inEngine = async graph => { await page.evaluate(g => Calc.setState(g), graph); await sleep(600); await button('Engine').click(); await page.waitForFunction(() => document.documentElement.classList.contains('hotplot-running')); };
 const outOfEngine = async () => { await button('Engine').click(); await page.waitForFunction(() => !document.querySelector('.hotplot-engine')); };
 const film = id => engine().locator(`#film-${id}`);
 /** the height goes along with the width until it is written itself: first one, then the other */
 const sized = async (w, h) => { await film('width').fill(String(w)); await film('width').press('Tab'); await film('height').fill(String(h)); await film('height').press('Tab'); };
-const taken = (n, what) => until(() => film('sum').textContent(), new RegExp(`^${n} frames?, `), what);
+const taken = (n, what, ms) => until(() => film('sum').textContent(), new RegExp(`^${n} frames?, `), what, ms);
 const TYPES = { mp4: 'video/mp4', webm: 'video/webm', gif: 'image/gif', apng: 'image/png', webp: 'image/webp', png: 'image/png' };
 const saved = async kind => {
   await film('kind').selectOption(kind);
@@ -295,8 +296,6 @@ const tests = {
     await button('Engine').click(); await page.waitForFunction(() => !document.querySelector('.hotplot-engine'));
     const raw = await page.evaluate(() => Calc.getState().expressions.list.find(e => e.id === 'raw'));
     assert.ok(Math.abs(raw.width - 12) < 0.3, `Desmos has it too: ${raw.width}`); assert.equal(raw.image_url, png);
-    // the browser says what it refused
-    b.log.splice(0, b.log.length, ...b.log.filter(l => !/https:\/\/(ours|closed)\.test\//.test(l)));
   },
   async 'a film of the running graph'() {
     await inEngine(moving());
@@ -346,7 +345,8 @@ const tests = {
   },
   async 'frames by hand, larger than the window; until stopped; cancelled'() {
     const called = await page.evaluate(() => { const was = document.title; document.title = 'Ball: 1/2 | Desmos'; return was; });
-    await inEngine(moving(true));
+    // slowly: without a graphics card such a large frame takes a second, and the point shall be on both
+    await inEngine(moving(true, 1000));
     await engine().getByRole('button', { name: 'Video' }).click();
     assert.equal(await film('name').inputValue(), 'Ball 1 2', 'the title of the graph'); await page.evaluate(t => { document.title = t; }, called);
     await film('from').selectOption('hand'); await sized(2560, 1440);
@@ -358,11 +358,11 @@ const tests = {
     assert.match(names.join(), /^(.+)-0001\.png,\1-0002\.png$/);
     const two = await Promise.all(names.map(n => decode(page, files[n], 'image/png')));
     assert.deepEqual([two[0].width, two[0].height], [2560, 1440]);
-    const moved = (two[1].places[0][0] - two[0].places[0][0]) * 20; assert.ok(moved > 1, `the graph went on: ${moved}`);
+    const moved = (two[1].places[0][0] - two[0].places[0][0]) * 20; assert.ok(moved > 0.1, `the graph went on: ${moved}`);
     const one = await saved('png'); assert.match(one.name, /\.png$/); assert.deepEqual((await decode(page, one.path, 'image/png')).places, two[1].places, 'the chosen frame');
     await film('clear').click();
-    // too large for H.264: it says so and offers another
-    await sized(9000, 5000); await film('take').click(); await taken(1, 'a very large one');
+    // too large for H.264, not for WebGL without a graphics card: it says so and offers another
+    await sized(8000, 5000); await film('take').click(); await taken(1, 'a very large one', 30000);
     await until(() => film('why').textContent(), /can’t write MP4/, 'no MP4 in this size'); assert.ok(await film('kind').locator('option[value=mp4]').isDisabled()); assert.notEqual(await film('kind').inputValue(), 'mp4');
     await film('clear').click();
     // the ticker, until it is stopped
@@ -405,9 +405,11 @@ try {
     if (!name.includes(only)) continue;
     const from = Date.now();
     try { await work(); console.log(`PASS ${name} (${((Date.now() - from) / 1000).toFixed(1)} s)`); }
-    catch (e) { failed++; console.log(`FAIL ${name}: ${e.message.slice(0, 700)}`); await picture(`failed ${name}`.replace(/[^\w ]+/g, '')); await page.keyboard.press('Escape'); if (await page.locator('.hotplot-engine').count()) await button('Engine').click(); }
+    catch (e) { failed++; console.log(`FAIL ${name}: ${e.message.slice(0, 700)}`); await picture(`failed ${name}`.replace(/[^\w ]+/g, '')); await page.keyboard.press('Escape'); if (await page.locator('.hotplot-engine').count()) await button('Engine').click(); await b.open(); f = await b.editor(); }
   }
 } catch (e) { failed++; console.log(`FAIL at the start: ${e.message}`); await picture('failed start'); }
+// the browser says which pictures it refused, and says it again whenever a frame of the extension opens
+b.log.splice(0, b.log.length, ...b.log.filter(l => !/https:\/\/(ours|closed)\.test\//.test(l)));
 if (b.log.length) { failed++; console.log(`FAIL errors in the browser:\n${[...new Set(b.log)].join('\n').slice(0, 3000)}`); }
 await b.close();
 console.log(failed ? `${failed} FAILED` : 'ALL PASSED');
