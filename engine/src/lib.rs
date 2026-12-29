@@ -21,6 +21,7 @@ mod frame;
 mod glyphs;
 mod gpu;
 mod graph;
+mod grips;
 mod icons;
 mod interest;
 #[allow(dead_code)] // the window has to show it

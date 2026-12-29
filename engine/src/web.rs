@@ -168,6 +168,13 @@ pub struct Engine {
     shared: Rc<Shared>,
 }
 
+/// Who is asked for a picture of the web that this page can't have, before `start`: a function that gets the address and promises an ImageBitmap, or null.
+/// For a page inside of another one that may have it
+#[wasm_bindgen]
+pub fn pictures_from(f: Option<js_sys::Function>) {
+    crate::pictures::from(f);
+}
+
 /// Shows a graph on a canvas, whose size the page's style decides, and takes its mouse and keys. `options`, as JSON, all of them optional:
 /// `list` (true): with the list of the items; `buttons` (true): without the list there are still those at the right edge, else really only the paper; `playing`: whether the ticker runs, else as the graph says; `names`: "index" or "joined"; `name`: of the file when it is saved
 #[wasm_bindgen]
@@ -584,6 +591,7 @@ impl Page {
         }
         let _ = focus(&self.keys);
         let (x, y) = self.place(e);
+        self.stage.desk.finger(touch);
         self.stage.desk.shift(&mut self.g, e.shift_key());
         if !touch {
             self.go_to(x, y);

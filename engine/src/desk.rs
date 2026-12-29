@@ -891,7 +891,7 @@ impl Desk {
                 match self.hand.held() {
                     // nothing there
                     Touch::Paper => self.choose(None),
-                    Touch::Curve => {
+                    Touch::Item => {
                         let chosen = id(self, self.hand.chosen().map(|i| if i < g.listed { i } else { g.items[i].json["table"].as_u64().unwrap_or(0) as usize }));
                         if let Some(i) = chosen.as_ref().and_then(|c| self.doc.find(c)).filter(|_| chosen != self.panel.ui.chosen) { self.panel.show(i) }
                         self.choose(chosen);
@@ -1039,7 +1039,10 @@ impl Desk {
         match std::mem::replace(&mut self.held, Held::Nothing) {
             Held::Paper => {
                 let did = self.hand.release(g, self.on_paper(at), self.shift);
-                self.dragged = false;
+                if std::mem::replace(&mut self.dragged, false) {
+                    // who asked to be told of changes hears where it stands now
+                    self.doc.version += 1;
+                }
                 self.again = true;
                 self.follow(g, did).1
             }
@@ -1078,6 +1081,18 @@ impl Desk {
         let left = self.panel.paper(self.window, self.scale).0 as f64;
         [((x - left) / self.scale).floor(), (y / self.scale).floor()]
     }
+    /// formulas that the mouse wrote in the graph are in the document too
+    fn typed(&mut self, g: &Graph, all: Vec<crate::grips::Rewritten>) {
+        for (i, key, text) in all {
+            if key == "latex" {
+                // an older value of that name would be written over it
+                self.doc.sync(g);
+            }
+            self.doc.put(i, &[key], text.into());
+            self.panel.again(i);
+        }
+        self.again = true;
+    }
     /// what `Hand` says is to be done
     fn follow(&mut self, g: &mut Graph, did: Did) -> (Cursor, Option<Done>) {
         if let Some(v) = did.view {
@@ -1087,8 +1102,15 @@ impl Desk {
             if !std::mem::replace(&mut self.dragged, true) {
                 self.doc.begin("");
             }
-            g.drag(i, to);
-            self.again = true;
+            let typed = g.drag(i, to);
+            self.typed(g, typed);
+        }
+        if let Some((grip, to)) = did.pull {
+            if !std::mem::replace(&mut self.dragged, true) {
+                self.doc.begin("");
+            }
+            let typed = g.pull(grip, to);
+            self.typed(g, typed);
         }
         let done = did.act.map(|(i, k)| self.clicked(g, |g| g.click_on(i, k)));
         let cursor = match did.cursor {
@@ -1110,6 +1132,8 @@ impl Desk {
     /// before the graph is drawn: what the mouse shows on it
     pub fn marks(&mut self, g: &mut Graph, scene: &mut crate::scene::Scene) {
         self.know_chosen();
+        let failed = &self.panel.ui.failed;
+        self.hand.missing = if failed.is_empty() { vec![] } else { (0..g.items.len()).filter(|&i| g.items[i].kind == crate::graph::Kind::Image && g.items[i].json["image_url"].as_str().is_some_and(|u| failed.contains(u))).collect() };
         scene.marks = self.hand.marks(g);
         scene.exports = self.panel.tab;
     }
@@ -1123,6 +1147,11 @@ impl Desk {
             self.panel.touch();
             self.again = true;
         }
+    }
+    /// a finger is less exact than a mouse
+    #[cfg(target_arch = "wasm32")]
+    pub fn finger(&mut self, on: bool) {
+        self.hand.finger = on;
     }
     /// the shift key goes down or up
     pub fn shift(&mut self, g: &mut Graph, down: bool) {
@@ -2781,6 +2810,91 @@ mod tests {
         d.wait(&mut g, 400.0);
         drag(&mut d, &mut g, at, (2.5, 2.5));
         assert!((g.viewport[0] + 10.04).abs() < 1e-9, "{:?}", g.viewport);
+    }
+
+    fn tap(d: &mut Desk, g: &mut Graph, x: f64, y: f64) {
+        let at = seen(d, g, x, y);
+        d.move_to(g, at.0, at.1);
+        d.press(g);
+        d.release(g);
+    }
+    /// a picture of 4 x 3 at (1,2), and one of a list
+    fn pictures(more: &[&str]) -> Json {
+        let mut list = json!([{ "type": "image", "id": "p", "image_url": "data:,", "center": "\\left(1,2\\right)", "width": "4", "height": "3" }, { "type": "image", "id": "l", "image_url": "data:,", "center": "[(-5,2),(-5,-3)]", "width": "c", "height": "2" }]);
+        list.as_array_mut().unwrap().extend(formulas(more).as_array().unwrap().clone());
+        list
+    }
+    /// what is done to a picture with the mouse stands in the document, one step back for each time
+    #[test]
+    fn a_picture_is_chosen_moved_and_stretched() {
+        for (panel, scale) in [(true, 1.0), (true, 1.5), (false, 1.25)] {
+            let mut g = graph(pictures(&["c=2"]), json!({}));
+            let mut d = desk(&mut g, panel, scale);
+            let field = |d: &Desk, key: &str| d.doc.json()["expressions"]["list"][0][key].as_str().unwrap().to_string();
+            let chosen = |d: &mut Desk, g: &mut Graph| { let _ = d.hand.marks(g); d.hand.chosen() };
+            tap(&mut d, &mut g, 2.0, 2.5);
+            assert_eq!(chosen(&mut d, &mut g), Some(0));
+            if panel { assert_eq!(d.panel.ui.chosen.as_deref(), Some("p")) }
+            assert_eq!(d.doc.can(), (false, false), "choosing changes nothing");
+            let seen_first = d.doc.version;
+            let at = seen(&d, &g, 1.0, 2.0);
+            drag(&mut d, &mut g, at, (50.0 * scale, 100.0 * scale));
+            assert_eq!(field(&d, "center"), "\\left(2,0\\right)");
+            assert!(d.doc.version > seen_first, "whoever listens is told");
+            let at = seen(&d, &g, 4.0, 0.0);
+            drag(&mut d, &mut g, at, (50.0 * scale, 30.0 * scale));
+            assert_eq!([field(&d, "width"), field(&d, "height")], ["6", "3"]);
+            let at = seen(&d, &g, 5.0, 1.5);
+            drag(&mut d, &mut g, at, (-100.0 * scale, 50.0 * scale));
+            assert_eq!([field(&d, "width"), field(&d, "height")], ["2", "1"]);
+            for (center, width, height) in [("\\left(2,0\\right)", "6", "3"), ("\\left(2,0\\right)", "4", "3"), ("\\left(1,2\\right)", "4", "3")] {
+                d.act(&mut g, Act::Undo);
+                assert_eq!([field(&d, "center"), field(&d, "width"), field(&d, "height")], [center, width, height]);
+            }
+            assert_eq!(d.doc.can(), (false, true));
+            d.act(&mut g, Act::Redo);
+            assert_eq!(field(&d, "center"), "\\left(2,0\\right)");
+            // one of a list has no handles, and on its middle the paper is taken hold of; that begins with the third event
+            tap(&mut d, &mut g, -5.0, 2.0);
+            assert_eq!(chosen(&mut d, &mut g), Some(1));
+            let at = seen(&d, &g, -5.0, 2.0);
+            drag(&mut d, &mut g, at, (40.0 * scale, 0.0));
+            assert!((g.viewport[0] + 10.4).abs() < 1e-9 && value(&mut g, "c") == 2.0, "{:?}", g.viewport);
+            tap(&mut d, &mut g, 8.0, 5.0);
+            assert_eq!(chosen(&mut d, &mut g), None);
+        }
+    }
+    #[test]
+    fn keys_for_a_chosen_picture() {
+        for (key, left, chosen) in [(Key::Delete, 1, None), (Key::Back, 1, None), (Key::Escape, 2, None)] {
+            let mut g = graph(pictures(&[]), json!({}));
+            let mut d = desk(&mut g, true, 1.0);
+            tap(&mut d, &mut g, 2.0, 2.5);
+            assert_eq!(d.panel.ui.chosen.as_deref(), Some("p"));
+            d.key(&mut g, key, Mods::default());
+            assert_eq!((d.doc.list.len(), d.panel.ui.chosen.as_deref()), (left, chosen));
+        }
+    }
+    /// a name that is written and a number beside it that was typed; a click action takes the picture instead
+    #[test]
+    fn what_a_picture_hangs_on() {
+        let mut list = pictures(&["a=1", "c=2"]);
+        list[0]["center"] = json!("\\left(2a-1,2\\right)");
+        let mut g = graph(list, json!({ "userLockedViewport": true }));
+        let mut d = desk(&mut g, true, 1.0);
+        tap(&mut d, &mut g, 2.0, 2.5);
+        let at = seen(&d, &g, 1.0, 2.0);
+        drag(&mut d, &mut g, at, (100.0, 100.0));
+        d.doc.sync(&g);
+        let list = d.doc.json()["expressions"]["list"].clone();
+        assert_eq!((list[0]["center"].as_str(), list[2]["latex"].as_str()), (Some("\\left(2a-1,0\\right)"), Some("a=2")));
+        // one that can't be had is not there for the mouse
+        d.choose(None);
+        d.panel.ui.failed.insert("data:,".into());
+        let scene = &mut crate::scene::Scene::new(&g, (vec![[None; 3]; g.items.len()], vec![]), 1.0);
+        d.marks(&mut g, scene);
+        tap(&mut d, &mut g, 4.0, 0.5);
+        assert_eq!(d.panel.ui.chosen, None);
     }
 
     #[test]

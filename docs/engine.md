@@ -148,6 +148,7 @@ doesn't list (`hotplot`'s hidden functions), statistics and chances (`quantile`,
 | `gpu.rs`, `shader.wgsl`, `window.rs`, `pictures.rs` | the graphics card (wgpu), the window (winit), downloads |
 | `desk.rs` | what the mouse and the keys do in the window; knows nothing of winit, so the tests can use it |
 | `mouse.rs`, `interest.rs`, `labels.rs` | the mouse on the graph; points of interest; labels and boxes with coordinates |
+| `grips.rs` | the handles of a chosen picture, and which numbers a drag writes ([paper.md](engine/paper.md#pictures-in-the-hand)) |
 | `panel.rs` | the list: which rows are seen, the bar above them, what a click meets |
 | `rows.rs`, `below.rs`, `models.rs` | one row; what stands below a formula, and a table's regression; the ready-made kinds of regressions |
 | `menus.rs` | the menus, the settings, the ticker's row, the search |
@@ -206,6 +207,7 @@ The tools need Playwright's Chromium and one browser at a time.
 | `reference.mjs graph.json ref.json` | asks Desmos for every formula of a graph: definitions, parts of pictures, what each click and the ticker would set |
 | `record.mjs graph.json script.json run.json` | plays a script in Desmos: what each click hit, what each step wrote, all values at each `save` |
 | `compare.mjs graph.json ref.json`, `compare.mjs graph.json run.json --run` | the engine beside it. Numbers drawn by chance are taken from Desmos, so that all that is computed from them is checked too |
+| `pictures.mjs` | what Desmos writes when pictures are chosen, moved and stretched, its frames and handles: `pictures.json` |
 | `drawn.mjs` | the places, sizes, angles, opacities, masks and order of the pictures Desmos hands to its canvas, beside `frame` |
 | `looks.mjs`, `keys.mjs`, `presses.mjs`, `keypad.mjs` | where Desmos puts the letters of formulas; formula and cursor after every key and mouse press; the keypad's buttons: the tests `looks.json`, `keys.json`, `presses.json`, `keypad.json` |
 | `look.mjs graph.json out --raw` | a screenshot of Desmos and every call to its canvas |

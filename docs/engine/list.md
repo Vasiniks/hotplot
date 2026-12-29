@@ -41,7 +41,7 @@ seen and looked at, without such a test.
 | mistakes | a triangle, its words when the mouse is on it | there, compared |
 | folders | caret, line beside what is in it, press in the gutter hides all | there, compared |
 | notes | words with links | there |
-| pictures | a row with the picture, its name, fields for place, size, angle, opacity | there |
+| pictures | a row with the picture, its name, fields for place, size, angle, opacity; "Failed to load image. Retry." when it can't be had | there |
 | only rows in sight are laid out | | there |
 | the search | only by Ctrl+F: a formula field; finds formulas, notes, titles, labels, cells | there, compared with 20 searches |
 | edit mode (gear) | copy, make a table, delete, Delete All | there, compared |

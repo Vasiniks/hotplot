@@ -283,6 +283,9 @@ impl Scene {
                 }
             }
             g.shown[i] = Some(shown);
+            if self.marks.chosen == Some(i) && g.items[i].kind == Kind::Image && self.pictures[i][0].is_some() {
+                self.grips(g, i, &view, sheet);
+            }
         }
         if !paper_done {
             self.paper(g, sheet);
@@ -311,6 +314,22 @@ impl Scene {
                     k.3 = 0;
                 }
             }
+        }
+    }
+
+    /// around a chosen picture: its frame, and what it can be moved and stretched by
+    fn grips(&mut self, g: &mut Graph, i: usize, v: &View, sheet: &mut Sheet) {
+        let Some(What::Pictures(places, _)) = g.shown[i].as_ref().map(|s| &s.what) else { return };
+        for p in places {
+            let (s, c) = p.angle.sin_cos();
+            let corners = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)].map(|(a, b)| { let (a, b) = (a * p.width, b * p.height); v.at(p.x + a * c - b * s, p.y + a * s + b * c) });
+            self.line(&[corners.to_vec()], true, (3.0 * self.scale) as f32, sheet, [0x69 as f32 / 255.0, 0x93 as f32 / 255.0, 0xc7 as f32 / 255.0, 1.0]);
+        }
+        let blue = [0x2d as f32 / 255.0, 0x70 as f32 / 255.0, 0xb3 as f32 / 255.0, 1.0];
+        for (h, p) in g.grips(i) {
+            let [dot, around] = self.marks.grip(h).map(|r| (r * self.look.dots() * self.scale) as f32);
+            self.disc(v.at(p[0], p[1]), around, sheet, faint(blue, 0.35));
+            self.disc(v.at(p[0], p[1]), dot, sheet, blue);
         }
     }
 
@@ -366,7 +385,7 @@ impl Scene {
 
     fn picture(&mut self, v: &View, sheet: &mut Sheet, picture: usize, p: &Place, mask: Option<&Corners>) {
         let a = p.opacity.clamp(0.0, 1.0) as f32;
-        if !(a > 0.0) {
+        if !(a > 0.0) || p.width == 0.0 || p.height == 0.0 {
             return;
         }
         let ([x, y], w, h) = (v.at(p.x, p.y), p.width, p.height);
@@ -675,7 +694,7 @@ impl Scene {
         let (size, opacity) = (self.number(g, i, "pointSize", 8.0), self.number(g, i, "pointOpacity", 1.0));
         let holds = g.holds(i).is_some();
         let lit = self.marks.over.filter(|o| o.0 == i).map(|o| (o.1, o.2));
-        let grown = self.marks.grown.iter().find(|p| p.0 == i).map_or(0.0, |p| p.1);
+        let grown = self.marks.grown((i, None));
         self.spots(all, holds, &style, (lit, grown), color, size, opacity, v, sheet);
     }
     fn spots(&mut self, all: &[(u32, [f64; 2])], holds: bool, style: &str, (lit, grown): (Option<(u32, bool)>, f64), color: impl Fn(usize) -> [f32; 4], size: Many, opacity: Many, v: &View, sheet: &mut Sheet) {

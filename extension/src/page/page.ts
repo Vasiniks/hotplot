@@ -202,6 +202,7 @@ class Page {
     if (m.type === 'state') { this.last = m.graph; this.asked.get(m.turn)?.done(m.graph); this.asked.delete(m.turn); }
     else if (m.type === 'edited') { this.last = m.graph; this.editor?.say({ type: 'edited', graph: m.graph, selected: null }); }
     else if (m.type === 'save') void this.save();
+    else if (m.type === 'picture') void picture(m.url).then(p => this.engine?.say({ type: 'picture', turn: m.turn, picture: p }));
     else if (m.type === 'stats') this.editor?.say({ type: 'engine', on: true, stats: `${m.tick.toFixed(m.tick < 1 ? 2 : 1)} ms per tick` });
     else if (m.type === 'started') { this.engineButton.disabled = false; this.all.classList.add('hotplot-running'); }
     else if (m.type === 'values') this.editor?.say(m);
@@ -240,6 +241,16 @@ class Page {
     s.addEventListener('dblclick', () => put(0.42));
     s.addEventListener('keydown', e => { const by = { ArrowLeft: -0.02, ArrowRight: 0.02 }[e.key]; if (by) { e.preventDefault(); put(this.share + by); } });
   }
+}
+
+/** a picture as Desmos itself gets it */
+async function picture(url: string) {
+  const e = new Image();
+  e.crossOrigin = 'anonymous'; e.src = url;
+  try {
+    await e.decode();
+    return await createImageBitmap(e, { resizeWidth: e.naturalWidth, resizeHeight: e.naturalHeight });
+  } catch { return null; }
 }
 
 function button(text: string, title: string, press: () => void) {

@@ -29,6 +29,7 @@ export type ToEngine =
   | { type: 'list'; on: boolean }
   | { type: 'state'; turn: number }
   | { type: 'values'; ids: string[] }
+  | { type: 'picture'; turn: number; picture: ImageBitmap | null }
   | { type: 'stop'; turn: number };
 
 export type FromEngine =
@@ -38,6 +39,7 @@ export type FromEngine =
   | { type: 'values'; values: Record<string, Shown> }
   | { type: 'state'; turn: number; graph: Graph }
   | { type: 'edited'; graph: Graph }
+  | { type: 'picture'; turn: number; url: string }                                    // one that only the page may have: some servers allow desmos.com alone
   | { type: 'save' }
   | { type: 'stats'; frame: number; tick: number };
 

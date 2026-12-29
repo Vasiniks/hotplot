@@ -65,7 +65,7 @@ impl Pictures {
         let mut small = vec![];
         let here: Vec<(String, Result<Picture, String>)> = urls.iter().cloned().zip(crate::pictures::all(&urls, &self.folder)).collect();
         for (url, p) in here.into_iter().chain(come) {
-            let at = match p.and_then(|p| gpu.add_picture(&p).map(|_| p)) {
+            let at = match p.map(|p| p.within(gpu.device.limits().max_texture_dimension_2d)).and_then(|p| gpu.add_picture(&p).map(|_| p)) {
                 Ok(p) => {
                     self.sizes.push((p.width, p.height));
                     if desk.is_some() {

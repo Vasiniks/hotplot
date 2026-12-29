@@ -127,7 +127,7 @@ pub struct Graph {
     floor: usize,
     /// names whose kind an action has changed (a list that became empty ...): what hangs on them is compiled for each combination once
     varying: Vec<Name>,
-    compiled: HashMap<(Name, u64), (Option<Rc<Code>>, Ty, Option<Error>)>,
+    pub compiled: HashMap<(Name, u64), (Option<Rc<Code>>, Ty, Option<Error>)>,
     /// who reads a name, and everything that hangs on it
     readers: Vec<Vec<Name>>,
     pub below: HashMap<Name, HashSet<Name>>,

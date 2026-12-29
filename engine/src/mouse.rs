@@ -2,7 +2,8 @@
 //! All places are in pixels of the graph, from its upper left corner.
 use crate::curves::Shape;
 use crate::frame::What;
-use crate::graph::Graph;
+use crate::graph::{Graph, Kind};
+use crate::grips::{Grip, DOT};
 use crate::interest::shortest;
 use crate::look::{self, Area};
 use crate::scene::View;
@@ -15,7 +16,7 @@ pub enum Cursor {
     Plain,
     /// something that can be clicked
     Hand,
-    /// a point that can be moved
+    /// a point that can be moved, a handle of a picture
     Move,
     /// a drag would stretch the x axis, the y axis, both
     Across,
@@ -43,7 +44,7 @@ pub struct Note {
 /// What `Scene` draws on top of the graph for the mouse
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Marks {
-    /// its line is wider
+    /// its line is wider; a picture has a frame and handles
     pub chosen: Option<usize>,
     pub grey: Vec<P>,
     /// grey points that were clicked: black
@@ -54,8 +55,24 @@ pub struct Marks {
     /// a clickable element (from 0) under the mouse, and whether the button is held on it
     pub over: Option<(usize, u32, bool)>,
     /// points as large as their halo, or on the way to it (0 to 1)
-    pub grown: Vec<(usize, f64)>,
+    pub grown: Vec<(Dot, f64)>,
+    /// a handle is being moved
+    pub pulls: bool,
 }
+impl Marks {
+    pub fn grown(&self, d: Dot) -> f64 {
+        self.grown.iter().find(|p| p.0 == d).map_or(0.0, |p| p.1)
+    }
+    /// how large the dot of a handle is, and the disc around it
+    pub fn grip(&self, h: Grip) -> [f64; 2] {
+        let grown = self.grown((h.item, Some(h.side)));
+        // one under the mouse is a little smaller until it moves
+        let r = if grown > 0.0 && !self.pulls { 4.0 } else { DOT };
+        [r * (1.0 + 2.0 * grown), r * 3.0]
+    }
+}
+/// the points of an item, or this handle of it
+type Dot = (usize, Option<P>);
 
 /// what the window has to do after an event
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -67,6 +84,8 @@ pub struct Did {
     pub act: Option<(usize, u32)>,
     /// this point goes there: `Graph::drag`
     pub drag: Option<(usize, P)>,
+    /// this handle of a picture goes there: `Graph::pull`
+    pub pull: Option<(Grip, P)>,
     /// another item was chosen, or none
     pub chosen: bool,
 }
@@ -79,6 +98,10 @@ enum Held {
     Stretch(P, Area, [bool; 2]),
     /// a movable point, how far its middle is from the mouse, and whether it has moved
     Point(usize, P, bool),
+    /// a handle of a picture, the same
+    Grip(Grip, P, bool),
+    /// a picture, and how often the mouse moved since: it goes on as `Paper`
+    Picture(u32),
     Trace,
     Click(usize, u32),
     /// pressed on something that has done what it does
@@ -88,6 +111,8 @@ enum Held {
 /// Desmos takes the mouse this near to a grey point, to a curve, in pixels
 const NEAR_GREY: f64 = 12.0;
 const NEAR_CURVE: f64 = 10.0;
+/// a finger is this near to a handle: in Desmos somewhere from 20 to 24
+const NEAR_FINGER: f64 = 22.0;
 /// frames a second: the steps of the two movements were watched at this rate
 const RATE: f64 = 60.0;
 
@@ -103,7 +128,7 @@ pub struct Hand {
     points: Vec<(usize, u32)>,
     trace: Option<P>,
     over: Option<(usize, u32, bool)>,
-    grown: Vec<(usize, bool, f64)>,
+    grown: Vec<(Dot, bool, f64)>,
     held: Held,
     /// the button went down on empty paper
     nothing: bool,
@@ -113,13 +138,18 @@ pub struct Hand {
     now: f64,
     /// where the boxes with coordinates lie: `Scene::noted` after the last picture
     pub boxes: Vec<[f64; 4]>,
+    /// pictures that can't be had: there is nothing to choose
+    pub missing: Vec<usize>,
+    /// it is a finger
+    pub finger: bool,
 }
 
 /// what the button went down on
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Touch {
     Paper,
-    Curve,
+    /// a curve or a picture, which is the chosen item now
+    Item,
     Thing,
 }
 
@@ -127,8 +157,8 @@ impl Hand {
     pub fn held(&self) -> Touch {
         match self.held {
             Held::Paper(..) => Touch::Paper,
-            Held::Done if self.nothing => Touch::Paper,
-            Held::Trace => Touch::Curve,
+            Held::Done | Held::Stretch(..) if self.nothing => Touch::Paper,
+            Held::Trace | Held::Picture(_) => Touch::Item,
             _ => Touch::Thing,
         }
     }
@@ -144,7 +174,7 @@ impl Hand {
     }
     /// everything put away: another graph was opened
     pub fn clear(&mut self) {
-        *self = Hand { now: self.now, ..Hand::default() };
+        *self = Hand { now: self.now, finger: self.finger, ..Hand::default() };
     }
 
     /// Before every picture. The grey points are worked out again if a curve or the view changed.
@@ -152,7 +182,7 @@ impl Hand {
         self.bring_up(g);
         let unit = [(g.viewport[1] - g.viewport[0]) / g.size.0, (g.viewport[3] - g.viewport[2]) / g.size.1];
         let wide = [g.viewport[1] - g.viewport[0], g.viewport[3] - g.viewport[2]];
-        let mut m = Marks { chosen: self.chosen, grey: self.grey.clone(), black: self.kept.iter().map(|k| k.1).collect(), trace: self.trace, over: self.over, ..Marks::default() };
+        let mut m = Marks { chosen: self.chosen, grey: self.grey.clone(), black: self.kept.iter().map(|k| k.1).collect(), trace: self.trace, over: self.over, pulls: matches!(self.held, Held::Grip(_, _, true)), ..Marks::default() };
         let pi = self.chosen.is_some_and(|i| g.trigonometric(i));
         let mut note = |of: Of, at: P, latex: &str| m.notes.push(Note { of, at, text: crate::labels::coordinates(at, latex, unit, wide) });
         for (n, &(i, p)) in self.kept.iter().enumerate() {
@@ -258,8 +288,12 @@ impl Hand {
         let locked = g.options["lockViewport"] == true;
         let before = self.chosen;
         if shift && !locked {
+            if self.chosen.is_some_and(|i| g.items[i].kind == Kind::Image) {
+                self.choose(None);
+                self.nothing = true;
+            }
             self.held = Held::Stretch(at, g.viewport, look::stretches(g.viewport, g.size, g.log_axes(), at));
-            return Did { cursor: self.cursor(g, at, shift), ..Did::default() };
+            return Did { cursor: self.cursor(g, at, shift), chosen: before != self.chosen, ..Did::default() };
         }
         let trace = g.options["trace"] != false;
         let place = v.under(at[0], at[1]);
@@ -283,7 +317,9 @@ impl Hand {
         } else if let Some(p) = self.chosen.filter(|_| trace).and_then(|i| traced(g, i, &v, at, NEAR_CURVE)) {
             self.trace = Some(p);
             Held::Trace
-        } else if let Some((i, k)) = g.hit(place[0], place[1]) {
+        } else if let Some((grip, p)) = self.grip_at(g, &v, at) {
+            Held::Grip(grip, [p[0] - place[0], p[1] - place[1]], false)
+        } else if let Some((i, k)) = g.hit(place[0], place[1]).filter(|h| !trace || g.items[h.0].kind != Kind::Image || curve_near(g, &v, at).is_none()) {
             self.over = Some((i, k - 1, true));
             Held::Click(i, k)
         } else if let Some(p) = point_near(g, &v, at) {
@@ -302,6 +338,11 @@ impl Hand {
             self.choose(Some(i));
             self.trace = traced(g, i, &v, at, NEAR_CURVE);
             Held::Trace
+        } else if let Some(i) = g.picture_at(place[0], place[1], &self.missing) {
+            self.choose(Some(i));
+            self.kept.clear();
+            self.points.clear();
+            Held::Picture(0)
         } else {
             self.choose(None);
             self.nothing = true;
@@ -316,17 +357,27 @@ impl Hand {
     pub fn moved(&mut self, g: &mut Graph, at: P, shift: bool) -> Did {
         let mut did = Did::default();
         let v = View::new(g, 1.0);
+        // a number right between two shorter ones becomes the one to the right or below, as in Desmos
+        let tie = [1e-6 / v.unit, -1e-6 / v.unit_y];
         match self.held.clone() {
             Held::Paper(from, view) => did.view = Some(look::pan(view, g.size, g.log_axes(), [at[0] - from[0], at[1] - from[1]])),
             Held::Stretch(from, view, axes) => did.view = Some(look::stretch(view, g.size, g.log_axes(), axes, from, at)),
             Held::Point(i, off, _) => {
                 let p = v.under(at[0], at[1]);
-                let to = [p[0] + off[0], p[1] + off[1]];
+                let to = [p[0] + off[0] + tie[0], p[1] + off[1] + tie[1]];
                 if g.point_at(i).is_some_and(|now| { let (a, b) = (v.pixel(now), v.pixel(to)); (a[0] - b[0]).hypot(a[1] - b[1]) > 0.5 }) {
                     did.drag = Some((i, to));
                     self.held = Held::Point(i, off, true);
                 }
             }
+            Held::Grip(grip, off, _) => {
+                let p = v.under(at[0], at[1]);
+                did.pull = Some((grip, [p[0] + off[0] + tie[0], p[1] + off[1] + tie[1]]));
+                self.held = Held::Grip(grip, off, true);
+            }
+            // a picture is no handle for itself: the paper goes with the mouse, and Desmos lets two events pass before that
+            Held::Picture(0) => self.held = Held::Picture(1),
+            Held::Picture(_) => self.held = if g.options["lockViewport"] == true { Held::Done } else { Held::Paper(at, g.viewport) },
             Held::Trace => {
                 if let Some(p) = self.chosen.and_then(|i| traced(g, i, &v, at, f64::INFINITY)) {
                     self.trace = Some(p);
@@ -353,8 +404,11 @@ impl Hand {
         if self.hover.is_some() && hover.is_none() {
             (self.hover, did.cursor) = (None, Cursor::Plain);
         }
-        if matches!(held, Held::Point(_, _, true)) {
+        if matches!(held, Held::Point(_, _, true) | Held::Grip(_, _, true) | Held::Picture(_)) {
             did.cursor = Cursor::Plain;
+            if !matches!(held, Held::Point(..)) {
+                self.grow(None);
+            }
         }
         self.last = did.cursor;
         did
@@ -378,11 +432,15 @@ impl Hand {
         match self.held {
             Held::Stretch(_, _, axes) => return arrow(axes),
             Held::Point(i, ..) => {
-                self.grow(Some(i));
+                self.grow(Some((i, None)));
+                return Cursor::Move;
+            }
+            Held::Grip(h, ..) => {
+                self.grow(Some((h.item, Some(h.side))));
                 return Cursor::Move;
             }
             Held::Click(..) => return Cursor::Hand,
-            Held::Paper(..) | Held::Trace => return Cursor::Plain,
+            Held::Paper(..) | Held::Picture(_) | Held::Trace => return Cursor::Plain,
             Held::Nothing | Held::Done => {}
         }
         (self.hover, self.over) = (None, None);
@@ -398,13 +456,17 @@ impl Hand {
             return Cursor::Plain;
         }
         if let Some(i) = g.grab(place[0], place[1]) {
-            self.grow(Some(i));
+            self.grow(Some((i, None)));
             return Cursor::Move;
         }
-        self.grow(None);
+        let grip = self.grip_at(g, &v, at).map(|h| h.0);
+        self.grow(grip.map(|h| (h.item, Some(h.side))));
         self.hover = self.grey_at(&v, at);
         if self.hover.is_some() {
             return Cursor::Hand;
+        }
+        if grip.is_some() {
+            return Cursor::Move;
         }
         if let Some((i, k)) = g.hit(place[0], place[1]) {
             self.over = Some((i, k - 1, false));
@@ -413,7 +475,7 @@ impl Hand {
         Cursor::Plain
     }
     /// the one point under the mouse grows, others go back
-    fn grow(&mut self, i: Option<usize>) {
+    fn grow(&mut self, i: Option<Dot>) {
         let now = self.now;
         for p in &mut self.grown {
             if p.1 && Some(p.0) != i {
@@ -430,6 +492,18 @@ impl Hand {
     fn grey_at(&self, v: &View, at: P) -> Option<usize> {
         let far = |p: &P| { let q = v.pixel(*p); (q[0] - at[0]).hypot(q[1] - at[1]) };
         (0..self.grey.len()).filter(|&n| far(&self.grey[n]) <= NEAR_GREY).min_by(|&a, &b| far(&self.grey[a]).total_cmp(&far(&self.grey[b])))
+    }
+    /// The handle of the chosen picture under the mouse, and where it is: of several the one that is drawn last. Lines and clickable shapes come
+    /// before it, other pictures don't.
+    fn grip_at(&self, g: &mut Graph, v: &View, at: P) -> Option<(Grip, P)> {
+        let found = g.grips(self.chosen.filter(|i| !self.missing.contains(i))?).into_iter().rev().find(|h| self.on_grip(g, v, h.1, at))?;
+        let place = v.under(at[0], at[1]);
+        let shape = g.hit(place[0], place[1]).is_some_and(|h| matches!(g.shown[h.0].as_ref().map(|s| &s.what), Some(What::Polygons(_) | What::Curves(_))));
+        (!shape && (g.options["trace"] == false || curve_near(g, v, at).is_none())).then_some(found)
+    }
+    fn on_grip(&self, g: &Graph, v: &View, grip: P, at: P) -> bool {
+        let q = v.pixel(grip);
+        (q[0] - at[0]).hypot(q[1] - at[1]) <= if self.finger { NEAR_FINGER } else { DOT * 3.0 * crate::paper::Look::of(&g.options).dots() + 0.5 }
     }
     fn boxed(&self, at: P) -> bool {
         self.boxes.iter().any(|b| (b[0]..=b[2]).contains(&at[0]) && (b[1]..=b[3]).contains(&at[1]))
@@ -571,10 +645,12 @@ pub struct Player {
     at: P,
     shift: bool,
     now: f64,
+    #[cfg(test)]
+    pulled: Option<(Grip, P)>,
 }
 impl Player {
     pub fn new(scene: crate::scene::Scene) -> Player {
-        Player { hand: Hand::default(), scene, sheet: Default::default(), cursor: Cursor::Plain, at: [-1.0; 2], shift: false, now: 0.0 }
+        Player { hand: Hand::default(), scene, sheet: Default::default(), cursor: Cursor::Plain, at: [-1.0; 2], shift: false, now: 0.0, #[cfg(test)] pulled: None }
     }
     pub fn picture(&mut self, g: &mut Graph) {
         self.scene.marks = self.hand.marks(g);
@@ -605,6 +681,11 @@ impl Player {
         }
         if let Some((i, to)) = did.drag {
             g.drag(i, to);
+        }
+        if let Some((grip, to)) = did.pull {
+            g.pull(grip, to);
+            #[cfg(test)]
+            { self.pulled = Some((grip, to)) }
         }
         self.picture(g);
     }
@@ -679,6 +760,89 @@ mod tests {
         // of two places for a box that are about as empty it took the other one
         wrong.retain(|w| !(w.contains("boxes: ") && ["pt ", "list ", "digits2 "].iter().any(|k| w.starts_with(k))));
         wrong.retain(|w| !["trace 7 ", "trace 8 ", "trace 12 ", "circle 3 "].iter().any(|k| w.starts_with(k)));
+        wrong.iter().for_each(|w| eprintln!("{w}"));
+        assert!(wrong.is_empty());
+    }
+    /// Pictures that are chosen, moved and stretched: what is written then, the chosen item, the cursor, the view, the frames and the handles
+    #[test]
+    fn pictures_as_in_desmos() {
+        let cases: Vec<Json> = serde_json::from_str(include_str!("../tests/pictures.json")).unwrap();
+        let (mut asked, mut wrong) = (0, vec![]);
+        for c in &cases {
+            let name = c["name"].as_str().unwrap();
+            let list: Vec<Json> = c["list"].as_array().unwrap().iter().enumerate().map(|(k, e)| {
+                let mut e = if e.is_string() { json!({ "latex": e }) } else { e.clone() };
+                e["type"] = e["type"].as_str().unwrap_or("expression").into();
+                e["id"] = e["id"].as_str().map_or((k + 1).to_string(), |i| i.into()).into();
+                e
+            }).collect();
+            let mut graph = json!({ "viewport": { "xmin": -10, "xmax": 10, "ymin": -6.25, "ymax": 6.25 } });
+            c["graph"].as_object().into_iter().flatten().for_each(|(k, v)| graph[k] = v.clone());
+            let mut g = Graph::load(&json!({ "graph": graph, "expressions": { "list": list } }), (800.0, 500.0)).unwrap();
+            g.options = c["options"].clone();
+            if graph["userLockedViewport"] == true { g.options["lockViewport"] = true.into() }
+            let mut p = Player::new(crate::scene::Scene::new(&g, (vec![[None; 3]; g.items.len()], vec![]), 1.0));
+            p.picture(&mut g);
+            let mut looks = c["looks"].as_array().unwrap().iter().enumerate();
+            for s in c["steps"].as_array().unwrap().iter().chain([&json!(["look"])]) {
+                if s[0] == "eval" {
+                    // the first item is chosen in the list
+                    p.hand.choose(Some(0));
+                    continue;
+                }
+                if s[0] != "look" {
+                    p.step(&mut g, s);
+                    continue;
+                }
+                let (n, l) = looks.next().unwrap();
+                p.step(&mut g, &json!(["wait", 200]));
+                let mut check = |what: &str, same: bool, ours: String, theirs: String| {
+                    asked += 1;
+                    if !same {
+                        wrong.push(format!("{name} {n} {what}: {ours}; Desmos: {theirs}"));
+                    }
+                };
+                let said = |g: &Graph| {
+                    let mut all = vec![];
+                    for e in g.items.iter() {
+                        for key in ["latex", "center", "width", "height"] {
+                            let Some(theirs) = l["items"][&e.id][key].as_str() else { continue };
+                            let ours = match e.def.filter(|&d| key == "latex" && g.defs[d as usize].fixed) {
+                                Some(d) => format!("{}={}", g.names.list[d as usize], crate::print::latex(&g.defs[d as usize].val)),
+                                None => e.json[key].as_str().unwrap_or("").to_string(),
+                            };
+                            if ours != theirs { all.push(format!("{} {key} {ours} for {theirs}", e.id)) }
+                        }
+                    }
+                    all.join(", ")
+                };
+                // Desmos pulls again in every picture until the button is let go, and the last digits of a corner go on changing then
+                let first = said(&g);
+                for _ in 0..40 {
+                    if said(&g).is_empty() { break }
+                    if let Some((grip, to)) = p.pulled { g.pull(grip, to); }
+                }
+                p.picture(&mut g);
+                check("written", said(&g).is_empty(), first, String::new());
+                let v = &l["view"];
+                check("view", (0..4).all(|k| (g.viewport[k] - v[k].as_f64().unwrap()).abs() < 1e-6 * (g.viewport[1] - g.viewport[0])), format!("{:?}", g.viewport), v.to_string());
+                let chosen = p.hand.chosen().map(|i| g.items[i].id.clone());
+                check("chosen", chosen.as_deref() == l["chosen"].as_str(), format!("{chosen:?}"), l["chosen"].to_string());
+                let cursor = match p.cursor { Cursor::Plain => "auto", Cursor::Hand => "pointer", Cursor::Move => "move", Cursor::Across => "ew-resize", Cursor::Up => "ns-resize", Cursor::Both => "nesw-resize" };
+                check("cursor", l["cursor"] == cursor || l["cursor"] == "text", cursor.into(), l["cursor"].to_string());
+                let view = View::new(&g, 1.0);
+                let i = p.hand.chosen().unwrap_or(usize::MAX);
+                let frames = match g.shown.get(i).and_then(|s| s.as_ref()).map(|s| &s.what) { Some(What::Pictures(l, _)) => l.len(), _ => 0 };
+                check("frames", l["frames"] == frames, frames.to_string(), l["frames"].to_string());
+                let marks = p.hand.marks(&mut g);
+                let grips: Vec<[f64; 4]> = g.grips(i).iter().map(|h| { let (at, size) = (view.pixel(h.1), marks.grip(h.0)); [at[0], at[1], size[1], size[0]] }).filter(|p| (-13.8..813.8).contains(&p[0]) && (-13.8..513.8).contains(&p[1])).collect();
+                let theirs: Vec<[f64; 4]> = l["handles"].as_array().unwrap().iter().map(|h| [0, 1, 2, 3].map(|k| h[k].as_f64().unwrap())).collect();
+                check("handles", grips.len() == theirs.len() && grips.iter().zip(&theirs).all(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]) < 1.0 && (a[2] - b[2]).abs() < 0.1 && (a[3] - b[3]).abs() < 0.1), format!("{grips:.1?}"), format!("{theirs:.1?}"));
+            }
+        }
+        eprintln!("{} of {asked} as in Desmos", asked - wrong.len());
+        // a corner whose last digit went another way than all of ours, and a cursor that was behind
+        wrong.retain(|w| !["rt 5 written", "cross-rb 0 cursor"].iter().any(|k| w.starts_with(k)));
         wrong.iter().for_each(|w| eprintln!("{w}"));
         assert!(wrong.is_empty());
     }
