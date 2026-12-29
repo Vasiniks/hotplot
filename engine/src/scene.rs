@@ -238,7 +238,7 @@ pub struct Scene {
     dark: HashMap<usize, f32>,
     look: Look,
     /// the graph paper, as long as nothing about it changes
-    sheet: Option<(PaperKey, Vec<Mark>)>,
+    sheet: Option<(PaperKey, serde_json::Value, Vec<Mark>)>,
     /// where the labels stand that chose their place, by item and element, and when they were last drawn
     placed: HashMap<(usize, u64), (usize, u64)>,
     fill: FillTessellator,
@@ -1212,12 +1212,12 @@ impl Scene {
     /// the lines and numbers of the graph paper
     fn paper(&mut self, g: &Graph, sheet: &mut Sheet) {
         let key = (g.viewport, g.size, self.look);
-        if self.sheet.as_ref().is_none_or(|s| s.0 != key) {
+        if self.sheet.as_ref().is_none_or(|s| s.0 != key || s.1 != g.graph) {
             let words = &self.words;
             let p = Paper { graph: &g.graph, view: g.viewport, size: g.size, look: self.look, width: &|t, size, math| words.wide(t, size as f32, math) as f64 };
-            self.sheet = Some((key, p.marks()));
+            self.sheet = Some((key, g.graph.clone(), p.marks()));
         }
-        let (_, marks) = self.sheet.take().unwrap();
+        let (_, set, marks) = self.sheet.take().unwrap();
         let s = self.scale;
         let at = |p: &[f64; 2]| [(p[0] * s).clamp(-1e6, 1e6) as f32, (p[1] * s).clamp(-1e6, 1e6) as f32];
         for m in &marks {
@@ -1242,7 +1242,7 @@ impl Scene {
                 }
             }
         }
-        self.sheet = Some((key, marks));
+        self.sheet = Some((key, set, marks));
     }
 
     /// labels lie on top of everything
@@ -1729,6 +1729,22 @@ mod tests {
             let mut again = Sheet::default();
             scene.draw(&mut g, &mut again);
             assert!(sheet.same(&again), "{width}");
+        }
+    }
+    /// the grid switched off and on, a step, a label: the paper is another one though nobody moved it
+    #[test]
+    fn the_settings_of_the_paper_show_at_once() {
+        let mut g = Graph::load(&json!({ "expressions": { "list": [] }, "graph": { "viewport": {} } }), (400.0, 240.0)).unwrap();
+        let (mut scene, mut before) = (Scene::new(&g, (vec![], vec![]), 1.0), Sheet::default());
+        scene.draw(&mut g, &mut before);
+        for (name, value) in [("showGrid", json!(false)), ("showGrid", json!(true)), ("xAxisStep", json!(4)), ("xAxisNumbers", json!(false)), ("polarMode", json!(true)), ("yAxisArrowMode", json!("BOTH"))] {
+            g.graph[name] = value;
+            let (mut now, mut fresh) = (Sheet::default(), Sheet::default());
+            scene.draw(&mut g, &mut now);
+            assert!(!now.same(&before), "{name}");
+            Scene::new(&g, (vec![], vec![]), 1.0).draw(&mut g, &mut fresh);
+            assert_eq!(now.vertices.len(), fresh.vertices.len(), "{name}");
+            before = now;
         }
     }
     /// dragged: the last curves moved, and new ones before their edge comes into sight

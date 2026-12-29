@@ -37,7 +37,7 @@ Complete programs: `examples/shop` (table, part, sequence), `examples/motion` (t
 2. `=` is a formula, always up to date, in any order. `->` changes a `var`, only in an action, a click or the ticker.
 3. All changes of one action happen at once, with the values from before. It sets each `var` at most once. Commas stand between them; `open -> 1 - open` switches a yes/no.
 4. Lists count from 1. Make one with `[k^2 for k = list]`, pick with `list[list > 3]`, ask with `3 in list`.
-5. `2 * x`, not `2x`. `==` `!=` `<=`, `and` `or` `not`, `yes` `no`. Angles are in radians.
+5. `2 * x`, not `2x`. `==` `!=` `<=`, `and` `or` `not`, `yes` `no`. Angles are in radians (settings: degrees).
 6. Names are camelCase without `_`. Not `x`, `y`, `e`, nor a word of the language or a Desmos function. Taken, among others: `radius` `width` `height` `center` `area` `angle` `distance` `length` `start` `end` `index` `count` `total` `min` `max` `line` `circle` `image` `random`. Say whose it is: `ballRadius`, `startX`, `hitCount`.
 7. There are no text values and no loops that repeat.
 
@@ -154,18 +154,21 @@ ticker
 ```
 
 There is one `ticker`: it runs again and again, `dt` is the milliseconds since its last run. Everything that moves hangs on a clock.
-`random()`, `random(list)` and `shuffle(list)` in an action are new each time, each one by itself. `var deck = shuffle([1...12])` is another one at each load.
+`random()`, `random(list)` and `shuffle(list)` in an action are new each time. `var deck = shuffle([1...12])` is another one at each load, unless the settings have a `randomSeed`.
 
-`graph.json` beside main.plot sets what is seen. The width stays; wide screens cut off above and below:
+`graph.settings` beside main.plot says what is seen ([all settings](manual/projects.md#settings-of-the-graph)). The width stays; wide screens cut off above and below:
 
-```json
-{"version": 11, "graph": {"viewport": {"xmin": -12, "ymin": -7, "xmax": 12, "ymax": 7}, "showGrid": false, "showXAxis": false, "showYAxis": false}}
+```text
+viewport: x -12 to 12, y -7 to 7
+showGrid: no
+showXAxis: no
+showYAxis: no
 ```
 
 ## Check your work
 
 ```text
-hotplot check --strict FOLDER        until it finds no mistakes: it names the line and says how to write it
+hotplot check --strict FOLDER        until it finds no mistakes: it names line and remedy
 hotplot build FOLDER                 writes FOLDER/graph.txt
 hotplot-engine play FOLDER/graph.txt script.json --each --shot out.png --size 800x600
 ```

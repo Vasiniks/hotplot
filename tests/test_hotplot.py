@@ -19,7 +19,7 @@ from pathlib import Path
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 from hotplot import syntax  # noqa: E402
-from hotplot.build import Refused, build, compile_project, explain  # noqa: E402
+from hotplot.build import Refused, build, compile_project, explain, load as load_source  # noqa: E402
 from hotplot.differ import differences  # noqa: E402
 from hotplot.formula import FormulaError, normal, parse, read, show  # noqa: E402
 from hotplot.graphs import load, normal_state, save  # noqa: E402
@@ -453,6 +453,46 @@ class Groups(Folder):
                 self.assertIn(".keep(", source)
                 self.assertIn(".add(", source)
                 shutil.rmtree(out)
+
+
+class GraphSettings(Folder):
+    """graph.settings: what is seen, the grid, the random seed, one on a line"""
+
+    def of(self, text, rest=None):
+        for name, said in (("graph.settings", text), ("main.plot", "a = 1\n"), ("graph.json", json.dumps(rest) if rest else None)):
+            if said is not None:
+                Path(self.dir, name).write_text(said, "utf-8")
+        return load_source(Project(self.dir))[2]
+
+    def test_they_reach_the_graph(self):
+        rest = self.of('viewport: x -3.5 to 2, y 0 to 1e2\n\nshowGrid: no\nrandomSeed: "abc"\nxAxisLabel: "a: b"\n')
+        self.assertEqual(rest["graph"], {"viewport": {"xmin": -3.5, "ymin": 0, "xmax": 2, "ymax": 100.0}, "showGrid": False, "xAxisLabel": "a: b"})
+        self.assertEqual(rest["randomSeed"], "abc")
+
+    def test_they_count_more_than_graph_json(self):
+        kept = {"xmin": "-1", "xmax": "1", "ymin": "0", "ymax": "7"}
+        rest = self.of("viewport: x -1 to 1, y 0 to 2\n", {"version": 11, "graph": {"showGrid": False, "viewport": {}, "__v12ViewportLatexStash": kept}, "expressions": None})
+        self.assertEqual(rest["graph"]["showGrid"], False)
+        self.assertEqual(rest["graph"]["__v12ViewportLatexStash"], {**kept, "ymax": "2"})
+
+    def test_mistakes_have_a_line(self):
+        for text, message in (("showGrid: 3", "1: showGrid wants yes or no"), ("\nshowgrid: no", "2: there is no setting showgrid; did you mean showGrid?"), ("showGrid", "1: a setting is written like"),
+                              ("viewport: x 1 to -1, y 0 to 1", "1: viewport wants what is seen"), ("complex: yes\ncomplex: no", "2: complex stands here twice"), ('xAxisArrowMode: "UP"', '1: xAxisArrowMode wants "NONE" or')):
+            with self.subTest(text=text), self.assertRaises(Refused) as e:
+                self.of(text)
+            self.assertIn("graph.settings:" + message, str(e.exception))
+
+    def test_there_and_back(self):
+        graph = {"version": 11, "randomSeed": "s", "graph": {"viewport": {"xmin": -1, "ymin": -2, "xmax": 1.5, "ymax": 2}, "squareAxes": False, "somethingNew": 3}, "expressions": {"list": [{"type": "expression", "id": "1", "latex": "a=1"}]}}
+        Path(self.dir, "g.json").write_text(json.dumps(graph), "utf-8")
+        out = os.path.join(self.dir, "out")
+        with contextlib.redirect_stdout(io.StringIO()):
+            take_over(os.path.join(self.dir, "g.json"), out)
+            build(Project(out), say=lambda *_: None)
+        self.assertEqual(Path(out, "graph.settings").read_text("utf-8"), 'viewport: x -1 to 1.5, y -2 to 2\nsquareAxes: no\nrandomSeed: "s"\n')
+        self.assertEqual(json.loads(Path(out, "graph.json").read_text("utf-8")), {"version": 11, "graph": {"somethingNew": 3}, "expressions": None})
+        made = json.loads(Path(out, "graph.txt").read_text("utf-8"))
+        self.assertEqual({k: made[k] for k in ("randomSeed", "graph")}, {k: graph[k] for k in ("randomSeed", "graph")})
 
 
 class Sliders(Folder):

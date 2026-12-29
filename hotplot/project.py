@@ -2,7 +2,8 @@
 
     project.json    what is special here (below)          names.txt    names and folders for taking a graph over (names.py)
     main.plot, *.plot  the source                         memory.json  how the graph was written: ids, old names, spellings
-    graph.json      the graph's own settings              pictures/    pictures that sit inside the graph
+    graph.settings  the graph's own settings (settings.py)  graph.json  the rest of what Desmos keeps with it
+    pictures/       pictures that sit inside the graph
 
 project.json, all of it optional:
     "output"        the graph file to make                                          "graph.txt" in the project folder

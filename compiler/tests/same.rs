@@ -50,7 +50,7 @@ fn same_as_python() {
     let programs = Path::new(env!("CARGO_BIN_EXE_hotplot")).parent().unwrap_or(here);
     // three side by side, each asking every third request
     let parts = ["1/3", "2/3", "3/3"].map(|part| {
-        Command::new("python").args(["tests/same.py", "examples", "docs", "tests", "graphs", "back", "renames", "commands", "--part", part]).current_dir(here).env("HOTPLOT_PROGRAMS", programs).spawn()
+        Command::new("python").args(["tests/same.py", "examples", "docs", "tests", "graphs", "back", "renames", "settings", "commands", "--part", part]).current_dir(here).env("HOTPLOT_PROGRAMS", programs).spawn()
     });
     // (all are waited for, also when one fails)
     let done = parts.map(|part| part.and_then(|mut child| child.wait()).is_ok_and(|status| status.success()));

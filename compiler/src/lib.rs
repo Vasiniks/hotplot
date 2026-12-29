@@ -23,6 +23,7 @@ mod room;
 mod short;
 mod shorten;
 pub mod service;
+pub mod settings;
 mod signs;
 mod steps;
 mod syntax;

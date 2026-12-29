@@ -13,6 +13,7 @@ Adds two buttons to the header of desmos.com/calculator.
 - Values that a ticker, an action or the engine changed are not written into the code: the code says how the graph begins. *Restart* (Ctrl+Enter) begins again.
 - The order of items and their folders are the code's; moving items in Desmos's list is not written back.
 - Programs are kept in the browser, one for each graph. *Save* saves the graph in your Desmos account as always; the program itself stays on this computer (menu, *Download the code*).
+- The tab `graph.settings` has the graph's own settings: what is seen, grid, axes, degrees, the random seed. Moving the graph or changing its settings menu writes them there; writing them there changes the graph.
 
 ## Video and performance
 

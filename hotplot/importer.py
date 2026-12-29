@@ -13,7 +13,7 @@ import os
 import re
 from pathlib import Path
 
-from . import syntax
+from . import settings, syntax
 from .build import FIELD_OF, FREE, IN_LABEL, WORD, Builder, compile_project, is_complex, load as load_source
 from .differ import differences
 from .formula import SUMS, raw, read, show, split_define
@@ -486,6 +486,8 @@ class Taker:
         rest = {k: v if k != "expressions" else None for k, v in self.state.items()}       # None: the list goes here
         if t is not None:
             rest["ticker"] = {k: v for k, v in t.items() if not run or k not in ("handlerLatex", "minStepLatex")}
+        told, rest = settings.take(rest)
+        files[settings.FILE] = settings.write(told)
         files["graph.json"] = json.dumps(rest, indent=1, ensure_ascii=False) + "\n"
         return files, dict(self.pictures.values()), self.memory
 

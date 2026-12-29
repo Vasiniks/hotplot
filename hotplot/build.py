@@ -13,7 +13,7 @@ import threading
 from pathlib import Path
 
 from .signs import LETTER, for_desmos, write_greek
-from . import syntax
+from . import settings, syntax
 from .check import both_ways, check, overwritten, rings, slow
 from .formula import normal, read, show
 from .fragile import FRAGILE
@@ -348,6 +348,12 @@ def load(project):
         rest = json.loads(Path(path).read_text("utf-8"))
     else:
         rest = {"version": 11, "graph": {"viewport": {"xmin": -10, "ymin": -10, "xmax": 10, "ymax": 10}}, "expressions": None}
+    path = project.path(settings.FILE)
+    if os.path.exists(path):
+        told, wrong = settings.read(Path(path).read_text("utf-8"))
+        if wrong:
+            raise Refused(f"{settings.FILE}:{wrong[0]}: {wrong[1]}")
+        rest = settings.put(rest, told)
     return decls, tickers[0] if tickers else None, rest, parts
 
 

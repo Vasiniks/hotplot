@@ -2,7 +2,8 @@
 // only if the code then makes exactly that graph. One thing at a time: everything passes through one queue.
 import type { Files, Program, Told, WrittenBack } from '../compiler/client.ts';
 import type { Graph } from '../shared/graph.ts';
-import { blank, changes, equal, settled } from '../shared/graph.ts';
+import { blank, changes, equal, SETTING, settled } from '../shared/graph.ts';
+import { changedSettings, FILE, legible, rewritten, settingsOf, withSettings } from '../shared/settings.ts';
 
 export interface Loose { id: string; why: string }
 export type Status =
@@ -81,14 +82,14 @@ export class Sync {
     this.base = graph = { ...graph, expressions: { ...graph.expressions, list: graph.expressions.list.filter(e => !blank(e)) } };
     const ids = new Set(graph.expressions.list.map(e => e.id));
     if (saved && (saved.base.expressions.list.some(e => ids.has(e.id)) || !ids.size && !saved.base.expressions.list.length)) {
-      this.code.open(saved.files);
+      this.code.open(FILE in saved.files ? saved.files : { ...saved.files, [FILE]: rewritten('', legible(graph)) });
       this.names = new Map(saved.names); this.base = saved.base;
       const r = await this.compiler.compile(this.code.files());
       if ('mistakes' in r) { this.hooks.status({ is: 'mistakes', mistakes: r.mistakes }, []); this.later = { graph, selected: null }; return; }
       this.applied = r.graph; this.hooks.compiled(r);
       return this.edit(graph, null);
     }
-    if (graph.expressions.list.every(blank) && !graph.expressions.ticker?.handlerLatex) this.code.open({});
+    if (graph.expressions.list.every(blank) && !graph.expressions.ticker?.handlerLatex) this.code.open({ [FILE]: rewritten('', legible(graph)) });
     else {
       try { this.code.open(await this.compiler.import(graph)); }
       catch (e) {
@@ -121,10 +122,12 @@ export class Sync {
     if ('mistakes' in r) { this.hooks.status({ is: 'mistakes', mistakes: r.mistakes }, this.told()); return this.save(); }
     this.hooks.compiled(r);
     if (this.apart) return this.hooks.status({ is: 'apart', why: this.apart }, []);
-    const d = this.applied && !all ? changes(this.applied, r.graph) : null;
+    // a program without the file says nothing about them
+    if (!(FILE in this.code.files())) r.graph = withSettings(r.graph, settingsOf(this.applied && !all ? this.applied : this.base!));
+    const d = this.applied && !all ? changes(this.applied, r.graph) : null, set = d ? changedSettings(this.applied!, r.graph, true) : [];
     const moved = !d || !equal(this.applied!.expressions.list.map(place), r.graph.expressions.list.map(place));
-    if (d && !d.changed.length && !d.ticker && !moved) { this.applied = r.graph; await this.afterwards(); return this.fine(r); }
-    const changed = d ? [...d.changed, ...d.added].map(id => this.live(id)).concat(d.ticker ? 'ticker' : []) : 'all' as const;
+    if (d && !d.changed.length && !d.ticker && !moved && !set.length) { this.applied = r.graph; await this.afterwards(); return this.fine(r); }
+    const changed = d ? [...d.changed, ...d.added].map(id => this.live(id)).concat(d.ticker ? 'ticker' : [], set.map(n => SETTING + n)) : 'all' as const;
     for (const id of d?.removed ?? []) this.names.delete(id);
     if (changed === 'all') { this.names.clear(); this.loose.clear(); this.later = null; }
     else for (const id of changed) this.loose.delete(id);
@@ -133,8 +136,9 @@ export class Sync {
     // what was changed in the graph meanwhile is still to be written into the code: it counts as new
     const waits = this.later ? changes(old, settled(old, this.later.graph, this.later.selected)) : null;
     const was = new Map(old.expressions.list.map(e => [e.id, e])), still = new Set(waits?.changed.filter(id => !changed.includes(id)));
-    const fresh = new Set(waits?.added);
-    this.base = { ...there, expressions: { ...there.expressions, list: there.expressions.list.filter(e => !fresh.has(e.id)).map(e => still.has(e.id) ? was.get(e.id)! : e) } };
+    const fresh = new Set(waits?.added), sets = this.later ? changedSettings(old, this.later.graph).filter(n => !set.includes(n)) : [];
+    const paper = sets.length ? withSettings(there, settingsOf(old), sets) : there;
+    this.base = { ...paper, expressions: { ...there.expressions, list: there.expressions.list.filter(e => !fresh.has(e.id)).map(e => still.has(e.id) ? was.get(e.id)! : e) } };
     if (this.later) this.later.graph = there;
     await this.afterwards();
     this.fine(r);
@@ -145,12 +149,25 @@ export class Sync {
   // ---- graph -> code
   edited(graph: Graph, selected: string | null) { return this.then(() => this.edit(graph, selected)); }
 
+  /** the file with these settings as the graph has them; one that was deleted comes back whole */
+  private settingsFile(text: string | undefined, graph: Graph, set: string[]) { return text === undefined ? rewritten('', legible(graph)) : rewritten(text, legible(graph), set); }
+
+  /** the paper was moved, or a setting changed: a line of the file */
+  private setInGraph(now: Graph, set: string[]) {
+    const files = this.code.files(), own = settingsOf(legible(now));
+    this.base = withSettings(this.base!, settingsOf(now));
+    this.applied = withSettings(this.applied!, own, set);
+    this.code.write({ ...files, [FILE]: this.settingsFile(files[FILE], now, set) });
+    this.save();
+  }
+
   private async edit(graph: Graph, selected: string | null): Promise<void> {
     if (this.apart || !this.base) return;
     const now = settled(this.base, graph, selected), d = changes(this.base, now), empty = new Set(now.expressions.list.filter(blank).map(e => e.id));
-    const added = d.added.filter(id => !empty.has(id));
-    if (!d.changed.length && !added.length && !d.removed.length && !d.ticker) { if (this.applied) this.hooks.status({ is: 'same', items: this.applied.expressions.list.length }, this.told()); return this.save(); }
+    const added = d.added.filter(id => !empty.has(id)), set = changedSettings(this.base, now), items = d.changed.length || added.length || d.removed.length || d.ticker;
+    if (!items && !set.length) { if (this.applied) this.hooks.status({ is: 'same', items: this.applied.expressions.list.length }, this.told()); return this.save(); }
     if (this.due !== undefined || !this.applied) { this.later = { graph, selected }; return; }
+    if (!items) return this.setInGraph(now, set);
     const files = this.code.files(), check = await this.compiler.compile(files);
     if ('mistakes' in check) { this.later = { graph, selected }; return this.hooks.status({ is: 'mistakes', mistakes: check.mistakes }, this.told()); }
     this.hooks.status({ is: 'working' }, this.told());
@@ -167,6 +184,7 @@ export class Sync {
     }
     for (const { id, why } of r.left) this.loose.set(this.live(id), why);
     this.base = after;
+    if (set.length) r.files = { ...r.files, [FILE]: this.settingsFile(r.files[FILE], after, set) };
     if (!equal(r.files, files)) this.code.write(r.files);
     const program = await this.compiler.compile(this.code.files());
     if ('mistakes' in program) return this.hooks.status({ is: 'mistakes', mistakes: program.mistakes }, this.told());

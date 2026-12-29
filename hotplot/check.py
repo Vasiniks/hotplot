@@ -224,7 +224,7 @@ def check(decls, builder=None, new_names=True):
             continue
         for n in d["defines"] if k == "raw" else [d["name"]]:
             if n == "i" and unit and k != "raw":
-                say(d, "i is the imaginary unit here, this graph calculates with complex numbers (graph.json): choose another name")
+                say(d, "i is the imaginary unit here, this graph calculates with complex numbers (complex: yes in graph.settings): choose another name")
             if n in ("x", "y", "e") and k != "raw":
                 say(d, f"{n} means something to Desmos by itself ({'2.718...' if n == 'e' else 'curves use it'}): choose another name")
             if n in defs:

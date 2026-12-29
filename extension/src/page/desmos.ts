@@ -1,6 +1,6 @@
 // The Desmos calculator of the page.
 import type { Graph } from '../shared/graph.ts';
-import { byId, equal, merged, own } from '../shared/graph.ts';
+import { byId, equal, merged, own, SETTING } from '../shared/graph.ts';
 import type { Shown } from '../shared/protocol.ts';
 import { digits, listed } from '../shared/show.ts';
 
@@ -66,7 +66,7 @@ export class Desmos {
   /** a few formulas or colours: without loading the whole graph again */
   private applyFew(running: Graph, program: Graph, changed: string[]) {
     const now = byId(own(running)), want = byId(program);
-    if (changed.length > 20 || changed.includes('ticker') || !equal([...now.keys()], [...want.keys()])) return false;
+    if (changed.length > 20 || changed.some(c => c === 'ticker' || c.startsWith(SETTING)) || !equal([...now.keys()], [...want.keys()])) return false;
     const few: object[] = [];
     for (const id of changed) {
       const a = now.get(id)!, b = want.get(id)!;

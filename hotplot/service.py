@@ -42,7 +42,7 @@ def mistakes(said, folder, main):
     for x in dict.fromkeys(said.split("\n")):
         if re.fullmatch(r"\d+ mistakes?", x) or not x:
             continue
-        m = re.match(r"([^:\n]+\.plot):(\d+): (.*)", x)
+        m = re.match(r"([^:\n]+\.plot|graph\.settings):(\d+): (.*)", x)
         out.append({"file": main if m[1] == "main.plot" else m[1], "line": int(m[2]), "text": m[3]} if m else
                    {"file": None, "line": None, "text": x.replace(folder, "").replace("main.plot", "the program")})
     return out

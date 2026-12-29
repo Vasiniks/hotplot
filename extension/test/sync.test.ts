@@ -146,3 +146,53 @@ test('a graph that can’t become code is left alone', async () => {
   void t.sync.restart(); await t.sync.rest();
   assert.deepEqual(t.latex(), ['b=1']);
 });
+
+const SETTINGS = 'graph.settings', seen = { xmin: -2, ymin: -1, xmax: 2, ymax: 1 };
+const PAPER: Graph = { version: 11, randomSeed: 'abc', graph: { viewport: seen, showGrid: false }, expressions: { list: [{ type: 'expression', id: '1', latex: 'a=1', color: '#c74440' }] } };
+test('the settings are a file beside the code, and both ways the same', async () => {
+  const t = await table('', PAPER);
+  assert.equal(t.files[SETTINGS], 'viewport: x -2 to 2, y -1 to 1\nshowGrid: no\nrandomSeed: "abc"\n');
+  // in the file
+  const set = async (text: string) => { t.files = { ...t.files, [SETTINGS]: text }; t.sync.typed(); await t.sync.rest(); };
+  await set('viewport: x -2 to 2, y -1 to 1\nxAxisLabel: "time"\nrandomSeed: "new"\n');
+  assert.deepEqual(t.graph.graph, { viewport: seen, xAxisLabel: 'time' }); assert.equal(t.graph.randomSeed, 'new');
+  assert.deepEqual(t.applies.at(-1), ['setting showGrid', 'setting xAxisLabel', 'setting randomSeed']);
+  // in the graph: moved, and a switch; nothing is put into the graph for that
+  const n = t.applies.length;
+  t.graph.graph = { ...t.graph.graph, viewport: { xmin: 0.12345678901, ymin: -1, xmax: 4.12345678901, ymax: 1 }, degreeMode: true }; await t.edit(() => {});
+  assert.equal(t.files[SETTINGS], 'viewport: x 0.123457 to 4.123457, y -1 to 1\nxAxisLabel: "time"\nrandomSeed: "new"\ndegreeMode: yes\n');
+  await t.type('num a = 2\n');
+  assert.deepEqual(t.applies.slice(n), [['1']]); assert.deepEqual(t.graph.graph.viewport, { xmin: 0.12345678901, ymin: -1, xmax: 4.12345678901, ymax: 1 });
+  // together with an item
+  t.graph.graph = { ...t.graph.graph, degreeMode: undefined }; delete t.graph.graph.degreeMode; await t.edit(find => { find('a').latex = 'a=5'; });
+  assert.ok(!String(t.files[SETTINGS]).includes('degreeMode') && t.text.includes('a = 5'), t.files[SETTINGS] + t.text);
+  // another height of the window is no other view
+  const was: string = t.files[SETTINGS]!; t.graph.graph.viewport = { xmin: 0.12345678901, ymin: -2, xmax: 4.12345678901, ymax: 2 }; await t.edit(() => {});
+  assert.equal(t.files[SETTINGS], was);
+});
+test('a mistake in the settings has its line, and the graph waits', async () => {
+  const t = await table('', PAPER), before = structuredClone(t.graph);
+  t.files = { ...t.files, [SETTINGS]: 'showGrid: maybe\n' }; t.sync.typed(); await t.sync.rest();
+  assert.deepEqual(t.status, { is: 'mistakes', mistakes: [{ file: SETTINGS, line: 1, text: 'showGrid wants yes or no' }] });
+  assert.deepEqual(t.graph, before);
+});
+test('without the file the graph keeps its settings', async () => {
+  const t = await table('', PAPER), { [SETTINGS]: _, ...rest } = t.files;
+  t.files = rest; t.sync.typed(); await t.sync.rest(); await t.sync.restart(); await t.sync.rest();
+  assert.deepEqual([t.graph.graph, t.graph.randomSeed], [PAPER.graph, 'abc']);
+});
+test('the paper moves while the file is being changed: both stay', async () => {
+  const t = await table('', PAPER);
+  t.files = { ...t.files, [SETTINGS]: t.files[SETTINGS]!.replace('showGrid: no', 'showGrid: yes') }; t.sync.typed();
+  t.graph.graph = { ...t.graph.graph, viewport: { xmin: 5, ymin: -1, xmax: 9, ymax: 1 } };
+  void t.sync.edited(structuredClone(t.graph), null); await t.sync.rest();
+  assert.equal(t.files[SETTINGS], 'viewport: x 5 to 9, y -1 to 1\nshowGrid: yes\nrandomSeed: "abc"\n');
+  assert.equal(t.graph.graph.showGrid, true); assert.deepEqual(t.graph.graph.viewport, { xmin: 5, ymin: -1, xmax: 9, ymax: 1 });
+});
+test('a deleted settings file comes back whole, and nothing is lost', async () => {
+  const t = await table('', PAPER), { [SETTINGS]: _, ...rest } = t.files;
+  t.files = rest; t.sync.typed(); await t.sync.rest();
+  t.graph.graph = { ...t.graph.graph, viewport: { xmin: 5, ymin: -1, xmax: 9, ymax: 1 } }; await t.edit(() => {});
+  assert.equal(t.files[SETTINGS], 'viewport: x 5 to 9, y -1 to 1\nshowGrid: no\nrandomSeed: "abc"\n');
+  await t.type('num a = 4\n'); assert.equal(t.graph.graph.showGrid, false);
+});

@@ -1,5 +1,10 @@
 // The JSON of a Desmos graph, as far as the extension looks into it.
 
+import { settingsOf, withSettings } from './settings.ts';
+
+/** among the ids of what changed: `setting showGrid` */
+export const SETTING = 'setting ';
+
 export interface Item {
   id: string;
   type: string;
@@ -86,7 +91,7 @@ const dense = <T extends object>(o: T) => Object.fromEntries(Object.entries(o).f
 /** the running graph with the changed items of the program in it; everything else keeps the values it has now */
 export function merged(running: Graph, program: Graph, changed: Set<string> | 'all'): Graph {
   const others = running.expressions.list.filter(foreign);
-  if (changed === 'all') return { ...running, ...program, graph: running.graph, expressions: { ...program.expressions, list: [...program.expressions.list, ...others] } };
+  if (changed === 'all') return { ...withSettings({ ...running, ...program, graph: running.graph }, settingsOf(program)), expressions: { ...program.expressions, list: [...program.expressions.list, ...others] } };
   const now = byId(running);
   const list = program.expressions.list.map(e => {
     const live = now.get(e.id);
@@ -95,5 +100,6 @@ export function merged(running: Graph, program: Graph, changed: Set<string> | 'a
     return (e.folderId ? { ...rest, folderId: e.folderId } : rest) as Item;
   });
   const ticker = changed.has('ticker') ? program.expressions.ticker : running.expressions.ticker;
-  return { ...running, expressions: { ...running.expressions, list: [...list, ...others], ...(ticker ? { ticker } : { ticker: undefined }) } };
+  const set = [...changed].filter(c => c.startsWith(SETTING)).map(c => c.slice(SETTING.length));
+  return { ...(set.length ? withSettings(running, settingsOf(program), set) : running), expressions: { ...running.expressions, list: [...list, ...others], ...(ticker ? { ticker } : { ticker: undefined }) } };
 }

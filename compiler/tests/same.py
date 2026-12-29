@@ -32,7 +32,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 SKILL = ROOT / "plugin" / "skills" / "hotplot"
-GROUPS = ["examples", "desmos", "docs", "texts", "tests", "made", "graphs", "back", "renames", "deep", "commands"]
+GROUPS = ["examples", "desmos", "docs", "texts", "tests", "made", "graphs", "back", "renames", "deep", "settings", "commands"]
 PROGRAMS, EXE = Path(os.environ.get("HOTPLOT_PROGRAMS") or HERE.parent / "target" / "release"), ".exe" if os.name == "nt" else ""
 LONG = 1500                                                    # a recorded answer that is longer is only its sha1
 
@@ -55,7 +55,7 @@ def files_in(folder):
     out = {}
     for p in sorted(Path(folder).rglob("*")):
         name = p.relative_to(folder).as_posix()
-        if name.endswith(".plot") or name in ("project.json", "names.txt", "memory.json", "graph.json"):
+        if name.endswith(".plot") or name in ("project.json", "names.txt", "memory.json", "graph.json", "graph.settings"):
             out[name] = p.read_bytes().decode("utf-8", "replace").replace("\r\n", "\n")
         elif name.startswith("pictures/") and p.is_file():
             out[name] = project.data_address(name, p.read_bytes())
@@ -350,6 +350,35 @@ def deep():
             yield {"do": "compile", "files": {"main.plot": text}}
             yield {"do": "tidy", "text": text, "types": None}
         yield {"do": "from_desmos", "text": r"\left(" * n + "a" + r"\right)" * n}
+
+
+def settings(seed=6, many=1500):
+    """graph.settings, right and wrong, over graph.json; and graphs with such settings taken over"""
+    from hotplot.settings import KNOWN
+    r = random.Random(seed)
+    numbers = ["1", "-10", "0", "2.50", "1e3", "-1.5E-7", "1e999", "007", ".5", "3.", "+1", "1" * 320, "pi", "-0", "0.1", "12345678901234567890", "\u0663"]
+    values = ["yes", "no", "true", "false", "Yes", "", '"NONE"', '"BOTH"', '"POSITIVE"', '"both"', '"linear"', '"logarithmic"', '"a: \\"b\\" \u00e9 \\u00e9 \\n"', '"open', "'x'", "[1]", "null", "NaN", "x"]
+    graphs_of = {"viewport": [{"xmin": -1, "ymin": -2.5, "xmax": 3, "ymax": 4e-7}, {"xmin": 1, "ymin": -2, "xmax": 1, "ymax": 4}, {"xmin": 0, "xmax": 1, "ymin": 0, "ymax": 1, "zmin": 0, "zmax": 1}],
+                 "__v12ViewportLatexStash": [{"xmin": "-1", "xmax": "3", "ymin": "-2.5", "ymax": "9"}, {"xmin": 5}, 3]}
+    likely = {"yes or no": ["yes", "no", "true"], "a number above 0": numbers, "a whole number": numbers}
+    for n in range(many):
+        lines = []
+        for k in r.sample(list(KNOWN), r.randrange(1, 5)):
+            if k == "viewport":
+                a, b, c, d = r.sample(numbers[:6], 4) if r.random() < 0.7 else r.choices(numbers, k=4)
+                v = f"x {a} to {b}, y {c} to {d}"
+                v = v if r.random() < 0.9 else r.choice([v.replace(",", ""), v.replace("x", "z"), v + ", z 0 to 1", v.replace(" to ", " .. "), f"  {v}  ", v.replace(" ", "  ")])
+            else:
+                w = KNOWN[k]
+                v = r.choice(values + numbers) if r.random() < 0.15 else r.choice(likely.get(w) or ([dump(x) for x in w] if isinstance(w, tuple) else values[-13:-6]))
+            lines.append(r.choice([f"{k}: {v}"] * 12 + [f"{k}:{v}", f"  {k} : {v}\t", f"{k} {v}", f"{k.lower()}: {v}", f"{k}x: {v}", f"{k}: {v}\n{k}: {v}", f"\n{k}: {v}\r"]))
+        paper = {k: r.choice(v) for k, v in graphs_of.items() if r.random() < 0.5}
+        files = {"main.plot": "a = 1\n" if r.random() < 0.8 else "a = \n", "graph.settings": r.choice(["\n", "\r\n"]).join(lines) + r.choice(["", "\n"])}
+        if paper or r.random() < 0.2:
+            files["graph.json"] = dump({"version": 11, **({"randomSeed": "old"} if r.random() < 0.5 else {}), **({"graph": {"showGrid": False, **paper}} if r.random() < 0.9 else {}), "expressions": None})
+        yield {"do": "compile", "files": files}
+        some = {k: r.choice([True, False, 1, 0, 2.5, -1, "BOTH", "NONE", "linear", "logarithmic", "\u00e9\n\"", None, 1.0, 10 ** 20]) for k in r.sample([k for k in KNOWN if k not in ("viewport", "randomSeed")], r.randrange(5))}
+        yield {"do": "import", "graph": {"version": 11, **({"randomSeed": r.choice(["", "abc", 3])} if r.random() < 0.5 else {}), "graph": {**paper, **some}, "expressions": {"list": [{"type": "expression", "id": "1", "latex": "a=1"}]}}}
 
 
 def commands(seed=4):

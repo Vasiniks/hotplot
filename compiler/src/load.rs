@@ -7,6 +7,7 @@ use crate::json::Object;
 use crate::parts::{Parts, all_of, put_in_place};
 use crate::project::Project;
 use crate::room;
+use crate::settings;
 use crate::syntax::{COLORS, OWN, colored, read, yields};
 use crate::tree::{Held, Names, Node, Str, Tree, any, bound_in, grouped, is_action, name, op, over, transposed, with_bound};
 use Node::*;
@@ -16,7 +17,7 @@ pub struct Source {
     /// every declaration; those in a folder come after it and know its number
     pub decls: Vec<Decl>,
     pub ticker: Option<Decl>,
-    /// graph.json
+    /// graph.json with graph.settings
     pub rest: Object,
     pub parts: Parts,
 }
@@ -42,7 +43,12 @@ pub fn load(project: &Project) -> Result<Source, Refused> {
         Some(rest) => rest,
         None => json!({"version": 11, "graph": {"viewport": {"xmin": -10, "ymin": -10, "xmax": 10, "ymax": 10}}, "expressions": null}),
     };
-    Ok(Source { decls, ticker, rest: rest.as_object().cloned().unwrap_or_default(), parts })
+    let mut rest = rest.as_object().cloned().unwrap_or_default();
+    if let Some(text) = project.text(settings::FILE) {
+        let told = settings::read(&text).map_err(|(line, what)| Refused(format!("{}:{line}: {what}", settings::FILE)))?;
+        settings::put(&mut rest, told);
+    }
+    Ok(Source { decls, ticker, rest, parts })
 }
 
 /// the declarations of a file and those it includes
