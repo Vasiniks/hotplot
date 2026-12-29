@@ -837,6 +837,7 @@ impl Desk {
         let part = (self.mouse.0 / self.scale - from as f64) / (to - from) as f64;
         let Some(i) = self.doc.find(id) else { return };
         self.slide_to(g, i, part, (to - from) as f64);
+        self.doc.open = self.slid;
     }
     fn slide_to(&mut self, g: &mut Graph, i: usize, part: f64, pixels: f64) {
         let Some(s) = g.slider(i) else { return };
@@ -986,7 +987,8 @@ impl Desk {
             }
             Act::Track(id, from, to) | Act::Knob(id, from, to) => {
                 self.leave(g);
-                self.choose(Some(id.clone()));
+                // (its row is chosen when the mouse lets go)
+                self.choose(None);
                 self.slid = false;
                 if let Some(i) = self.doc.find(&id).filter(|&i| self.plays(i)) {
                     self.begin(g, "");
@@ -1108,6 +1110,8 @@ impl Desk {
                 self.follow(g, did).1
             }
             Held::Track(id, ..) => {
+                self.doc.open = false;
+                self.choose(Some(id.clone()));
                 self.panel.ui.thumb = Some((id.clone(), false));
                 if let Some(i) = self.doc.find(&id) {
                     self.panel.again(i);
@@ -1196,8 +1200,8 @@ impl Desk {
     }
     fn drop_item(&mut self, g: &mut Graph, id: &Id) {
         let Some((_, _, _, before, folder)) = self.panel.ui.moving.take() else {
-            // it wasn't moved: a press on the edge chooses the item
-            return self.choose(Some(id.clone()));
+            // it wasn't moved: a press on the edge ends the typing and leaves the choice as it was
+            return self.leave(g);
         };
         self.choose(None);
         self.panel.touch();
@@ -2132,6 +2136,9 @@ impl Desk {
             self.panel.touch();
             self.again = true;
         }
+        if !self.panel.ui.swell.is_empty() || self.on_knob().is_some() {
+            self.swell_knobs((dt.max(0.0) / 200.0) as f32);
+        }
         if self.moves() && dt > 0.0 {
             self.run_sliders(g, dt.min(250.0));
         }
@@ -2143,6 +2150,36 @@ impl Desk {
             self.panel.touch();
             self.again = true;
         }
+    }
+    /// the slider whose knob the mouse is on or holds
+    fn on_knob(&self) -> Option<Id> {
+        match (&self.held, &self.panel.ui.hover) {
+            (Held::Track(id, ..), _) => Some(id.clone()),
+            (_, Some(Act::Knob(id, ..))) => Some(id.clone()),
+            _ => None,
+        }
+    }
+    /// the middle of that knob grows, the others' shrink
+    fn swell_knobs(&mut self, by: f32) {
+        let on = self.on_knob();
+        let mut all = std::mem::take(&mut self.panel.ui.swell);
+        if let Some(id) = on.clone().filter(|id| all.iter().all(|k| k.0 != *id)) { all.push((id, 0.0)) }
+        for (id, grown) in &mut all {
+            let to = if on.as_ref() == Some(id) { (*grown + by).min(1.0) } else { (*grown - by).max(0.0) };
+            if to != *grown {
+                *grown = to;
+                if let Some(i) = self.doc.find(id) { self.panel.again(i) }
+                self.panel.touch();
+                self.again = true;
+            }
+        }
+        all.retain(|(id, grown)| *grown > 0.0 || on.as_ref() == Some(id));
+        self.panel.ui.swell = all;
+    }
+    /// is some knob on its way to another size?
+    fn swells(&self) -> bool {
+        let (on, all) = (self.on_knob(), &self.panel.ui.swell);
+        all.iter().any(|(id, grown)| *grown < 1.0 || on.as_ref() != Some(id)) || on.is_some_and(|id| all.iter().all(|k| k.0 != id))
     }
     /// a metronome is seen that swings
     fn ticks(&self, g: &Graph) -> bool {
@@ -2159,7 +2196,7 @@ impl Desk {
         if let Held::List(act, since) = &self.held { if self.is_sign(act) { t = t.min(since + LONG - self.time) } }
         if self.rests > 0.0 && self.panel.tab { t = t.min(self.rests + REST - self.time) }
         if let Some(b) = &self.panel.ui.toast { t = t.min(b.1 - self.time) }
-        if self.glides || self.moves() || self.swings.is_some() || self.panel.ui.risen != if self.panel.ui.keys() { 1.0 } else { 0.0 } { t = 0.0 }
+        if self.glides || self.moves() || self.swells() || self.swings.is_some() || self.panel.ui.risen != if self.panel.ui.keys() { 1.0 } else { 0.0 } { t = 0.0 }
         t.max(0.0)
     }
     /// the row (or the menu) with what is typed is written again
@@ -2238,8 +2275,11 @@ impl Desk {
         }
         if key == Key::Escape {
             let sign = self.sign_of();
+            // (a sign or a button that the keys are on keeps them, the knob of a slider only lets go of them)
+            let quiet = self.panel.ui.menu.is_none() && self.panel.ui.search.is_none() && !self.panel.ui.edit;
+            if quiet && self.panel.ui.ring.is_some() { return }
             if self.panel.ui.edit && self.panel.ui.menu.is_none() { self.act(g, Act::Done); }
-            else if self.panel.ui.focus.is_none() && self.panel.ui.menu.is_none() { self.choose(None) }
+            else if self.panel.ui.focus.is_none() && self.panel.ui.menu.is_none() && self.panel.ui.thumb.is_none() { self.choose(None) }
             if self.panel.ui.menu.is_some() {
                 if self.panel.ui.menu == Some(Menu::Ask) { self.then = None }
                 self.panel.ui.menu = None;

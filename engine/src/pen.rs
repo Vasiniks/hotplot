@@ -302,6 +302,12 @@ impl<'a> Pen<'a> {
     pub fn disc(&mut self, x: f32, y: f32, r: f32, color: Color) {
         self.round([x - r, y - r, 2.0 * r, 2.0 * r], r, color);
     }
+    /// the shadow inside the edge of a round picture
+    pub fn dent(&mut self, x: f32, y: f32) {
+        for (k, dark) in [0.297, 0.174, 0.081, 0.031].into_iter().enumerate() {
+            self.ring(x, y, 14.5 - k as f32, 1.0, ink(dark));
+        }
+    }
     pub fn ring(&mut self, x: f32, y: f32, r: f32, line: f32, color: Color) {
         self.rim([x - r, y - r, 2.0 * r, 2.0 * r], [r; 4], line, color);
     }

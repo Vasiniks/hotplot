@@ -51,6 +51,10 @@ enum Mark {
     Fraction(bool),
 }
 
+/// a sign without a colour: the mouse on it makes it darker
+fn gutter_ink(sel: bool, over: bool) -> Color {
+    if sel { faint(WHITE, if over { 1.0 } else { 0.9 }) } else { ink(if over { 0.7 } else { 0.5 }) }
+}
 impl Row<'_, '_> {
     pub fn json(&self) -> &Json {
         &self.doc.list[self.i]
@@ -152,9 +156,11 @@ impl Row<'_, '_> {
         let over = self.hover(&Act::Icon(id.clone(), 0));
         match self.doc.kind(self.i) {
             "folder" => {
-                self.outline(x, y, over, sel, hidden);
-                if !hidden {
-                    self.pen.icon(Icon::Folder, 11.44, x, y - 0.5, if sel { faint(WHITE, 0.9) } else { ink(if over { 0.8 } else { 0.5 }) });
+                if hidden {
+                    self.hidden(x, y);
+                } else {
+                    self.outline(x, y, over, sel);
+                    self.pen.icon(Icon::Folder, 11.44, x, y - 0.5, gutter_ink(sel, over));
                 }
                 self.pen.hit(hot, Act::Icon(id.clone(), 0), show);
             }
@@ -168,8 +174,7 @@ impl Row<'_, '_> {
                     if let Some(&which) = self.ui.thumbs.get(self.json()["image_url"].as_str().unwrap_or("")) {
                         self.pen.mark(x, y, Ink::Thumb { which, size: 29.0 }, WHITE);
                     }
-                    self.pen.ring(x, y, 14.5, 1.0, ink(0.15));
-                    self.pen.ring(x, y, 13.5, 1.0, ink(0.06));
+                    self.pen.dent(x, y);
                 }
                 self.pen.hit(hot, Act::Icon(id.clone(), 0), show);
             }
@@ -202,36 +207,34 @@ impl Row<'_, '_> {
                 Mark::Slider => {
                     let plays = self.json()["slider"]["isPlaying"] == true;
                     let over = self.hover(&Act::Play(id.clone()));
-                    self.outline(x, y, over, sel, false);
-                    let c = if sel { faint(WHITE, 0.9) } else { ink(if over { 0.8 } else { 0.5 }) };
+                    self.outline(x, y, over, sel);
+                    let c = gutter_ink(sel, over);
                     self.pen.icon(if plays { Icon::Pause } else { Icon::Play }, 10.4, x + if plays { 0.0 } else { 1.5 }, y, c);
                     let name = self.left();
                     self.pen.hit(hot, Act::Play(id.clone()), format!("{} {name} Animation", if plays { "Pause" } else { "Play" }));
                     let c = if sel { WHITE } else { ink(0.65) };
-                    let over = self.hover(&Act::Modes(id.clone()));
-                    self.pen.icon(mode_icon(self.json()), 14.56, 18.5, 47.5 + foot(29.0, 10.4) - half_sign(14.56), faint(c, if over { 1.0 } else { 0.75 }));
+                    self.pen.icon(mode_icon(self.json()), 14.56, 18.5, 47.5 + foot(29.0, 10.4) - half_sign(14.56), faint(c, 0.75));
                     self.pen.hit([6.5, 47.5, 24.0, 24.0], Act::Modes(id.clone()), "Animation Properties");
                 }
                 Mark::Action => {
                     let over = self.hover(&Act::Run(id.clone()));
-                    self.outline(x, y, over, sel, false);
-                    let c = if sel { faint(WHITE, 0.9) } else { ink(if over { 0.8 } else { 0.5 }) };
-                    self.pen.icon(Icon::Minus, 9.0, x - 2.0, y, c);
-                    self.pen.icon(Icon::ChevronRight, 11.5, x + 3.0, y, c);
+                    self.outline(x, y, over, sel);
+                    let c = gutter_ink(sel, over);
+                    self.pen.icon(Icon::Minus, 9.0, x - 3.4, y + 0.5, c);
+                    self.pen.icon(Icon::ChevronRight, 11.9, x + 4.3, y + 0.4, c);
                     self.pen.hit(hot, Act::Run(id.clone()), "Run Action");
                 }
                 Mark::Fraction(on) => {
                     let act = Act::Put(id.clone(), "displayEvaluationAsFraction", if on { Json::Null } else { json!(true) });
                     let over = self.hover(&act);
                     if on {
-                        self.pen.disc(x, y, 14.5, grey(if sel { 255 } else { 68 }));
+                        self.pen.disc(x, y, 14.5, gutter_ink(sel, over));
                     } else {
-                        self.outline(x, y, over, sel, false);
+                        self.outline(x, y, over, sel);
                     }
-                    let c = if on { if sel { BLUE } else { WHITE } } else if sel { faint(WHITE, 0.9) } else { ink(if over { 0.8 } else { 0.5 }) };
-                    self.pen.rim([x - 2.5, y - 7.5, 5.0, 6.0], [1.0; 4], 1.0, c);
-                    self.pen.rect([x - 4.0, y, 8.0, 1.0], c);
-                    self.pen.rim([x - 2.5, y + 2.5, 5.0, 6.0], [1.0; 4], 1.0, c);
+                    let c = if !on { gutter_ink(sel, over) } else if sel { BLUE } else { grey(if over { 250 } else { 246 }) };
+                    for top in [-8.5, 1.5] { self.pen.rim([x - 3.1, y + top, 6.2, 6.1], [1.4; 4], 1.1, c) }
+                    self.pen.rect([x - 4.3, y - 1.0, 8.7, 1.1], c);
                     self.pen.hit(hot, act, "Convert to fraction");
                     self.pen.tip(if on { "Convert to decimal" } else { "Convert to fraction" });
                 }
@@ -246,9 +249,8 @@ impl Row<'_, '_> {
         }
         self.pen.hits.extend(own);
     }
-    fn outline(&mut self, x: f32, y: f32, over: bool, sel: bool, hidden: bool) {
-        let c = if sel { faint(WHITE, 0.9) } else { ink(if hidden { 0.2 } else if over { 0.8 } else { 0.5 }) };
-        self.pen.ring(x, y, 14.5, 2.0, c);
+    fn outline(&mut self, x: f32, y: f32, over: bool, sel: bool) {
+        self.pen.ring(x, y, 14.5, 2.0, gutter_ink(sel, over));
     }
     pub fn hidden(&mut self, x: f32, y: f32) {
         self.pen.ring(x, y, 14.5, 5.0, grey(214));
@@ -398,7 +400,9 @@ impl Row<'_, '_> {
         let end = self.pen.text(Face::Plain, "Change Image", 14.08, ink(0.6), from, base);
         self.pen.rect([from, base + 1.0, end - from, 1.0], ink(0.6));
         self.pen.hit([from, 14.0, end - from, 25.0], Act::Picture(self.id.clone()), "Change Image");
-        let half = x + 53.0 + (right - x - 53.0 - 2.0 + 6.8) * 0.585;
+        // (what the labels leave of the row, of 450 at the most, is shared by the left fields and the right ones: two parts and one)
+        let free = (right - x - 70.0).min(450.0) - 106.3;
+        let half = x + 109.7 + free * 2.0 / 3.0;
         // the fields of the row that is chosen are black, with a line below each
         let on = self.chosen();
         let c = if on { BLACK } else { ink(0.6) };
@@ -413,13 +417,13 @@ impl Row<'_, '_> {
                 let least = if path == "angle" && maths::SCREEN.get() == 1.0 { 20.58 } else { 20.19 };
                 let below = maths::thin();
                 let high = self.pen.stands(&l, 16.19).0.max(least);
-                (label, path, l, high, high + 2.0 + below)
+                (label, path, l, high + 2.0 + below)
             }).collect();
-            let tall = all.iter().map(|a| a.4).fold(0.0, f32::max);
+            let tall = all.iter().map(|a| a.3).fold(0.0, f32::max);
             let middle = y + tall / 2.0;
-            for (k, (label, path, latex, high, whole)) in all.into_iter().enumerate() {
+            for (k, (label, path, latex, whole)) in all.into_iter().enumerate() {
                 let (at, from) = if k == 0 { (left, left + 57.66) } else { (half, half + 50.62) };
-                let room = if k == 0 { half - 9.0 } else { right - 26.02 } - from;
+                let room = if k == 0 { half - 9.0 } else { half + 39.6 + free / 3.0 } - from;
                 let letters = lines(14.08);
                 self.pen.line(label, 14.08, c, at, middle - letters / 2.0, letters);
                 let top = middle - whole / 2.0;
@@ -872,18 +876,19 @@ impl Row<'_, '_> {
                 if apart * long as f64 >= 900.0 && count < 200.0 {
                     let mut at = apart;
                     while at < 100.0 {
-                        self.pen.rect([from + at as f32 / 100.0 * long - 1.0, b + 10.0, 2.0, 2.0], WHITE);
+                        self.pen.round([from + at as f32 / 100.0 * long - 1.0, b + 10.0, 2.0, 2.0], 1.0, WHITE);
                         at += apart;
                     }
                 }
             }
             if s.from <= 0.0 && s.to >= 0.0 && s.from < s.to {
-                self.pen.rect([from + part(0.0) * long - 1.0, b + 10.0, 2.0, 2.0], ink(0.35));
+                self.pen.round([from + part(0.0) * long - 1.0, b + 10.0, 2.0, 2.0], 1.0, ink(0.35));
             }
             let knob = from + part(s.now) * long;
-            let held = matches!(&self.ui.thumb, Some((t, true)) if *t == id);
+            // its middle grows until it fills it, in 0.2 s, when the mouse comes
+            let grown = self.ui.swell.iter().find(|k| k.0 == id).map_or(0.0, |k| k.1);
             self.pen.disc(knob, b + 11.0, 11.0, faint(BLUE, 0.35 * pale));
-            self.pen.disc(knob, b + 11.0, if held { 11.0 } else { 2.75 }, faint(BLUE, pale));
+            self.pen.disc(knob, b + 11.0, 2.75 + 8.25 * crate::menus::bend(grown as f64, [0.25, 0.1, 0.25, 1.0]) as f32, faint(BLUE, pale));
             self.pen.hit([from, b, long, 22.0], Act::Track(id.clone(), from, to), String::new());
             self.pen.hit([knob - 19.0, b - 8.0, 38.0, 33.0], Act::Knob(id, from, to), format!("\"{name}\""));
         }

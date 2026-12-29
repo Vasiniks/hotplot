@@ -19,6 +19,10 @@ fn needle(pen: &mut Pen, cx: f32, cy: f32, size: f32, by: f32, around: Color, c:
     pen.turned(Icon::BarEdge, 27.0 * one, cx, cy + 5.5 * one, by, around);
     pen.turned(Icon::Bar, 27.0 * one, cx, cy + 5.5 * one, by, c);
 }
+/// how far the top of a menu is above the middle of the sign it belongs to: a little less where the lines of the list are thicker than its pixels
+fn beside() -> f32 {
+    19.0 - 4.0 * (crate::maths::line(1.0) - 1.0)
+}
 /// where the needle of a metronome at rest is
 pub const LEANS: f32 = -20.0;
 /// The needle some milliseconds after the ticker began: to the right and back in half a second, whatever the ticker's
@@ -26,13 +30,17 @@ pub const LEANS: f32 = -20.0;
 pub fn swing(ms: f64) -> f32 {
     let half = (ms / 250.0).rem_euclid(2.0);
     let x = if half > 1.0 { 2.0 - half } else { half };
-    // x(t) = 1.26 t (1-t)² + 1.74 t² (1-t) + t³, y(t) = 3 t² - 2 t³
+    (-20.0 + 40.0 * bend(x, [0.42, 0.0, 0.58, 1.0])) as f32
+}
+/// how far something has come after the part `x` of its time, on a curve as style sheets give it: its two inner points
+pub fn bend(x: f64, [a, b, c, d]: [f64; 4]) -> f64 {
+    let at = |t: f64, p: f64, q: f64| 3.0 * p * t * (1.0 - t).powi(2) + 3.0 * q * t * t * (1.0 - t) + t.powi(3);
     let (mut low, mut high) = (0.0, 1.0);
     for _ in 0..20 {
-        let t: f64 = (low + high) / 2.0;
-        if 1.26 * t * (1.0 - t).powi(2) + 1.74 * t * t * (1.0 - t) + t.powi(3) < x { low = t } else { high = t }
+        let t = (low + high) / 2.0;
+        if at(t, a, c) < x { low = t } else { high = t }
     }
-    (-20.0 + 40.0 * (3.0 * low * low - 2.0 * low.powi(3))) as f32
+    if x >= 1.0 { 1.0 } else { at(low, b, d) }
 }
 
 /// The row of the ticker: how wide and high its two fields are, and whether "every ..." has a line of its own
@@ -167,7 +175,7 @@ pub fn menu(pen: &mut Pen, ui: &mut Ui, g: &mut Graph, doc: &Doc, which: Menu, a
             let h = all.min((window[1] - 55.0).max(60.0));
             // beside the sign, or below that of a column
             let table = doc.find(&id).is_some_and(|i| doc.kind(i) == "table");
-            let (x, y) = if table { (at[0] - 19.0, (at[1] + 21.5).min(window[1] - h - 4.0)) } else { (at[0] + 21.5, if all > h { 4.0 } else { (at[1] - 19.0).min(window[1] - h - 49.0) }) };
+            let (x, y) = if table { (at[0] - 19.0, (at[1] + 21.5).min(window[1] - h - 4.0)) } else { (at[0] + 21.5, if all > h { 4.0 } else { (at[1] - beside()).min(window[1] - h - 49.0) }) };
             let (x, y) = (x.min(window[0] - w - 4.0).max(4.0), y.max(4.0));
             pen.popover([x, y, w, h], Some(if table { (false, at[0] - x) } else { (true, at[1] - y) }).filter(|a| a.1 > 0.0 && a.1 < if table { w } else { h + 8.0 }));
             ui.menu_room = (all - h).max(0.0);
@@ -266,17 +274,21 @@ fn words(pen: &mut Pen, ui: &Ui, x: f32, y: f32, h: f32, size: f32, all: &[(&str
 fn modes(pen: &mut Pen, ui: &Ui, doc: &Doc, id: Id, at: [f32; 2], window: [f32; 2]) {
     let Some(i) = doc.find(&id) else { return };
     let s = &doc.list[i]["slider"];
-    let h = 134.0;
-    let (x, y) = (at[0] + 24.5, (at[1] - 19.0).min(window[1] - h - 49.0).max(4.0));
-    pen.popover([x, y, 143.0, h], Some((true, at[1] - y)));
-    pen.line("Animation Mode", 16.0, grey(102), x + 13.0, y + 13.0, 18.0);
+    // (a line of its headings, and an edge, on whole pixels of the screen)
+    let (t, b) = (crate::pen::lines(16.0), crate::maths::line(1.0));
+    let h = 94.0 + 2.0 * t + 4.0 * b;
+    let w = 28.0 + 2.0 * b;
+    let (x, y) = (at[0] + 24.5, (at[1] - beside()).min(window[1] - h - 49.0).max(4.0));
+    pen.popover([x, y, 21.0 + 4.0 * w + 2.0 * b, h], Some((true, at[1] - y)));
+    pen.line("Animation Mode", 16.0, grey(102), x + 12.0 + b, y + 12.0 + b, t);
     let mode = s["loopMode"].as_str().unwrap_or("");
     let one = |icon: Icon, name: &'static str, m: &str| (icon, 16.0, name, Act::Put(id.clone(), "slider/loopMode", if m.is_empty() { Json::Null } else { json!(m) }), mode == m);
-    segments(pen, ui, x + 13.0, y + 36.0, 30.0, 26.0, ink(0.85), &[one(Icon::LoopBothWays, "Loop forwards and backwards", ""), one(Icon::LoopOneWay, "Repeat in one direction", "LOOP_FORWARD"),
+    segments(pen, ui, x + 12.0 + b, y + 17.0 + b + t, w, 24.0 + 2.0 * b, ink(0.85), &[one(Icon::LoopBothWays, "Loop forwards and backwards", ""), one(Icon::LoopOneWay, "Repeat in one direction", "LOOP_FORWARD"),
         one(Icon::PlayOnce, "Play once", "PLAY_ONCE"), one(Icon::PlayOn, "Play indefinitely", "PLAY_INDEFINITELY")]);
-    pen.line("Speed", 16.0, grey(102), x + 13.0, y + 72.0, 18.0);
+    let y = y + 51.0 + t + 3.0 * b;
+    pen.line("Speed", 16.0, grey(102), x + 12.0 + b, y, t);
     for (dx, faster, name) in [(13.0, false, "Animate Slower"), (84.0, true, "Animate Faster")] {
-        let r = [x + dx, y + 95.0, 26.0, 26.0];
+        let r = [x + dx - 1.0 + b, y + t + 5.0, 26.0, 26.0];
         let act = Act::Faster(id.clone(), faster);
         if ui.hover.as_ref() == Some(&act) {
             pen.round(r, 4.0, ink(0.05));
@@ -287,7 +299,7 @@ fn modes(pen: &mut Pen, ui: &Ui, doc: &Doc, id: Id, at: [f32; 2], window: [f32; 
     }
     let speed = 4000.0 / s["animationPeriod"].as_f64().unwrap_or(4000.0);
     let text = format!("{}x", (speed * 100.0).round() / 100.0);
-    pen.middle(&text, 13.0, BLACK, [x + 39.0, y + 100.0, 45.0, 15.0]);
+    pen.middle(&text, 13.0, BLACK, [x + 38.0 + b, y + t + 10.0, 45.0, 15.0]);
 }
 /// the speeds the two buttons go through
 pub const SPEEDS: [f64; 18] = [0.05, 0.1, 0.15, 0.2, 0.35, 0.5, 0.75, 1.0, 1.5, 2.0, 3.5, 5.0, 7.5, 10.0, 15.0, 20.0, 20.0, 20.0];
@@ -408,21 +420,22 @@ fn path(base: &str, key: &str) -> &'static str {
 }
 impl Sheet<'_, '_, '_> {
     fn part(&mut self) {
-        self.pen.rect([self.x + 1.0, self.y, self.w - 2.0, 1.0], LINE);
-        self.y += 1.0;
+        let b = crate::maths::line(1.0);
+        self.pen.rect([self.x + 1.0, self.y, self.w - 2.0, b], LINE);
+        self.y += b;
     }
     /// a heading with a switch; on: what a press puts
     fn title(&mut self, text: &str, on: Option<(bool, Act, &str)>) {
         self.heading(text, BLACK, on);
     }
     fn heading(&mut self, text: &str, color: Color, on: Option<(bool, Act, &str)>) {
-        self.pen.line(text, 16.0, color, self.x + 11.0, self.y + 9.0, 18.0);
+        self.pen.line(text, 16.0, color, self.x + 11.0, self.y + 10.0, crate::pen::lines(16.0));
         if let Some((on, act, name)) = on {
             let (x, y) = (self.x + self.w - 46.0, self.y + 6.0);
             self.pen.switch(x, y, on, self.ui.hover.as_ref() == Some(&act));
             self.pen.hit([x, y, 40.0, 24.0], act, name);
         }
-        self.y += 28.0;
+        self.y += 10.0 + crate::pen::lines(16.0);
     }
     /// the colours stand below the first part that is shown; where nothing is there are none
     fn after(&mut self, shown: bool, e: &Json, own: &[(String, Vec<Color>)]) {
@@ -436,19 +449,21 @@ impl Sheet<'_, '_, '_> {
     }
     /// a sign, a small field and what stands in it while it is empty
     fn value(&mut self, e: &Json, icon: Icon, key: &str, or: &str, name: &str) {
+        // (how much thicker a line is than one pixel of the page, where that is less than one of the screen)
+        let more = crate::maths::line(1.0) - 1.0;
         let y = self.y + 3.0;
-        self.pen.icon(icon, 16.0, self.x + 19.0, y + 17.0, grey(148));
+        self.pen.icon(icon, 16.0, self.x + 19.0, y + 17.0 + 5.0 * more, grey(148));
         let place = Place::new(&self.id, path(self.base, key));
         let latex = e[key].as_str().unwrap_or("").to_string();
         let now = match &self.ui.focus { Some(crate::panel::Focus { place: p, edit: crate::panel::Edit::Maths(f), .. }) if *p == place => f.latex(), _ => latex.clone() };
         let x = self.x + 30.0;
         if now.is_empty() {
-            self.pen.maths(or, 14.44, ink(0.47), x + 0.5, y + 9.8);
+            self.pen.maths(or, 14.44, ink(0.47), x + 0.5, y + 9.3);
         }
         let on = self.ui.focused(&place.id, &place.path);
-        field(self.pen, self.ui, place, &latex, 14.44, BLACK, x + 0.5, y + 9.8, 41.0, [x, y + 6.0, 42.0, 24.0], name);
-        self.pen.rect(if on { [x, y + 27.6, 42.0, 2.0] } else { [x, y + 28.6, 42.0, 1.0] }, if on { BLUE } else { ink(0.2) });
-        self.y += 31.6;
+        field(self.pen, self.ui, place, &latex, 14.44, BLACK, x + 0.5, y + 9.3, 41.0, [x, y + 6.0, 42.0, 24.0], name);
+        self.pen.rect(if on { [x, y + 27.6, 42.0, 2.0] } else { [x, y + 28.6, 42.0, 1.0 + more] }, if on { BLUE } else { ink(0.2) });
+        self.y += 31.6 + 0.85 * more;
     }
     /// (`styles`: whether it can be dashed: the edge of an area can't)
     fn lines(&mut self, e: &Json, styles: bool) {
@@ -498,7 +513,7 @@ impl Sheet<'_, '_, '_> {
     }
     fn tick(&mut self, text: &str, on: bool, act: Act) {
         self.pen.check(self.x + 11.0, self.y, 17.59, on);
-        let to = self.pen.line(text, 14.4, grey(51), self.x + 33.6, self.y + 0.8, 16.0);
+        let to = self.pen.line(text, 14.4, grey(51), self.x + 33.6, self.y + 0.8 - 2.0 * (crate::maths::line(1.0) - 1.0), crate::pen::lines(14.4));
         self.pen.hit([self.x + 11.0, self.y, to - self.x - 11.0, 18.0], act, text);
         self.y += 17.59;
     }
@@ -518,7 +533,8 @@ fn style(pen: &mut Pen, ui: &mut Ui, g: &mut Graph, doc: &Doc, id: &Id, column: 
     let drags = whole["draggable"] == true && middle.is_some();
     let w = if kind != Draws::Picture { 222.0 } else if whole["clickableInfo"]["enabled"] == true || drags { 197.0 } else { 187.0 };
     let toggle = |key: &'static str, on: bool| Act::Put(id.clone(), path(&base, key), json!(!on));
-    let mut s = Sheet { pen, ui, id: id.clone(), base: &base, x, y: y + 1.0, w, colored: false };
+    let b = crate::maths::line(1.0);
+    let mut s = Sheet { pen, ui, id: id.clone(), base: &base, x: x - 1.0 + b, y: y + b, w, colored: false };
     let hidden = e["hidden"] == true;
     // a click on one of many can ask which one it was
     let many = match kind {
@@ -610,8 +626,7 @@ fn style(pen: &mut Pen, ui: &mut Ui, g: &mut Graph, doc: &Doc, id: &Id, column: 
                 if let Some(&which) = s.ui.thumbs.get(e["image_url"].as_str().unwrap_or("")) {
                     s.pen.mark(cx, cy, crate::glyphs::Ink::Thumb { which, size: 29.0 }, [1.0, 1.0, 1.0, o as f32]);
                 }
-                s.pen.ring(cx, cy, 14.5, 1.0, ink(0.15));
-                s.pen.ring(cx, cy, 13.5, 1.0, ink(0.06));
+                s.pen.dent(cx, cy);
                 if (now - o).abs() < 0.01 {
                     s.pen.icon(Icon::Check, 17.5, cx, cy, WHITE);
                 }
@@ -650,7 +665,10 @@ fn style(pen: &mut Pen, ui: &mut Ui, g: &mut Graph, doc: &Doc, id: &Id, column: 
                 let fill = !hidden && if kind == Draws::Path { e["fill"] == true } else { e["fill"] != false };
                 s.title("Fill", (kind != Draws::Area).then(|| (fill, toggle("fill", fill), "Fill visible")));
                 if fill {
+                    // (closer to its title than those of the lines)
+                    s.y -= 3.0;
                     s.value(&e, Icon::Opacity, "fillOpacity", "0.4", "Fill Opacity");
+                    s.y += 3.0;
                 }
                 s.y += 10.0;
                 s.after(fill, &e, &own);
@@ -698,7 +716,7 @@ fn style(pen: &mut Pen, ui: &mut Ui, g: &mut Graph, doc: &Doc, id: &Id, column: 
             s.y += 10.0;
             s.after(points, &e, &own);
             if kind == Draws::Dots {
-                return (w, s.y + 1.0 - y);
+                return (w, s.y + b - y);
             }
             if kind != Draws::Column {
                 s.part();
@@ -792,7 +810,7 @@ fn style(pen: &mut Pen, ui: &mut Ui, g: &mut Graph, doc: &Doc, id: &Id, column: 
         }
         Draws::Folder => {}
     }
-    (w, s.y + 1.0 - y)
+    (w, s.y + b - y)
 }
 /// the name a picture's middle consists of, if it is a point of the graph
 pub fn middle_of(g: &Graph, i: usize) -> Option<crate::parse::Name> {

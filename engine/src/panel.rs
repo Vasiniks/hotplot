@@ -88,6 +88,8 @@ pub struct Ui {
     pub limits: Option<Id>,
     /// the slider that keys move, and whether the mouse holds it
     pub thumb: Option<(Id, bool)>,
+    /// how far the middles of the knobs have grown that the mouse is on or was on, 0 to 1
+    pub swell: Vec<(Id, f32)>,
     /// the button that keys press
     pub ring: Option<Act>,
     /// the cursor is seen

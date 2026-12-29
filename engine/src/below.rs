@@ -394,6 +394,7 @@ impl Row<'_, '_> {
                 let under = 2.0 * crate::maths::thin() - 2.0;
                 self.capitals("BAR HEIGHTS", 10.88, x, y + 0.5);
                 self.pen.icon(Icon::Question, 10.88, x + 82.21, y + 5.5, ink(0.6));
+                self.pen.hit([x + 75.0, y - 1.5, 14.5, 14.5], Act::Link("https://help.desmos.com/hc/en-us/articles/360022405991".into()), "Help");
                 let mode = how["histogramMode"].as_str().unwrap_or("count");
                 let one = |n: &'static str, v: &str| (n, 65.0, self.put_part("vizProps/histogramMode", if v == "count" { Json::Null } else { json!(v) }), mode == v);
                 let all = vec![one("Count", "count"), one("Relative", "relative"), one("Density", "density")];

@@ -92,7 +92,8 @@ impl Glyphs {
             let (top, foot) = (c[0].max(c[1]), c[2].max(c[3]));
             plain(out, x0, y0 + top, x1, y1 - foot);
             plain(out, x0 + c[0], y0, x1 - c[1], y0 + top);
-            plain(out, x0 + c[3], y1 - foot, x1 - c[2], y1);
+            // (where an odd height makes the corners meet, the upper ones have the row in the middle)
+            plain(out, x0 + c[3], (y1 - foot).max(y0 + top), x1 - c[2], y1);
             // corners that are less round than their neighbours
             plain(out, x0, y0 + c[0], x0 + c[0], y0 + top);
             plain(out, x1 - c[1], y0 + c[1], x1, y0 + top);
