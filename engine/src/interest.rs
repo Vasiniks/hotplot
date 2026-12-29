@@ -6,7 +6,10 @@ use crate::frame::What;
 use crate::graph::Graph;
 use crate::scene::View;
 use crate::value::Ty;
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
+use web_time::Instant;
 
 type P = [f64; 2];
 /// not more than this many are looked for
@@ -69,45 +72,15 @@ impl Graph {
     }
 
     /// the grey points of item i, within what is seen
+    #[cfg(test)]
     pub fn interest(&mut self, i: usize) -> Vec<P> {
-        let v = View::new(self, 1.0);
-        let mut out: Vec<P> = vec![];
-        let own = self.elements(i);
-        let mut others = vec![];
-        for j in 0..self.items.len() {
-            if j == i {
-                continue;
-            }
-            for k in self.elements(j) {
-                others.extend(self.formula_of(j, k as usize));
-            }
-        }
-        let trig = self.trigonometric(i);
-        for k in own {
-            let Some(f) = self.formula_of(i, k as usize) else { continue };
-            let mut found: Vec<P> = vec![];
-            if f.shape == Shape::Plane {
-                let Some(What::Curves(l)) = self.shown[i].as_ref().map(|s| &s.what) else { continue };
-                let line: Vec<Drawn> = l.iter().filter(|d| d.index == k).cloned().collect();
-                for l in line.iter().flat_map(|d| &d.lines) {
-                    self.on_plane(&f, l, &others, &v, &mut found);
-                }
-            } else {
-                self.on_line(&f, &others, trig, &v, &mut found);
-            }
-            for p in found {
-                let at = v.pixel(p);
-                let new = !out.iter().any(|o| { let o = v.pixel(*o); (o[0] - at[0]).hypot(o[1] - at[1]) < 1e-3 });
-                if new && (-0.01..=v.width + 0.01).contains(&at[0]) && (-0.01..=v.height + 0.01).contains(&at[1]) && out.len() < MOST {
-                    out.push(p);
-                }
-            }
-        }
-        out
+        let mut s = Search::new(self, i);
+        s.go(self, None);
+        s.out
     }
 
-    /// of a curve of x or y, along its axis
-    fn on_line(&mut self, f: &Formula, others: &[Formula], trig: bool, v: &View, out: &mut Vec<P>) {
+    /// of a curve of x or y, along its axis: what it does itself (None), or where it meets another
+    fn on_line(&mut self, f: &Formula, other: Option<&Formula>, trig: bool, v: &View, out: &mut Vec<P>) {
         let up = f.shape == Shape::Up;
         let long = if up { v.width } else { v.height };
         let own = |s: f64| { let p = v.under(s, s); if up { p[0] } else { p[1] } };
@@ -119,6 +92,13 @@ impl Graph {
             if trig && part != 0.0 && (pi - x).abs() <= near { pi } else { shortest(x, near) }
         };
         let (dependent, zero_at) = (if up { 1 } else { 0 }, v.pixel([0.0, 0.0]));
+        if let Some(o) = other {
+            for (s, sure) in roots(&mut |s| { let p = f.point(self, own(s)); if p[dependent].is_finite() { o.off(self, p) } else { f64::NAN } }, long) {
+                let x = neat(s, if sure { 1e-7 } else { 2e-3 });
+                out.push(f.point(self, x));
+            }
+            return;
+        }
         // where it is zero
         for (s, sure) in roots(&mut |s| f.point(self, own(s))[dependent], long) {
             let x = neat(s, if sure { 1e-7 } else { 2e-3 });
@@ -133,44 +113,38 @@ impl Graph {
             let x = neat(s, 1e-4);
             out.push(f.point(self, x));
         }
-        for o in others {
-            for (s, sure) in roots(&mut |s| { let p = f.point(self, own(s)); if p[dependent].is_finite() { o.off(self, p) } else { f64::NAN } }, long) {
-                let x = neat(s, if sure { 1e-7 } else { 2e-3 });
-                out.push(f.point(self, x));
-            }
-        }
-        out.retain(|p| p[0].is_finite() && p[1].is_finite());
     }
 
-    /// of an equation, along its line as it is drawn
-    fn on_plane(&mut self, f: &Formula, line: &[P], others: &[Formula], v: &View, out: &mut Vec<P>) {
+    /// Of an equation, along its line as it is drawn: a part of its places. `what`: the axis along x, the one along y, the other curves, and last
+    /// where it is level. `last`: the place where something was found before.
+    #[allow(clippy::too_many_arguments)]
+    fn on_plane(&mut self, f: &Formula, line: &[P], part: std::ops::Range<usize>, what: usize, others: &[Formula], last: &mut Option<usize>, v: &View, out: &mut Vec<P>) {
         let mut own = |g: &mut Graph, p: P| f.off(g, p);
-        let mut meet = |g: &mut Graph, other: &mut dyn FnMut(&mut Graph, P) -> f64, straight: bool| {
-            let at: Vec<f64> = line.iter().map(|&p| other(g, p)).collect();
-            let mut last = None;
-            for n in 0..at.len() {
-                let crossed = n > 0 && at[n - 1] * at[n] <= 0.0;
-                let near = n > 0 && n + 1 < at.len() && at[n].abs() <= at[n - 1].abs() && at[n].abs() <= at[n + 1].abs() && off_pixels(g, other, line[n], v) < if straight { 0.6 } else { 1.5 };
-                if (crossed || near) && last.is_none_or(|l| n > l + 1) {
-                    if let Some(p) = settle(g, &mut own, other, line[n], v) {
+        let n = line.len();
+        if what < 2 + others.len() {
+            let mut other = |g: &mut Graph, p: P| match what { 0 => p[1], 1 => p[0], _ => others[what - 2].off(g, p) };
+            let from = part.start.saturating_sub(1);
+            let at: Vec<f64> = line[from..(part.end + 1).min(n)].iter().map(|&p| other(self, p)).collect();
+            for k in part {
+                let at = |k: usize| at[k - from];
+                let crossed = k > 0 && at(k - 1) * at(k) <= 0.0;
+                let near = k > 0 && k + 1 < n && at(k).abs() <= at(k - 1).abs() && at(k).abs() <= at(k + 1).abs() && off_pixels(self, &mut other, line[k], v) < if what < 2 { 0.6 } else { 1.5 };
+                if (crossed || near) && last.is_none_or(|l| k > l + 1) {
+                    if let Some(p) = settle(self, &mut own, &mut other, line[k], v) {
                         out.push(p);
-                        last = Some(n);
+                        *last = Some(k);
                     }
                 }
             }
-        };
-        meet(self, &mut |_, p| p[1], true);
-        meet(self, &mut |_, p| p[0], true);
-        for o in others {
-            meet(self, &mut |g, p| o.off(g, p), false);
+            return;
         }
         // level where it doesn't change from side to side
-        let n = line.len();
         let round = n > 3 && line[0] == line[n - 1];
-        for k in 0..n {
+        for k in part {
             let (a, b) = if round { (line[(k + n - 2) % (n - 1)], line[(k + 1) % (n - 1)]) } else if k > 0 && k + 1 < n { (line[k - 1], line[k + 1]) } else { continue };
-            let y = line[k][1];
-            if (y - a[1]) * (y - b[1]) >= 0.0 && (y != a[1] || y != b[1]) {
+            // (a level line isn't quite level in its last digits)
+            let [a, b] = [a, b].map(|q| (line[k][1] - q[1]) * v.unit_y).map(|d| if d.abs() < 1e-6 { 0.0 } else { d });
+            if a * b >= 0.0 && (a != 0.0 || b != 0.0) {
                 let side = 0.01 / v.unit;
                 let mut level = |g: &mut Graph, p: P| f.off(g, [p[0] + side, p[1]]) - f.off(g, [p[0] - side, p[1]]);
                 if let Some(p) = settle(self, &mut own, &mut level, line[k], v) {
@@ -178,6 +152,87 @@ impl Graph {
                 }
             }
         }
+    }
+}
+
+/// The search for the grey points of an item, in parts: a fine pattern has thousands, and no picture waits for them.
+pub struct Search {
+    view: View,
+    own: Vec<(u32, Formula)>,
+    /// for equations: the lines as they are drawn
+    lines: Arc<Vec<Drawn>>,
+    others: Vec<Formula>,
+    trig: bool,
+    /// which element, which of its lines, what is looked for there and from which place on
+    at: [usize; 4],
+    last: Option<usize>,
+    /// what was found, by hundredths of a pixel
+    seen: HashMap<[i64; 2], Vec<P>>,
+    pub out: Vec<P>,
+}
+impl Search {
+    pub fn new(g: &mut Graph, i: usize) -> Search {
+        let own = g.elements(i);
+        let mut others = vec![];
+        for j in 0..g.items.len() {
+            if j == i {
+                continue;
+            }
+            for k in g.elements(j) {
+                others.extend(g.formula_of(j, k as usize));
+            }
+        }
+        let own = own.into_iter().filter_map(|k| Some((k, g.formula_of(i, k as usize)?))).collect();
+        let lines = match g.shown[i].as_ref().map(|s| &s.what) { Some(What::Curves(l)) => l.clone(), _ => Arc::default() };
+        Search { view: View::new(g, 1.0), own, lines, others, trig: g.trigonometric(i), at: [0; 4], last: None, seen: HashMap::new(), out: vec![] }
+    }
+    /// until then, or to the end: false if something is left
+    pub fn go(&mut self, g: &mut Graph, until: Option<Instant>) -> bool {
+        while self.out.len() < MOST {
+            let Some((k, f)) = self.own.get(self.at[0]) else { return true };
+            let mut found = vec![];
+            let [_, line, what, place] = self.at;
+            if f.shape != Shape::Plane {
+                g.on_line(f, what.checked_sub(1).map(|o| &self.others[o]), self.trig, &self.view, &mut found);
+                self.at = if what < self.others.len() { [self.at[0], 0, what + 1, 0] } else { [self.at[0] + 1, 0, 0, 0] };
+            } else {
+                match self.lines.iter().filter(|d| d.index == *k).flat_map(|d| &d.lines).nth(line) {
+                    None => self.at = [self.at[0] + 1, 0, 0, 0],
+                    Some(l) => {
+                        let end = (place + 64).min(l.len());
+                        g.on_plane(f, l, place..end, what, &self.others, &mut self.last, &self.view, &mut found);
+                        self.at[3] = end;
+                        if end == l.len() {
+                            self.last = None;
+                            (self.at[2], self.at[3]) = (what + 1, 0);
+                            if what == 2 + self.others.len() {
+                                (self.at[1], self.at[2]) = (line + 1, 0);
+                            }
+                        }
+                    }
+                }
+            }
+            found.into_iter().for_each(|p| self.add(p));
+            if until.is_some_and(|u| Instant::now() >= u) {
+                return false;
+            }
+        }
+        true
+    }
+    /// if it can be seen and isn't there yet
+    fn add(&mut self, p: P) {
+        let v = &self.view;
+        let at = v.pixel(p);
+        if !(-0.01..=v.width + 0.01).contains(&at[0]) || !(-0.01..=v.height + 0.01).contains(&at[1]) || self.out.len() >= MOST {
+            return;
+        }
+        let home = at.map(|x| (x * 100.0).floor() as i64);
+        let near = |o: &P| (o[0] - at[0]).hypot(o[1] - at[1]) < 1e-3;
+        if (-1..2).any(|x| (-1..2).any(|y| self.seen.get(&[home[0] + x, home[1] + y]).is_some_and(|l| l.iter().any(near)))) {
+            return;
+        }
+        self.seen.entry(home).or_default().push(at);
+        self.out.push(p);
     }
 }
 

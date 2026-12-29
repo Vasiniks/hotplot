@@ -20,6 +20,7 @@ target/release/hotplot-engine frame graph.json                  # what is on the
 target/release/hotplot-engine play graph.json script.json       # ticks and clicks without a window
 target/release/hotplot-engine bench graph.json script.json      # the same five times, with the times by scene
 target/release/hotplot-engine time graph.json                   # how long loading and working out everything takes
+target/release/hotplot-engine smooth graph.json                 # how long a picture takes while the paper is dragged and zoomed and sliders move
 target/release/hotplot-engine draws graph.json                  # definitions that draw random numbers (tools/record.mjs asks for these)
 ```
 
@@ -37,8 +38,9 @@ target/release/hotplot-engine draws graph.json                  # definitions th
 | `--names joined` | names in the list as words, *money* for `m_{oney}`, where nothing is typed. Without it (or `index`) with an index, as Desmos shows them |
 | `--window 1200x800` | `shot --panel yes`: the size of the whole window |
 | `--scale 1.25` | `shot`: as on a screen that Windows enlarges to 125% |
-| `--seconds 10` | `run`: close after that time and tell the times |
-| `--runs 5` | `bench`: how often; `shot`: draw it so often and tell how long the graphics card took |
+| `--seconds 10` | `run`: close after that time and tell the times; `smooth`: each movement takes that long, with as many pictures as there can be instead of 60 a second |
+| `--runs 5` | `bench`: how often; `smooth`: how many pictures of each movement; `shot`: draw it so often and tell how long the graphics card took |
+| `--areas card`, `--areas processor` | who works out areas and equations in x and y: the graphics card where it can (as it is without the option) or always the processor. With `shot`: the picture as a window shows it once everything is worked out, and how many areas the card drew; without it `shot` leaves them to the processor |
 | `--set values.json` | give names other values first: `{"S_{core}": {"type": 1, "value": 5}}`, `type` as Desmos counts kinds (print.rs) |
 | `--mouse '[["move",400,250],["down"]]'` | `shot`: do this with the mouse first ([paper.md](engine/paper.md)) |
 | `--partly` | run although the graph uses something the engine doesn't have |
@@ -109,7 +111,32 @@ With the list there (`run`, `shot --panel`, `bench --panel`) also these. Places 
 
 **Functions that call themselves** work as in Desmos: the branch that ends says what kind the function gives, 10,000 calls may be open at once
 (more is undefined), a `with` around the call counts inside, too, and what the function gave for the same numbers is remembered. A list that
-decides whether it ends is worked out element by element. They run on the processor, also in curves and areas.
+decides whether it ends is worked out element by element. In curves and areas they are written out where it is known how deep they go; then
+the graphics card can take them too.
+
+**Areas and equations in x and y** (also in r and θ, lists of them, with conditions and the graph's own functions) are worked out by the graphics card in a
+window and in a page: the formula becomes a program of the card, and values that change go in as numbers, so a moving slider makes no new program.
+The first look at a new formula, until its program is made, comes from the processor, and so does what the card can't have:
+
+- chains (`1<xy<2`), lists of more than 32, lines wider than 8 pixels, `n!`, `\gcd`, `\operatorname{lcm}`, distributions and the like, integrals, statistics, sorting, recursion of unknown depth,
+  formulas of more than 4,000 steps; areas beside `y<f(x)`, `x<f(y)`, which are quick there
+- where 24 binary digits are too few. For every view 192 places are worked out with 53 digits and with 24; where the border would be off by more than
+  0.15 pixels, or a value is undefined only in one of them, the place counts as wrong. With more than 2 % of them wrong the processor draws the area: far zooms do that
+- an area under the mouse that can be clicked, and everything with `--areas processor`; `shot` without `--areas` too
+
+While the paper moves, the processor's curves and areas are drawn from the last ones, moved, until the new ones are there; at rest they are as exact as `shot`.
+
+Milliseconds for a picture at 2560 x 1440 on an RTX 5070, as many pictures as there can be, the median and the worst twentieth. The engine's own (`smooth --seconds 2`)
+wait for the card, those of Desmos (`smooth.mjs`) and of the engine's page don't:
+
+| dragged / zoomed | Desmos | Engine, `--areas processor` | Desmos with GLesmos | Engine | Engine in a page, WebGPU |
+|---|---|---|---|---|---|
+| `af(x,y)<\sin(x)`, f of four sines and cosines | 1.4 2.4 / 1.2 3.0 | 0.2 0.8 / 0.3 1.1 | 1.5 2.4 / 1.4 1.8 | 0.3 1.0 / 2.1 3.0 | 0.6 0.9 / 0.5 2.3 |
+| `\sin(20x)\sin(20y)>0` | 9.7 59 / 6.1 66 | 0.6 1.6 / 0.6 1.8 | 1.4 2.7 / 1.4 1.7 | 0.3 1.0 / 4.5 7.5 | - / 3.5 8.8 |
+| Mandelbrot by recursion | 1.3 2.2 / 1.1 3.2 | 0.2 0.9 / 0.3 1.2 | 1.3 1.9 / 1.3 1.6 | 0.6 1.2 / 1.3 2.1 | 0.9 1.2 / 0.6 1.3 |
+| `y=\{\mod(\floor(50x),2)=0:\sin(x)\}` and `\tan(x^2+y^2)=1` | 6.7 16 / 1.5 17 | 0.2 1.1 / 0.5 3.1 | 2.5 3.6 / 2.0 5.3 | 0.3 1.2 / 3.1 7.4 | 0.6 1.0 / 1.8 9.2 |
+
+With the slider a of the first moving: GLesmos 31 and 374 (16 pictures in 2 seconds), the engine 2.0 and 2.9, in a page 1.4 and 2.9.
 
 **What it can't do it says.** An unknown function or notation is an error at load, with the item's name. An item that can't be
 drawn and a picture that can't be had are named too. A mistake that Desmos
@@ -145,6 +172,10 @@ doesn't list (`hotplot`'s hidden functions), statistics and chances (`quantile`,
 | `play.rs` | actions, ticks, clicks, scripts, and the comparison with a run recorded in Desmos |
 | `frame.rs` | what is on the screen, and what a click meets |
 | `curves.rs` | lines and areas given by formulas |
+| `flat.rs`, `crew.rs` | their formulas as one list of small steps, worked out for many places at once; the threads that do it |
+| `tiles.rs` | areas and equations in x and y in tiles of 64 pixels, which stay when the paper moves |
+| `live.rs` | curves in a window: worked out beside the pictures, the last one drawn moved until the new one is there |
+| `areas.rs`, `shade.rs`, `area.wgsl`, `formula.wgsl` | areas and equations that the graphics card works out itself; their formulas as its programs |
 | `scene.rs`, `words.rs` | from there to triangles: graph paper, shapes, labels |
 | `gpu.rs`, `shader.wgsl`, `window.rs`, `pictures.rs` | the graphics card (wgpu), the window (winit), downloads |
 | `desk.rs` | what the mouse and the keys do in the window; knows nothing of winit, so the tests can use it |
@@ -218,6 +249,7 @@ The tools need Playwright's Chromium and one browser at a time.
 | `pictures.mjs` | what Desmos writes when pictures are chosen, moved and stretched, its frames and handles: `pictures.json` |
 | `drawn.mjs` | the places, sizes, angles, opacities, masks and order of the pictures Desmos hands to its canvas, beside `frame` |
 | `looks.mjs`, `keys.mjs`, `presses.mjs`, `keypad.mjs` | where Desmos puts the letters of formulas; formula and cursor after every key and mouse press; the keypad's buttons: the tests `looks.json`, `keys.json`, `presses.json`, `keypad.json` |
+| `smooth.mjs graph.json` | how long Desmos's pictures take in the movements of `smooth`; with `--desmodder folder` areas by its GLesmos |
 | `look.mjs graph.json out --raw` | a screenshot of Desmos and every call to its canvas |
 
 **Runs** (every written value and every click, then all values at the end and in between):

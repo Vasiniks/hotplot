@@ -444,3 +444,24 @@ pub fn play(g: &mut Graph, script: &Json, each: bool, out: Option<&str>, mut clo
     }
     Ok(check.wrong.is_empty())
 }
+
+/// Where the paper is after a part of a movement: a drag of a third of the paper to the left and back up, or a zoom to a third and out again.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn moved(what: &str, [l, r, b, t]: [f64; 4], size: (f64, f64), part: f64) -> Option<[f64; 4]> {
+    let (w, h) = (r - l, t - b);
+    match what {
+        "dragged" => {
+            let turn = part * std::f64::consts::TAU;
+            // whole pixels, as a mouse moves
+            let (x, y) = ((turn.sin() * size.0 / 3.0).round() * w / size.0, ((1.0 - turn.cos()) * size.1 / 6.0).round() * h / size.1);
+            Some([l + x, r + x, b + y, t + y])
+        }
+        "zoomed" => {
+            let by = 3f64.powf(-(part * std::f64::consts::TAU).sin());
+            // about a place beside the middle, as the mouse is
+            let (x, y) = (l + w * 0.6, b + h * 0.45);
+            Some([x - w * 0.6 * by, x + w * 0.4 * by, y - h * 0.45 * by, y + h * 0.55 * by])
+        }
+        _ => None,
+    }
+}

@@ -46,14 +46,14 @@ pub enum What {
     Pictures(Vec<Place>, Mask),
     Polygons(Vec<(u32, Corners)>),
     Points(Vec<(u32, [f64; 2])>),
-    Curves(Vec<crate::curves::Drawn>),
+    Curves(std::sync::Arc<Vec<crate::curves::Drawn>>),
 }
 
 pub struct Shown {
     pub what: What,
     /// the tick it was put together in, from which definitions
     pub built: u64,
-    used: Vec<u32>,
+    pub used: Vec<u32>,
 }
 
 /// Desmos takes a click this close to a point or an outline, in pixels
@@ -70,10 +70,7 @@ impl Graph {
         if let Some(s) = &mut self.shown[i] {
             let (built, used) = (s.built, std::mem::take(&mut s.used));
             // in the order they were asked for: the first change decides whether the others are needed at all
-            let stale = used.iter().any(|&d| {
-                self.fresh(d);
-                self.defs[d as usize].changed > built
-            });
+            let stale = self.changed(&used, built);
             self.shown[i].as_mut().unwrap().used = used;
             if !stale {
                 return false;
@@ -86,6 +83,17 @@ impl Graph {
         true
     }
 
+    /// whether one of these definitions has another value than at that time
+    pub fn changed(&mut self, used: &[u32], built: u64) -> bool {
+        used.iter().any(|&d| {
+            // another graph was opened
+            if d as usize >= self.defs.len() {
+                return true;
+            }
+            self.fresh(d);
+            self.defs[d as usize].changed > built
+        })
+    }
     /// the value of a part; None if the item has none or it is in error
     pub fn part_value(&mut self, i: usize, name: &str) -> Option<Val> {
         let d = self.part(i, name)?;
@@ -282,10 +290,12 @@ impl Graph {
                     continue;
                 }
                 let width = self.part_number(i, "lineWidth", 0, 2.5);
+                let here = self.curves_at(i, [x, y], 16.0);
                 if let Some(Shown { what: What::Curves(all), .. }) = &self.shown[i] {
+                    let all = here.as_ref().unwrap_or(all);
                     // its line, or anywhere in its area
                     let reach = if nearby { REACH } else { width / 2.0 + 3.0 };
-                    let within = |t: &[[f64; 2]; 3]| { let s = [0, 1, 2].map(|k| { let (a, b) = (t[k], t[(k + 1) % 3]); (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) }); s.iter().all(|s| *s >= 0.0) || s.iter().all(|s| *s <= 0.0) };
+                    let within = |t: &[[f64; 2]; 3]| { let s = [0, 1, 2].map(|k| { let (a, b) = (t[k], t[(k + 1) % 3]); (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) }); s != [0.0; 3] && (s.iter().all(|s| *s >= 0.0) || s.iter().all(|s| *s <= 0.0)) };
                     let on = |d: &crate::curves::Drawn| !nearby && d.area.iter().any(within) || crate::mouse::to_line(&view, &d.lines, view.pixel([x, y])).is_some_and(|b| b.0 <= reach);
                     let Some(index) = all.iter().rev().find(|d| on(d)).map(|d| d.index) else { continue };
                     if let Some(found) = self.pressed(i, index) {

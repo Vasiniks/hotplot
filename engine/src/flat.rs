@@ -1,0 +1,1837 @@
+//! The formula of a curve or an area as one flat list of small steps, for thousands of places at once.
+//!
+//! The evaluator (run.rs) walks a tree and counts in fractions, place by place. A curve asks for the same formula at every place, and only x
+//! (and y) differ. So the tree is walked once: whatever doesn't hang on x is worked out by the evaluator then and there (`Known`), and only the
+//! rest is written down, with calls written out and lists taken apart. Those steps run over many places side by side (`Plan`), in several
+//! threads, or as a program of the graphics card (shade.rs). What has no such form is refused (`None`), and goes the old way.
+use crate::code::{Bin, Code, Fold, Id, Node, Un};
+use crate::complex::Z;
+use crate::graph::Graph;
+use crate::num::{self, float};
+use crate::parse::{Big, Cmp};
+use crate::value::{Ty, Val};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// a step, by its number; also what it gives
+pub type Ref = u32;
+
+/// what happens to a negative number under a power that isn't whole
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Root {
+    /// it is undefined
+    Even,
+    /// as for its opposite: x^(2/3)
+    Same,
+    /// the opposite of that: x^(1/3)
+    Opposite,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Op {
+    /// a number that is written in the formula, by its bits
+    Const(u64),
+    /// a number that was worked out before: `Flat::given`
+    Given(u32),
+    /// the place: x, y
+    Var(u32),
+    /// a number for each round of the loops around it: the table, and how many of these loops it hangs on
+    Row(u32, u32),
+    /// an element of a list, counted from 0; undefined outside
+    Pick(u32, Ref),
+    Un(Un, Ref),
+    Bin(Bin, Ref, Ref),
+    /// the length of (a, b)
+    Long(Ref, Ref),
+    Whole(Ref, i32),
+    Power(Ref, Ref, Root),
+    /// one of the functions of extra.rs that take and give numbers; so many
+    Extra(u32, u32, [Ref; 3]),
+    Test(Cmp, Ref, Ref),
+    And(Ref, Ref),
+    Or(Ref, Ref),
+    Choose(Ref, Ref, Ref),
+    /// a loop, and what it carries from round to round (afterwards: what is left)
+    Begin(u32),
+    Held(u32, u32),
+    End(u32),
+}
+impl Op {
+    pub fn parts(&self, f: &mut impl FnMut(Ref)) {
+        match *self {
+            Op::Pick(_, a) | Op::Un(_, a) | Op::Whole(a, _) => f(a),
+            Op::Bin(_, a, b) | Op::Long(a, b) | Op::Power(a, b, _) | Op::Test(_, a, b) | Op::And(a, b) | Op::Or(a, b) => [a, b].into_iter().for_each(f),
+            Op::Choose(a, b, c) => [a, b, c].into_iter().for_each(f),
+            Op::Extra(_, n, all) => all[..n as usize].iter().for_each(|&a| f(a)),
+            _ => {}
+        }
+    }
+    fn renamed(self, f: impl Fn(Ref) -> Ref) -> Op {
+        match self {
+            Op::Pick(t, a) => Op::Pick(t, f(a)),
+            Op::Un(o, a) => Op::Un(o, f(a)),
+            Op::Whole(a, n) => Op::Whole(f(a), n),
+            Op::Bin(o, a, b) => Op::Bin(o, f(a), f(b)),
+            Op::Long(a, b) => Op::Long(f(a), f(b)),
+            Op::Power(a, b, k) => Op::Power(f(a), f(b), k),
+            Op::Test(c, a, b) => Op::Test(c, f(a), f(b)),
+            Op::And(a, b) => Op::And(f(a), f(b)),
+            Op::Or(a, b) => Op::Or(f(a), f(b)),
+            Op::Choose(a, b, c) => Op::Choose(f(a), f(b), f(c)),
+            Op::Extra(k, n, all) => Op::Extra(k, n, std::array::from_fn(|i| if i < n as usize { f(all[i]) } else { 0 })),
+            o => o,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Loop {
+    /// how many loops there are around it
+    pub depth: u32,
+    /// rounds, for each round of those around it; the most of them is how wide its tables are
+    pub counts: Vec<u32>,
+    pub width: u32,
+    /// where a carried number begins, and what it is after a round
+    pub held: Vec<(Ref, Ref)>,
+}
+
+/// numbers `from..from+long` of `rows`
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Table {
+    pub from: u32,
+    pub long: u32,
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct Flat {
+    pub ops: Vec<Op>,
+    pub given: Vec<f64>,
+    pub rows: Vec<f64>,
+    pub tables: Vec<Table>,
+    pub loops: Vec<Loop>,
+    pub outs: Vec<Ref>,
+}
+
+/// so many steps are written down at most, and so deep functions call each other
+const MOST: usize = 200_000;
+const DEEPEST: usize = if cfg!(target_arch = "wasm32") { 120 } else { 400 };
+const ROUNDS: usize = 200_000;
+const MOST_WAYS: usize = 400;
+
+// ---------------------------------------------------------------- from the tree
+
+/// what has no flat form
+struct Refused;
+type R<T> = Result<T, Refused>;
+
+/// a value while the tree is walked
+#[derive(Clone)]
+enum V {
+    /// doesn't hang on the place: worked out, for each round of the loops it hangs on
+    Known(Known),
+    One(Ref),
+    /// a point or a complex number
+    Pair(Ref, Ref),
+    /// a condition
+    Test(Ref),
+    /// a list that hangs on the place: a frame, the node that makes it, and the element that was meant there
+    Later(usize, Id, Ix),
+}
+#[derive(Clone)]
+struct Known {
+    of: Rc<Vec<Val>>,
+    /// so many loops, and the innermost of them (0: none)
+    level: usize,
+    within: u32,
+    /// it is written in the formula
+    literal: bool,
+}
+/// which element a loop over a list is at
+#[derive(Clone)]
+enum Ix {
+    Known(Rc<Vec<usize>>, usize, u32),
+    Moving(Ref, Option<Span>),
+}
+/// what is known about a number that is any of a stretch of elements: from which to before which, and what has to be added for its place in the
+/// list that was asked for
+#[derive(Clone, Copy)]
+struct Span {
+    from: usize,
+    to: usize,
+    shift: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Exact {
+    Whole,
+    /// a float, never a fraction with other parts than 1
+    Float,
+    Fraction,
+}
+
+struct Frame {
+    code: Rc<Code>,
+    slots: Vec<Option<V>>,
+    params: usize,
+    ix: Ix,
+    /// nodes that hang on the place; the same if the element does
+    moving: Rc<Vec<bool>>,
+    moving_ix: Option<Rc<Vec<bool>>>,
+    /// in a `for` whose element isn't known: everything there moves
+    loose: u32,
+    moving_loose: Option<Rc<Vec<bool>>>,
+    /// draws random numbers somewhere
+    chance: bool,
+    /// goes up whenever the variable of a loop gets another value: lists that were laid out before are laid out again
+    epoch: u32,
+    laid: HashMap<u32, u32>,
+}
+struct Around {
+    id: u32,
+    width: usize,
+    /// the steps before it
+    known: Vec<(Op, Option<Ref>)>,
+    from: usize,
+}
+
+struct Walk<'a> {
+    g: &'a mut Graph,
+    out: Flat,
+    seen: HashMap<Op, Ref>,
+    /// steps in loops that are over
+    gone: Vec<bool>,
+    frames: Vec<Frame>,
+    around: Vec<Around>,
+    ids: u32,
+    deep: usize,
+    /// calls that were written out: the function and what it was given
+    called: HashMap<(u32, Vec<(u8, u64, u64)>), usize>,
+    lifted: HashMap<(usize, u8), Ref>,
+    /// so that their addresses stay their own
+    kept: Vec<Rc<Vec<Val>>>,
+    /// where a stretch of elements has to be cut, because they are made in different ways
+    cuts: Vec<usize>,
+    zero: Ref,
+}
+
+/// one coordinate of a value
+fn coordinate(v: &Val, k: usize) -> f64 {
+    match v {
+        Val::Num(n) => if k == 0 { n.v() } else { 0.0 },
+        Val::Point(p) => p[k].v(),
+        v => { let z: Z = crate::complex::of(v); if k == 0 { z.0 } else { z.1 } }
+    }
+}
+fn is_pair(ty: Ty) -> bool {
+    matches!(ty, Ty::Point | Ty::Thing(crate::value::Thing::Complex))
+}
+
+/// which nodes hang on something that moves: parameters, the element if `ix`, and the variables of `for` if `each`
+fn moving(code: &Code, params: &[bool], ix: bool, each: bool) -> Vec<bool> {
+    let mut of: HashMap<u32, Id> = HashMap::new();
+    for n in &code.nodes {
+        match n {
+            Node::Map(m) | Node::Filter(m, _) => of.extend(m.sources.iter().copied()),
+            Node::For(l) => of.extend(l.vars.iter().copied()),
+            _ => {}
+        }
+    }
+    let vars: Vec<u32> = code.nodes.iter().filter_map(|n| match n { Node::For(l) if each => Some(l.vars.iter().map(|v| v.0)), _ => None }).flatten().collect();
+    let mut out = vec![false; code.nodes.len()];
+    for (i, n) in code.nodes.iter().enumerate() {
+        let slot = |out: &[bool], s: u32| params.get(s as usize).copied().unwrap_or(false) || vars.contains(&s) || of.get(&s).is_some_and(|&l| out[l as usize]);
+        out[i] = match n {
+            Node::Slot(s) => slot(&out, *s),
+            Node::Element(s) => ix || slot(&out, *s),
+            n => {
+                let mut any = false;
+                n.parts(&mut |p| any |= out[p as usize]);
+                any
+            }
+        };
+    }
+    out
+}
+
+/// steps for stretches of the elements of a list, each from the element at which it begins; the variable behind the function's own is the
+/// number of the element, from 0
+pub struct Stretches {
+    pub flat: Flat,
+    pub from: Vec<usize>,
+}
+
+impl Graph {
+    /// Functions of the same variables in flat form: their values, one after the other. For each function (and element) one number, or two for
+    /// a point or a complex number. To be asked between `begin_reading` and `end_reading`.
+    #[cfg(test)]
+    pub fn flat(&mut self, codes: &[Rc<Code>], vars: usize) -> Option<Flat> {
+        self.walked(|w| codes.iter().try_for_each(|c| { let f = w.asked(c, vars)?; w.whole(f) })).map(|f| f.0)
+    }
+    /// ... of the first `many` elements where a function gives a list: as few programs as there are ways in which they are made
+    pub fn stretches(&mut self, codes: &[Rc<Code>], vars: usize, many: usize) -> Option<Stretches> {
+        if many == 0 {
+            return None;
+        }
+        self.walked(|w| {
+            let all = codes.iter().map(|c| w.asked(c, vars)).collect::<R<Vec<_>>>()?;
+            let (mut todo, mut from) = (vec![(0, many)], vec![]);
+            while let Some((a, b)) = todo.pop() {
+                let before = w.out.outs.len();
+                w.cuts.clear();
+                if all.iter().try_for_each(|&f| w.stretch(f, vars as u32, a, b)).is_ok() {
+                    from.push(a);
+                    continue;
+                }
+                w.out.outs.truncate(before);
+                let mut cuts: Vec<usize> = w.cuts.drain(..).filter(|c| a < *c && *c < b).collect();
+                cuts.sort();
+                cuts.dedup();
+                if cuts.is_empty() || w.g.failed.is_some() || from.len() + todo.len() > MOST_WAYS {
+                    return Err(Refused);
+                }
+                cuts.push(b);
+                let mut parts = vec![];
+                let mut at = a;
+                for c in cuts {
+                    parts.push((at, c));
+                    at = c;
+                }
+                todo.extend(parts.into_iter().rev());
+            }
+            Ok(from)
+        }).map(|(flat, from)| Stretches { flat, from })
+    }
+    fn walked<T>(&mut self, act: impl FnOnce(&mut Walk) -> R<T>) -> Option<(Flat, T)> {
+        let (failed, base, ix, key) = (self.failed.take(), self.base, self.ix, self.loop_key);
+        let mut w = Walk { g: self, out: Flat::default(), seen: HashMap::new(), gone: vec![], frames: vec![], around: vec![], ids: 0, deep: 0, called: HashMap::new(), lifted: HashMap::new(), kept: vec![], cuts: vec![], zero: 0 };
+        let y = w.op(Op::Const(0)).and_then(|zero| { w.zero = zero; act(&mut w) });
+        let out = std::mem::take(&mut w.out);
+        let fine = self.failed.is_none();
+        (self.failed, self.base, self.ix, self.loop_key) = (failed, base, ix, key);
+        y.ok().filter(|_| fine).map(|y| (out, y))
+    }
+}
+
+impl Walk<'_> {
+    /// a function with the places as its arguments
+    fn asked(&mut self, code: &Rc<Code>, vars: usize) -> R<usize> {
+        let args = (0..vars as u32).map(|v| self.op(Op::Var(v)).map(V::One)).collect::<R<Vec<V>>>()?;
+        self.frame(code, args)
+    }
+    #[cfg(test)]
+    fn whole(&mut self, f: usize) -> R<()> {
+        let code = self.frames[f].code.clone();
+        let ty = code.tys[code.root as usize];
+        let v = self.value(f, code.root)?;
+        if !ty.is_list() {
+            return self.give(&v, ty);
+        }
+        let (counts, level, _) = self.length(&v)?;
+        if level != 0 {
+            return Err(Refused);
+        }
+        for k in 0..counts[0] {
+            let one = self.element(&v, &Ix::Known(Rc::new(vec![k]), 0, 0))?;
+            self.give(&one, ty.element())?;
+        }
+        Ok(())
+    }
+    /// elements `from..to`, which has to be made in one way
+    fn stretch(&mut self, f: usize, next: u32, from: usize, to: usize) -> R<()> {
+        let code = self.frames[f].code.clone();
+        let ty = code.tys[code.root as usize];
+        let v = self.value(f, code.root)?;
+        if !ty.is_list() {
+            return self.give(&v, ty);
+        }
+        let ix = if to == from + 1 { Ix::Known(Rc::new(vec![from]), 0, 0) } else { Ix::Moving(self.op(Op::Var(next))?, Some(Span { from, to, shift: 0 })) };
+        let one = self.element(&v, &ix)?;
+        self.give(&one, ty.element())
+    }
+    fn give(&mut self, v: &V, ty: Ty) -> R<()> {
+        if is_pair(ty) {
+            let (a, b) = self.pair(v)?;
+            self.out.outs.extend([a, b]);
+        } else if ty == Ty::Num {
+            let a = self.one(v)?;
+            self.out.outs.push(a);
+        } else {
+            return Err(Refused);
+        }
+        Ok(())
+    }
+
+    fn op(&mut self, op: Op) -> R<Ref> {
+        if let Some(&r) = self.seen.get(&op) {
+            return Ok(r);
+        }
+        if self.out.ops.len() >= MOST {
+            return Err(Refused);
+        }
+        let r = self.out.ops.len() as Ref;
+        self.out.ops.push(op);
+        self.gone.push(false);
+        let before = self.seen.insert(op, r);
+        if let Some(a) = self.around.last_mut() {
+            a.known.push((op, before));
+        }
+        Ok(r)
+    }
+    fn number(&mut self, x: f64) -> R<Ref> {
+        self.op(Op::Const(x.to_bits()))
+    }
+    /// a number that may be another one the next time
+    fn fact(&mut self, x: f64) -> R<Ref> {
+        self.out.given.push(x);
+        self.op(Op::Given(self.out.given.len() as u32 - 1))
+    }
+    fn un(&mut self, op: Un, a: Ref) -> R<Ref> {
+        self.op(Op::Un(op, a))
+    }
+    fn bin(&mut self, op: Bin, a: Ref, b: Ref) -> R<Ref> {
+        self.op(Op::Bin(op, a, b))
+    }
+    /// what a step gives, if that doesn't hang on the place
+    fn constant(&self, r: Ref) -> Option<f64> {
+        match self.out.ops[r as usize] { Op::Const(b) => Some(f64::from_bits(b)), Op::Given(k) => Some(self.out.given[k as usize]), _ => None }
+    }
+
+    // ---------------------------------------------------------------- frames
+
+    fn frame(&mut self, code: &Rc<Code>, args: Vec<V>) -> R<usize> {
+        let params: Vec<bool> = args.iter().map(|a| !matches!(a, V::Known(_))).collect();
+        let mut slots: Vec<Option<V>> = args.into_iter().map(Some).collect();
+        slots.resize(code.slots.max(slots.len() as u32) as usize, None);
+        let chance = code.nodes.iter().any(|n| matches!(n, Node::Random(_) | Node::Shuffle(_)));
+        self.frames.push(Frame { code: code.clone(), slots, params: params.len(), ix: Ix::Known(Rc::new(vec![0]), 0, 0), moving: Rc::new(moving(code, &params, false, false)), moving_ix: None, loose: 0, moving_loose: None, chance, epoch: 0, laid: HashMap::new() });
+        Ok(self.frames.len() - 1)
+    }
+    fn moves(&mut self, f: usize, id: Id) -> bool {
+        let f = &mut self.frames[f];
+        let loose = f.loose > 0;
+        if !loose && matches!(f.ix, Ix::Known(..)) {
+            return f.moving[id as usize];
+        }
+        let known = if loose { &mut f.moving_loose } else { &mut f.moving_ix };
+        known.get_or_insert_with(|| {
+            let params: Vec<bool> = f.slots[..f.params].iter().map(|s| s.as_ref().is_some_and(|v| !matches!(v, V::Known(_)))).collect();
+            Rc::new(moving(&f.code, &params, true, loose))
+        })[id as usize]
+    }
+    fn rounds(&self, level: usize) -> usize {
+        self.around[..level].iter().map(|a| a.width).product()
+    }
+    /// is what was kept still there: made in a loop that isn't over
+    fn holds(&self, v: &V) -> bool {
+        let within = |level: usize, id: u32| level == 0 || self.around.get(level - 1).is_some_and(|a| a.id == id);
+        match v {
+            V::Known(k) => within(k.level, k.within),
+            V::One(a) | V::Test(a) => !self.gone[*a as usize],
+            V::Pair(a, b) => !self.gone[*a as usize] && !self.gone[*b as usize],
+            V::Later(_, _, Ix::Known(_, level, id)) => within(*level, *id),
+            V::Later(_, _, Ix::Moving(r, _)) => !self.gone[*r as usize],
+        }
+    }
+
+    // ---------------------------------------------------------------- what doesn't hang on the place
+
+    /// the loops a part hangs on
+    fn level_of(&self, f: usize, id: Id, best: &mut (usize, u32)) {
+        let frame = &self.frames[f];
+        let mut take = |level: usize, id: u32| if level > best.0 { *best = (level, id) };
+        let of = |v: &Option<V>| match v { Some(V::Known(k)) => (k.level, k.within), _ => (0, 0) };
+        match &frame.code.nodes[id as usize] {
+            Node::Slot(s) => { let (l, i) = of(&frame.slots[*s as usize]); take(l, i) }
+            Node::Element(s) => {
+                let (l, i) = of(&frame.slots[*s as usize]);
+                take(l, i);
+                if let Ix::Known(_, l, i) = &frame.ix { take(*l, *i) }
+            }
+            Node::Lazy(s, x) => match &frame.slots[*s as usize] {
+                Some(V::Known(k)) if self.holds(&V::Known(k.clone())) => take(k.level, k.within),
+                _ => self.level_of(f, *x, best),
+            },
+            n => n.parts(&mut |p| self.level_of(f, p, best)),
+        }
+    }
+    /// worked out by the evaluator, for every round of the loops it hangs on
+    fn known(&mut self, f: usize, id: Id) -> R<V> {
+        let code = self.frames[f].code.clone();
+        if let Node::Num(n) = code.nodes[id as usize] {
+            return Ok(V::Known(Known { of: Rc::new(vec![Val::Num(n)]), level: 0, within: 0, literal: true }));
+        }
+        let mut at = (0, 0);
+        self.level_of(f, id, &mut at);
+        let (level, within) = at;
+        // numbers drawn in a loop hang on its round in a way that is run.rs's own
+        if level > 0 && self.frames[f].chance {
+            return Err(Refused);
+        }
+        let rounds = self.rounds(level);
+        let mut all = Vec::with_capacity(rounds);
+        let g = &mut *self.g;
+        let (base, ix, from) = (g.base, g.ix, g.slots.len());
+        for r in 0..rounds {
+            g.slots.truncate(from);
+            for (s, v) in self.frames[f].slots.iter().enumerate() {
+                let v = match v {
+                    Some(V::Known(k)) if k.level <= level && (k.level == 0 || self.around[k.level - 1].id == k.within) => {
+                        let inner: usize = self.around[k.level..level].iter().map(|a| a.width).product();
+                        k.of[r / inner].clone()
+                    }
+                    _ => Val::None,
+                };
+                debug_assert_eq!(g.slots.len(), from + s);
+                g.slots.push(v);
+            }
+            g.base = from;
+            g.ix = match &self.frames[f].ix {
+                Ix::Known(k, l, _) if *l <= level => k[r / self.around[*l..level].iter().map(|a| a.width).product::<usize>()],
+                _ => 0,
+            };
+            all.push(g.val(&code, id));
+            if g.failed.is_some() {
+                break;
+            }
+        }
+        if level == 0 && self.around.is_empty() {
+            // what it needed on the way is needed again
+            for (s, v) in self.frames[f].slots.iter_mut().enumerate() {
+                if v.is_none() && !matches!(g.slots[from + s], Val::None) {
+                    let lazy = code.nodes.iter().any(|n| matches!(n, Node::Lazy(k, _) if *k as usize == s));
+                    if lazy {
+                        *v = Some(V::Known(Known { of: Rc::new(vec![g.slots[from + s].clone()]), level: 0, within: 0, literal: false }));
+                    }
+                }
+            }
+        }
+        g.slots.truncate(from);
+        (g.base, g.ix) = (base, ix);
+        if g.failed.is_some() {
+            return Err(Refused);
+        }
+        Ok(V::Known(Known { of: Rc::new(all), level, within, literal: false }))
+    }
+    /// a known number as a step: `k`: which of its coordinates
+    fn lift(&mut self, v: &Known, k: usize) -> R<Ref> {
+        if v.literal && k == 0 {
+            return self.number(coordinate(&v.of[0], 0));
+        }
+        let key = (Rc::as_ptr(&v.of) as usize, k as u8);
+        if v.level == 0 {
+            if let Some(&r) = self.lifted.get(&key) {
+                return Ok(r);
+            }
+            // the same number in every round and in all loops: it can stand anywhere
+            let r = self.fact(coordinate(&v.of[0], k))?;
+            if self.around.is_empty() {
+                self.lifted.insert(key, r);
+                self.kept.push(v.of.clone());
+            }
+            return Ok(r);
+        }
+        let t = match self.lifted.get(&(key.0, k as u8 | 16)) {
+            Some(&t) => t,
+            None => {
+                let t = self.table(v.of.iter().map(|v| coordinate(v, k)));
+                self.lifted.insert((key.0, k as u8 | 16), t);
+                self.kept.push(v.of.clone());
+                t
+            }
+        };
+        self.op(Op::Row(t, v.level as u32))
+    }
+    fn table(&mut self, all: impl Iterator<Item = f64>) -> u32 {
+        let from = self.out.rows.len();
+        self.out.rows.extend(all);
+        self.out.tables.push(Table { from: from as u32, long: (self.out.rows.len() - from) as u32 });
+        self.out.tables.len() as u32 - 1
+    }
+    fn one(&mut self, v: &V) -> R<Ref> {
+        match v {
+            V::Known(k) => self.lift(k, 0),
+            V::One(r) => Ok(*r),
+            _ => Err(Refused),
+        }
+    }
+    fn pair(&mut self, v: &V) -> R<(Ref, Ref)> {
+        match v {
+            V::Known(k) => Ok((self.lift(k, 0)?, self.lift(k, 1)?)),
+            V::Pair(a, b) => Ok((*a, *b)),
+            V::One(a) => Ok((*a, self.zero)),
+            _ => Err(Refused),
+        }
+    }
+    fn num(&mut self, f: usize, id: Id) -> R<Ref> {
+        let v = self.value(f, id)?;
+        self.one(&v)
+    }
+    fn two(&mut self, f: usize, id: Id) -> R<(Ref, Ref)> {
+        let v = self.value(f, id)?;
+        self.pair(&v)
+    }
+
+    // ---------------------------------------------------------------- values
+
+    fn value(&mut self, f: usize, id: Id) -> R<V> {
+        let code = self.frames[f].code.clone();
+        let ty = code.tys[id as usize];
+        if ty == Ty::Cond {
+            return self.test(f, id);
+        }
+        let node = &code.nodes[id as usize];
+        // a number among complex ones: its other half is nothing, whatever the number is
+        if let Node::Extra(k, args) = node {
+            if crate::extra::ALL[*k].name == " z" && code.tys[args[0] as usize] == Ty::Num {
+                return Ok(V::Pair(self.num(f, args[0])?, self.zero));
+            }
+        }
+        if let Node::Lazy(s, x) = node {
+            if let Some(v) = self.frames[f].slots[*s as usize].clone().filter(|v| self.holds(v)) {
+                return Ok(v);
+            }
+            let v = self.value(f, *x)?;
+            self.frames[f].slots[*s as usize] = Some(v.clone());
+            return Ok(v);
+        }
+        if !self.moves(f, id) {
+            return self.known(f, id);
+        }
+        Ok(match node {
+            Node::Slot(s) => self.frames[f].slots[*s as usize].clone().ok_or(Refused)?,
+            Node::Element(s) => {
+                let (l, ix) = (self.frames[f].slots[*s as usize].clone().ok_or(Refused)?, self.frames[f].ix.clone());
+                self.element(&l, &ix)?
+            }
+            Node::Un(op, a) => {
+                let a = self.num(f, *a)?;
+                V::One(self.un(*op, a)?)
+            }
+            Node::Bin(op, a, b) => V::One(self.two_numbers(f, *op, *a, *b)?),
+            Node::If(q, a, b) => {
+                let q = self.test(f, *q)?;
+                if let V::Known(k) = &q {
+                    let yes = |v: &Val| v.num().v() == 1.0;
+                    if k.of.iter().all(|v| yes(v) == yes(&k.of[0])) {
+                        return self.value(f, if yes(&k.of[0]) { *a } else { *b });
+                    }
+                }
+                if ty.is_list() {
+                    return Ok(self.later(f, id));
+                }
+                let q = self.sure(&q)?;
+                let (a, b) = (self.value(f, *a)?, self.value(f, *b)?);
+                self.choose(q, &a, &b, ty)?
+            }
+            Node::Call(code, args) => {
+                let args = args.iter().map(|&a| self.value(f, a)).collect::<R<Vec<V>>>()?;
+                self.call(*code, args)?
+            }
+            Node::MakePoint(a, b) => V::Pair(self.num(f, *a)?, self.num(f, *b)?),
+            Node::X(p) => V::One(self.two(f, *p)?.0),
+            Node::Y(p) => V::One(self.two(f, *p)?.1),
+            Node::PointAdd(a, b) | Node::PointSub(a, b) => {
+                let (a, b) = (self.two(f, *a)?, self.two(f, *b)?);
+                let op = if matches!(node, Node::PointAdd(..)) { Bin::Add } else { Bin::Sub };
+                V::Pair(self.bin(op, a.0, b.0)?, self.bin(op, a.1, b.1)?)
+            }
+            Node::PointMul(a, k) | Node::PointDiv(a, k) => {
+                let (a, k) = (self.two(f, *a)?, self.num(f, *k)?);
+                let op = if matches!(node, Node::PointMul(..)) { Bin::Mul } else { Bin::Div };
+                V::Pair(self.bin(op, a.0, k)?, self.bin(op, a.1, k)?)
+            }
+            Node::Dot(a, b) => {
+                let (a, b) = (self.two(f, *a)?, self.two(f, *b)?);
+                let (x, y) = (self.bin(Bin::Mul, a.0, b.0)?, self.bin(Bin::Mul, a.1, b.1)?);
+                V::One(self.bin(Bin::Add, x, y)?)
+            }
+            Node::Norm(a) => {
+                let a = self.two(f, *a)?;
+                V::One(self.op(Op::Long(a.0, a.1))?)
+            }
+            Node::At(l, i) => {
+                let i = self.value(f, *i)?;
+                let l = self.value(f, *l)?;
+                let ix = match &i {
+                    V::Known(k) => Ix::Known(Rc::new(k.of.iter().map(|v| { let x = (v.num().v()).floor(); if (1.0..1e9).contains(&x) { x as usize - 1 } else { usize::MAX } }).collect()), k.level, k.within),
+                    v => {
+                        let (i, one) = (self.one(v)?, self.number(1.0)?);
+                        let i = self.un(Un::Floor, i)?;
+                        Ix::Moving(self.bin(Bin::Sub, i, one)?, None)
+                    }
+                };
+                self.element(&l, &ix)?
+            }
+            Node::Length(l) => {
+                let l = self.value(f, *l)?;
+                let (n, level, within) = self.length(&l)?;
+                V::Known(Known { of: Rc::new(n.iter().map(|&n| Val::Num(num::int(n))).collect()), level, within, literal: false })
+            }
+            Node::Fold(how, l) => {
+                let l = self.value(f, *l)?;
+                self.fold(*how, &l, ty)?
+            }
+            Node::Big(b) => {
+                let ends = [self.value(f, b.from)?, self.value(f, b.to)?];
+                let [V::Known(from), V::Known(to)] = &ends else { return Err(Refused) };
+                if b.kind == Big::Integral || ty.is_list() || self.frames[f].chance {
+                    return Err(Refused);
+                }
+                let level = from.level.max(to.level);
+                let within = if from.level >= to.level { from.within } else { to.within };
+                let at = |w: &Self, k: &Known, r: usize| { let inner: usize = w.around[k.level..level].iter().map(|a| a.width).product(); (k.of[r / inner].num().v() + 0.5).floor() };
+                let rounds = self.rounds(level);
+                let (mut firsts, mut counts) = (vec![], vec![]);
+                for r in 0..rounds {
+                    let (a, b) = (at(self, from, r), at(self, to, r));
+                    if !a.is_finite() || !b.is_finite() {
+                        return Err(Refused);
+                    }
+                    firsts.push(a);
+                    counts.push(if b < a { 0 } else { (b - a).min(1e9) as usize + 1 });
+                }
+                let how = if b.kind == Big::Product { Bin::Mul } else { Bin::Add };
+                self.frames[f].epoch += 1;
+                for &s in &b.lazy {
+                    self.frames[f].slots[s as usize] = None;
+                }
+                let y = self.looped(&counts, level, within, how, ty, |w, level, within| {
+                    let (width, deeper) = (w.around[level - 1].width, w.around.len());
+                    debug_assert_eq!(deeper, level);
+                    // the first number of the round outside, which may be one of more loops than the ends hang on
+                    let outer = w.rounds(level - 1) / firsts.len();
+                    let of = (0..w.rounds(level)).map(|r| Val::Num(float(firsts[r / width / outer] + (r % width) as f64))).collect();
+                    w.frames[f].slots[b.slot as usize] = Some(V::Known(Known { of: Rc::new(of), level, within, literal: false }));
+                    w.value(f, b.body)
+                })?;
+                for &s in b.lazy.iter().chain([&b.slot]) {
+                    self.frames[f].slots[s as usize] = None;
+                }
+                self.frames[f].epoch += 1;
+                y
+            }
+            Node::Extra(k, args) => self.extra(f, *k, args, ty)?,
+            Node::Undefined if !ty.is_list() => self.undefined(ty)?,
+            _ if ty.is_list() => self.later(f, id),
+            _ => return Err(Refused),
+        })
+    }
+    fn later(&self, f: usize, id: Id) -> V {
+        V::Later(f, id, self.frames[f].ix.clone())
+    }
+    fn undefined(&mut self, ty: Ty) -> R<V> {
+        let n = self.number(f64::NAN)?;
+        Ok(if is_pair(ty) { V::Pair(n, n) } else { V::One(n) })
+    }
+    fn choose(&mut self, q: Ref, a: &V, b: &V, ty: Ty) -> R<V> {
+        if is_pair(ty) {
+            let (a, b) = (self.pair(a)?, self.pair(b)?);
+            return Ok(V::Pair(self.op(Op::Choose(q, a.0, b.0))?, self.op(Op::Choose(q, a.1, b.1))?));
+        }
+        let (a, b) = (self.one(a)?, self.one(b)?);
+        Ok(V::One(self.op(Op::Choose(q, a, b))?))
+    }
+    fn call(&mut self, code: u32, args: Vec<V>) -> R<V> {
+        if self.deep >= DEEPEST {
+            return Err(Refused);
+        }
+        // the same call again: what it worked out on the way is still there
+        let mut key = Some(vec![]);
+        for a in &args {
+            let one = match a {
+                V::One(r) => (0, *r as u64, 0),
+                V::Pair(a, b) => (1, *a as u64, *b as u64),
+                V::Known(k) if k.level == 0 => match &k.of[0] {
+                    Val::Num(n) => (2, n.n.to_bits(), n.d.to_bits()),
+                    Val::Point(p) => (3, p[0].v().to_bits(), p[1].v().to_bits()),
+                    _ => { key = None; break }
+                },
+                _ => { key = None; break }
+            };
+            key.as_mut().unwrap().push(one);
+        }
+        let known = key.as_ref().and_then(|k| self.called.get(&(code, k.clone()))).copied();
+        let f = match known {
+            Some(f) => f,
+            None => {
+                let c = self.g.codes[code as usize].clone();
+                let f = self.frame(&c, args)?;
+                if let Some(k) = key {
+                    self.called.insert((code, k), f);
+                }
+                f
+            }
+        };
+        self.deep += 1;
+        let root = self.frames[f].code.root;
+        let v = self.value(f, root);
+        self.deep -= 1;
+        v
+    }
+
+    fn two_numbers(&mut self, f: usize, op: Bin, a: Id, b: Id) -> R<Ref> {
+        let x = self.num(f, a)?;
+        let y = self.value(f, b)?;
+        if op == Bin::Pow {
+            if let V::Known(k) = &y {
+                let kind = |n: num::Num| if n.d == 1.0 { 0 } else if n.d == 0.0 || n.d % 2.0 == 0.0 { 1 } else if n.n % 2.0 == 0.0 { 2 } else { 3 };
+                let n = k.of[0].num();
+                if k.literal && n.d == 1.0 && n.n.abs() <= 1024.0 {
+                    return self.op(Op::Whole(x, n.n as i32));
+                }
+                let root = if k.of.iter().all(|v| matches!(kind(v.num()), 0 | 1)) { Root::Even } else if k.of.iter().all(|v| kind(v.num()) == 2) { Root::Same } else if k.of.iter().all(|v| kind(v.num()) == 3) { Root::Opposite } else { return Err(Refused) };
+                let y = self.one(&y)?;
+                return self.op(Op::Power(x, y, root));
+            }
+            let y = self.one(&y)?;
+            // as a fraction, 1/3 has roots of negative numbers that 0.333 has not
+            if self.kind(y, 0) == Exact::Fraction {
+                // each by itself then
+                if let Ix::Moving(_, Some(s)) = &self.frames[f].ix {
+                    self.cuts.extend(s.from + s.shift + 1..s.to + s.shift);
+                }
+                return Err(Refused);
+            }
+            return self.op(Op::Power(x, y, Root::Even));
+        }
+        let y = self.one(&y)?;
+        self.bin(op, x, y)
+    }
+
+    /// what the evaluator would count a step's numbers as
+    fn kind(&self, r: Ref, deep: u32) -> Exact {
+        if deep > 20 {
+            return Exact::Fraction;
+        }
+        let of = |x: f64| if x.fract() == 0.0 { Exact::Whole } else { Exact::Fraction };
+        match self.out.ops[r as usize] {
+            Op::Const(b) => of(f64::from_bits(b)),
+            Op::Given(k) => of(self.out.given[k as usize]),
+            Op::Row(t, _) | Op::Pick(t, _) => {
+                let t = self.out.tables[t as usize];
+                self.out.rows[t.from as usize..(t.from + t.long) as usize].iter().map(|x| of(*x)).max().unwrap_or(Exact::Whole)
+            }
+            Op::Var(_) | Op::Extra(..) | Op::Long(..) | Op::Power(..) => Exact::Float,
+            Op::Un(Un::Neg | Un::Abs, a) | Op::Whole(a, _) => self.kind(a, deep + 1),
+            Op::Un(Un::Floor | Un::Ceil | Un::Round | Un::Sign, _) => Exact::Whole,
+            Op::Un(..) | Op::Bin(Bin::Arctan2, ..) => Exact::Float,
+            Op::Bin(op, a, b) => match (self.kind(a, deep + 1), self.kind(b, deep + 1)) {
+                (Exact::Float, _) | (_, Exact::Float) if matches!(op, Bin::Add | Bin::Sub | Bin::Mul | Bin::Div) => Exact::Float,
+                (Exact::Whole, Exact::Whole) if op != Bin::Div => Exact::Whole,
+                _ => Exact::Fraction,
+            },
+            Op::Choose(_, a, b) => match (self.kind(a, deep + 1), self.kind(b, deep + 1)) { (a, b) if a == b => a, _ => Exact::Fraction },
+            _ => Exact::Fraction,
+        }
+    }
+
+    // ---------------------------------------------------------------- conditions
+
+    fn sure(&mut self, v: &V) -> R<Ref> {
+        match v {
+            V::Test(r) => Ok(*r),
+            V::Known(k) => {
+                let (x, one) = (self.lift(k, 0)?, self.number(1.0)?);
+                self.op(Op::Test(Cmp::Eq, x, one))
+            }
+            _ => Err(Refused),
+        }
+    }
+    /// known: 1 or 0 for each round
+    fn test(&mut self, f: usize, id: Id) -> R<V> {
+        let code = self.frames[f].code.clone();
+        // both sides for the rounds of the one that hangs on more loops
+        let together = |w: &Self, a: &Known, b: &Known, how: &dyn Fn(f64, f64) -> bool| {
+            let (level, within) = if a.level >= b.level { (a.level, a.within) } else { (b.level, b.within) };
+            let at = |k: &Known, r: usize| k.of[r / w.around[k.level..level].iter().map(|a| a.width).product::<usize>()].num().v();
+            let of = (0..w.rounds(level)).map(|r| Val::Num(num::int(how(at(a, r), at(b, r)) as usize))).collect();
+            V::Known(Known { of: Rc::new(of), level, within, literal: false })
+        };
+        Ok(match &code.nodes[id as usize] {
+            Node::Compare(op, a, b) => {
+                let (a, b) = (self.value(f, *a)?, self.value(f, *b)?);
+                if let (V::Known(a), V::Known(b)) = (&a, &b) {
+                    return Ok(together(self, a, b, &|a, b| compare(*op, a, b)));
+                }
+                let (a, b) = (self.one(&a)?, self.one(&b)?);
+                V::Test(self.op(Op::Test(*op, a, b))?)
+            }
+            Node::And(a, b) | Node::Or(a, b) => {
+                let and = matches!(code.nodes[id as usize], Node::And(..));
+                let a = self.test(f, *a)?;
+                // one side can settle it
+                if let V::Known(k) = &a {
+                    if k.of.iter().all(|v| (v.num().v() == 1.0) != and) {
+                        return Ok(a);
+                    }
+                }
+                let b = self.test(f, *b)?;
+                if let (V::Known(a), V::Known(b)) = (&a, &b) {
+                    return Ok(together(self, a, b, &|a, b| if and { a == 1.0 && b == 1.0 } else { a == 1.0 || b == 1.0 }));
+                }
+                let (a, b) = (self.sure(&a)?, self.sure(&b)?);
+                V::Test(self.op(if and { Op::And(a, b) } else { Op::Or(a, b) })?)
+            }
+            Node::Extra(k, args) if crate::extra::ALL[*k].name == " z=" => {
+                let (a, b) = (self.two(f, args[0])?, self.two(f, args[1])?);
+                let (x, y) = (self.op(Op::Test(Cmp::Eq, a.0, b.0))?, self.op(Op::Test(Cmp::Eq, a.1, b.1))?);
+                V::Test(self.op(Op::And(x, y))?)
+            }
+            Node::Extra(..) if !self.moves(f, id) => self.known(f, id)?,
+            _ => return Err(Refused),
+        })
+    }
+
+    // ---------------------------------------------------------------- lists
+
+    /// how long a list is, for each round of so many loops
+    fn length(&mut self, l: &V) -> R<(Vec<usize>, usize, u32)> {
+        let (f, id, ix) = match l {
+            V::Known(k) => return Ok((k.of.iter().map(|v| v.len()).collect(), k.level, k.within)),
+            V::Later(f, id, ix) => (*f, *id, ix.clone()),
+            _ => return Err(Refused),
+        };
+        let code = self.frames[f].code.clone();
+        let join = |w: &Self, all: Vec<(Vec<usize>, usize, u32)>, how: &dyn Fn(usize, usize) -> usize| -> R<(Vec<usize>, usize, u32)> {
+            let Some(most) = all.iter().max_by_key(|a| a.1).cloned() else { return Ok((vec![0], 0, 0)) };
+            let of = (0..w.rounds(most.1)).map(|r| all.iter().map(|a| a.0[r / w.around[a.1..most.1].iter().map(|a| a.width).product::<usize>()]).reduce(how).unwrap()).collect();
+            Ok((of, most.1, most.2))
+        };
+        match &code.nodes[id as usize] {
+            Node::Map(m) => {
+                self.lay(f, &m.sources, &ix)?;
+                let all = m.sources.iter().map(|s| { let v = self.frames[f].slots[s.0 as usize].clone().ok_or(Refused)?; self.length(&v) }).collect::<R<Vec<_>>>()?;
+                join(self, all, &usize::min)
+            }
+            Node::For(l) => {
+                let all = l.vars.iter().map(|v| { let v = self.value(f, v.1)?; self.length(&v) }).collect::<R<Vec<_>>>()?;
+                join(self, all, &|a, b| a * b)
+            }
+            Node::MakeList(xs) => Ok((vec![xs.len()], 0, 0)),
+            Node::Join(xs) => {
+                let mut all = vec![];
+                for &x in xs.iter() {
+                    let ty = code.tys[x as usize];
+                    all.push(if ty.is_list() || ty == Ty::Empty { let v = self.value(f, x)?; self.length(&v)? } else { (vec![1], 0, 0) });
+                }
+                join(self, all, &|a, b| a + b)
+            }
+            Node::Fill(_, l) => { let v = self.value(f, *l)?; self.length(&v) }
+            Node::If(_, a, b) => {
+                let (a, b) = (self.value(f, *a)?, self.value(f, *b)?);
+                let (a, b) = (self.length(&a)?, self.length(&b)?);
+                if a.0 == b.0 && a.1 == b.1 { Ok(a) } else { Err(Refused) }
+            }
+            _ => Err(Refused),
+        }
+    }
+    /// the lists a loop runs over, into their slots
+    fn lay(&mut self, f: usize, sources: &[(u32, Id)], ix: &Ix) -> R<()> {
+        for &(s, l) in sources {
+            let epoch = self.frames[f].epoch;
+            if self.frames[f].laid.get(&s) == Some(&epoch) && self.frames[f].slots[s as usize].as_ref().is_some_and(|v| self.holds(v)) {
+                continue;
+            }
+            let before = std::mem::replace(&mut self.frames[f].ix, ix.clone());
+            let v = self.value(f, l);
+            self.frames[f].ix = before;
+            self.frames[f].slots[s as usize] = Some(v?);
+            self.frames[f].laid.insert(s, epoch);
+        }
+        Ok(())
+    }
+    /// The element of each round, all of one place in the list: which
+    fn same(ix: &Ix) -> Option<usize> {
+        match ix { Ix::Known(k, _, _) if k.iter().all(|i| *i == k[0]) => Some(k[0]), _ => None }
+    }
+    fn element(&mut self, l: &V, ix: &Ix) -> R<V> {
+        let (f, id, own) = match l {
+            V::Known(k) => {
+                let Ix::Known(at, level, within) = ix else {
+                    let Ix::Moving(i, _) = ix else { return Err(Refused) };
+                    if k.level > 0 {
+                        return Err(Refused);
+                    }
+                    return self.pick(&k.of, *i);
+                };
+                let (most, id) = if k.level >= *level { (k.level, k.within) } else { (*level, *within) };
+                let inner = |w: &Self, l: usize| w.around[l..most].iter().map(|a| a.width).product::<usize>();
+                let (a, b) = (inner(self, k.level), inner(self, *level));
+                let of = (0..self.rounds(most)).map(|r| k.of[r / a].at(at[r / b])).collect();
+                return Ok(V::Known(Known { of: Rc::new(of), level: most, within: id, literal: false }));
+            }
+            V::Later(f, id, own) => (*f, *id, own.clone()),
+            _ => return Err(Refused),
+        };
+        let code = self.frames[f].code.clone();
+        let ty = code.tys[id as usize].element();
+        match &code.nodes[id as usize] {
+            Node::Map(m) => {
+                self.lay(f, &m.sources, &own)?;
+                let mut edge = None;
+                match ix {
+                    Ix::Known(at, level, _) => {
+                        let (n, l, _) = self.length(l)?;
+                        if *level == 0 && l == 0 && at[0] >= n[0] {
+                            return self.undefined(ty);
+                        }
+                        // (loops never go beyond the end)
+                    }
+                    Ix::Moving(_, Some(_)) => {}
+                    Ix::Moving(i, None) => {
+                        let (n, level, _) = self.length(l)?;
+                        if level > 0 {
+                            return Err(Refused);
+                        }
+                        let n = self.fact(n[0] as f64)?;
+                        let (a, b) = (self.op(Op::Test(Cmp::Ge, *i, self.zero))?, self.op(Op::Test(Cmp::Lt, *i, n))?);
+                        edge = Some(self.op(Op::And(a, b))?);
+                    }
+                }
+                let before = std::mem::replace(&mut self.frames[f].ix, ix.clone());
+                let v = self.value(f, m.body);
+                self.frames[f].ix = before;
+                let v = v?;
+                match edge {
+                    Some(q) => { let u = self.undefined(ty)?; self.choose(q, &v, &u, ty) }
+                    None => Ok(v),
+                }
+            }
+            Node::For(l) => {
+                if self.frames[f].chance {
+                    return Err(Refused);
+                }
+                let lists = l.vars.iter().map(|v| self.value(f, v.1)).collect::<R<Vec<V>>>()?;
+                let mut rest = ix.clone();
+                let mut now = vec![];
+                for (nth, list) in lists.iter().enumerate() {
+                    let (n, deep, _) = self.length(list)?;
+                    let own = match &rest {
+                        Ix::Known(at, level, within) => {
+                            if deep > *level {
+                                return Err(Refused);
+                            }
+                            let inner: usize = self.around[deep..*level].iter().map(|a| a.width).product();
+                            let part = |how: &dyn Fn(usize, usize) -> usize| Ix::Known(Rc::new(at.iter().enumerate().map(|(r, i)| how(*i, n[r / inner].max(1))).collect()), *level, *within);
+                            let own = part(&|i, n| i % n);
+                            rest = part(&|i, n| i / n);
+                            own
+                        }
+                        // the last takes what is left, and finds nothing beyond its end
+                        Ix::Moving(i, _) if nth + 1 == lists.len() => Ix::Moving(*i, None),
+                        Ix::Moving(i, _) => {
+                            if deep > 0 {
+                                return Err(Refused);
+                            }
+                            let (i, n) = (*i, self.fact(n[0].max(1) as f64)?);
+                            let (own, by) = (self.bin(Bin::Mod, i, n)?, self.bin(Bin::Div, i, n)?);
+                            rest = Ix::Moving(self.un(Un::Floor, by)?, None);
+                            Ix::Moving(own, None)
+                        }
+                    };
+                    now.push(self.element(list, &own)?);
+                }
+                self.frames[f].epoch += 1;
+                for &s in &l.lazy {
+                    self.frames[f].slots[s as usize] = None;
+                }
+                for (v, x) in l.vars.iter().zip(now) {
+                    self.frames[f].slots[v.0 as usize] = Some(x);
+                }
+                let loose = matches!(ix, Ix::Moving(..)) as u32;
+                self.frames[f].loose += loose;
+                let v = self.value(f, l.body);
+                self.frames[f].loose -= loose;
+                self.frames[f].epoch += 1;
+                for &s in l.lazy.iter().chain(l.vars.iter().map(|v| &v.0)) {
+                    self.frames[f].slots[s as usize] = None;
+                }
+                v
+            }
+            Node::MakeList(xs) => {
+                if let Ix::Moving(_, Some(s)) = ix {
+                    self.cuts.extend(s.from + s.shift + 1..s.to + s.shift);
+                }
+                let k = Self::same(ix).ok_or(Refused)?;
+                match xs.get(k) { Some(&x) => self.with_ix(f, own, |w| w.value(f, x)), None => self.undefined(ty) }
+            }
+            Node::Join(xs) => {
+                if let Ix::Moving(i, Some(s)) = ix {
+                    let mut at = 0;
+                    for &x in xs.iter() {
+                        let v = self.with_ix(f, own.clone(), |w| w.value(f, x))?;
+                        let t = code.tys[x as usize];
+                        let n = if t.is_list() || t == Ty::Empty { let (n, level, _) = self.length(&v)?; if level > 0 { return Err(Refused) } n[0] } else { 1 };
+                        if s.from >= at && s.to <= at + n {
+                            if s.to == s.from + 1 {
+                                return if t.is_list() { self.element(&v, &Ix::Known(Rc::new(vec![s.from - at]), 0, 0)) } else { Ok(v) };
+                            }
+                            let by = self.fact(at as f64)?;
+                            let i = self.bin(Bin::Sub, *i, by)?;
+                            return self.element(&v, &Ix::Moving(i, Some(Span { from: s.from - at, to: s.to - at, shift: s.shift + at })));
+                        }
+                        at += n;
+                        if s.from < at && at < s.to {
+                            self.cuts.push(at + s.shift);
+                        }
+                    }
+                    return Err(Refused);
+                }
+                let mut k = Self::same(ix).ok_or(Refused)?;
+                for &x in xs.iter() {
+                    let v = self.with_ix(f, own.clone(), |w| w.value(f, x))?;
+                    let t = code.tys[x as usize];
+                    let n = if t.is_list() || t == Ty::Empty { let (n, level, _) = self.length(&v)?; if level > 0 { return Err(Refused) } n[0] } else { 1 };
+                    if k < n {
+                        return if t.is_list() { self.element(&v, &Ix::Known(Rc::new(vec![k]), 0, 0)) } else { Ok(v) };
+                    }
+                    k -= n;
+                }
+                self.undefined(ty)
+            }
+            Node::Fill(v, _) => self.with_ix(f, own, |w| w.value(f, *v)),
+            Node::If(q, a, b) => {
+                let (q, a, b) = self.with_ix(f, own, |w| Ok((w.test(f, *q)?, w.value(f, *a)?, w.value(f, *b)?)))?;
+                let q = self.sure(&q)?;
+                let (a, b) = (self.element(&a, ix)?, self.element(&b, ix)?);
+                self.choose(q, &a, &b, ty)
+            }
+            _ => Err(Refused),
+        }
+    }
+    fn with_ix<T>(&mut self, f: usize, ix: Ix, act: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let before = std::mem::replace(&mut self.frames[f].ix, ix);
+        let y = act(self);
+        self.frames[f].ix = before;
+        y
+    }
+    /// an element of a known list, by a number that hangs on the place
+    fn pick(&mut self, of: &Rc<Vec<Val>>, i: Ref) -> R<V> {
+        let list = of[0].clone();
+        let two = match &list { Val::Nums(_) => false, Val::Points(_) => true, Val::Things(l) if l.first().is_some_and(|d| d.is_complex()) => true, _ => return Err(Refused) };
+        let mut at = |k: usize| -> R<Ref> {
+            let key = (Rc::as_ptr(of) as usize, k as u8 | 32);
+            let t = match self.lifted.get(&key) {
+                Some(&t) => t,
+                None => {
+                    let t = self.table((0..list.len()).map(|n| coordinate(&list.at(n), k)));
+                    self.lifted.insert(key, t);
+                    self.kept.push(of.clone());
+                    t
+                }
+            };
+            self.op(Op::Pick(t, i))
+        };
+        Ok(if two { V::Pair(at(0)?, at(1)?) } else { V::One(at(0)?) })
+    }
+    /// can it be gone through by a loop, the same steps for every element?
+    fn even(&mut self, l: &V) -> R<bool> {
+        let V::Later(f, id, own) = l else { return Ok(true) };
+        let (f, code) = (*f, self.frames[*f].code.clone());
+        let sources: Vec<V> = match &code.nodes[*id as usize] {
+            Node::Map(m) => {
+                self.lay(f, &m.sources, own)?;
+                m.sources.iter().filter_map(|s| self.frames[f].slots[s.0 as usize].clone()).collect()
+            }
+            Node::For(l) => l.vars.iter().map(|v| self.value(f, v.1)).collect::<R<Vec<V>>>()?,
+            Node::Fill(..) => vec![],
+            _ => return Ok(false),
+        };
+        for s in sources {
+            if !self.even(&s)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    // ---------------------------------------------------------------- loops
+
+    fn fold(&mut self, how: Fold, l: &V, ty: Ty) -> R<V> {
+        let (n, level, within) = self.length(l)?;
+        let op = match how { Fold::Total | Fold::Mean => Bin::Add, Fold::Min => Bin::Min, Fold::Max => Bin::Max, Fold::Median => return Err(Refused) };
+        if matches!(how, Fold::Min | Fold::Max) && n.contains(&0) {
+            return if n.iter().all(|n| *n == 0) { self.undefined(ty) } else { Err(Refused) };
+        }
+        let y = if self.even(l)? {
+            self.looped(&n, level, within, op, ty, |w, level, within| {
+                let width = w.around[level - 1].width;
+                let ix = Ix::Known(Rc::new((0..w.rounds(level)).map(|r| r % width).collect()), level, within);
+                w.element(l, &ix)
+            })?
+        } else {
+            if level > 0 || n[0] > 1000 {
+                return Err(Refused);
+            }
+            let mut y: Option<V> = None;
+            for k in 0..n[0] {
+                let x = self.element(l, &Ix::Known(Rc::new(vec![k]), 0, 0))?;
+                y = Some(match y { None => x, Some(y) => self.joined(op, &x, &y, ty)? });
+            }
+            match y { Some(y) => y, None => V::One(self.zero) }
+        };
+        if how != Fold::Mean {
+            return Ok(y);
+        }
+        let n = self.lift(&Known { of: Rc::new(n.iter().map(|&n| Val::Num(num::int(n))).collect()), level, within, literal: false }, 0)?;
+        Ok(if is_pair(ty) { let (a, b) = self.pair(&y)?; V::Pair(self.bin(Bin::Div, a, n)?, self.bin(Bin::Div, b, n)?) } else { let a = self.one(&y)?; V::One(self.bin(Bin::Div, a, n)?) })
+    }
+    /// the next one and what there was so far
+    fn joined(&mut self, op: Bin, x: &V, y: &V, ty: Ty) -> R<V> {
+        if !is_pair(ty) {
+            let (x, y) = (self.one(x)?, self.one(y)?);
+            return Ok(V::One(if matches!(op, Bin::Min | Bin::Max) { self.bin(op, x, y)? } else { self.bin(op, y, x)? }));
+        }
+        let (x, y) = (self.pair(x)?, self.pair(y)?);
+        Ok(match op {
+            Bin::Add => V::Pair(self.bin(op, y.0, x.0)?, self.bin(op, y.1, x.1)?),
+            Bin::Mul => { let (a, b) = self.z_mul(y, x)?; V::Pair(a, b) }
+            _ => return Err(Refused),
+        })
+    }
+    fn looped(&mut self, counts: &[usize], level: usize, within: u32, op: Bin, ty: Ty, body: impl FnOnce(&mut Self, usize, u32) -> R<V>) -> R<V> {
+        let _ = within;
+        let depth = self.around.len();
+        let width = counts.iter().copied().max().unwrap_or(0);
+        let start = match op { Bin::Add => 0.0, Bin::Mul => 1.0, Bin::Min => f64::INFINITY, _ => f64::NEG_INFINITY };
+        let start = [self.number(start)?, self.zero];
+        let parts = if is_pair(ty) { 2 } else { 1 };
+        if width == 0 {
+            return Ok(if parts == 2 { V::Pair(start[0], start[1]) } else { V::One(start[0]) });
+        }
+        if self.rounds(depth) * width > ROUNDS || self.out.rows.len() > 4 * ROUNDS {
+            return Err(Refused);
+        }
+        let l = self.out.loops.len() as u32;
+        // known for the loops that the ends hang on; here for all around it
+        let inner = self.rounds(depth) / self.rounds(level);
+        self.out.loops.push(Loop { depth: depth as u32, counts: (0..self.rounds(depth)).map(|r| counts[r / inner] as u32).collect(), width: width as u32, held: vec![] });
+        self.ids += 1;
+        let id = self.ids;
+        self.around.push(Around { id, width, known: vec![], from: self.out.ops.len() });
+        self.op(Op::Begin(l))?;
+        let held: Vec<Ref> = (0..parts).map(|k| self.op(Op::Held(l, k))).collect::<R<_>>()?;
+        let so_far = if parts == 2 { V::Pair(held[0], held[1]) } else { V::One(held[0]) };
+        let x = body(self, depth + 1, id)?;
+        let y = self.joined(op, &x, &so_far, ty)?;
+        let next = if parts == 2 { let (a, b) = self.pair(&y)?; vec![a, b] } else { vec![self.one(&y)?] };
+        self.out.loops[l as usize].held = start.into_iter().zip(next).collect();
+        self.op(Op::End(l))?;
+        let a = self.around.pop().unwrap();
+        for (op, before) in a.known.into_iter().rev() {
+            match before { Some(r) => self.seen.insert(op, r), None => self.seen.remove(&op) };
+        }
+        self.gone[a.from..].fill(true);
+        for h in &held {
+            self.gone[*h as usize] = false;
+        }
+        Ok(so_far)
+    }
+
+    // ---------------------------------------------------------------- functions of extra.rs
+
+    fn z_mul(&mut self, a: (Ref, Ref), b: (Ref, Ref)) -> R<(Ref, Ref)> {
+        for (a, b) in [(a, b), (b, a)] {
+            if b.1 == self.zero {
+                return Ok((self.bin(Bin::Mul, a.0, b.0)?, self.bin(Bin::Mul, a.1, b.0)?));
+            }
+        }
+        let (x, y) = (self.bin(Bin::Mul, a.0, b.0)?, self.bin(Bin::Mul, a.1, b.1)?);
+        let (p, q) = (self.bin(Bin::Mul, a.0, b.1)?, self.bin(Bin::Mul, a.1, b.0)?);
+        Ok((self.bin(Bin::Sub, x, y)?, self.bin(Bin::Add, p, q)?))
+    }
+    fn z_ln(&mut self, a: (Ref, Ref)) -> R<(Ref, Ref)> {
+        let l = self.op(Op::Long(a.0, a.1))?;
+        Ok((self.un(Un::Ln, l)?, self.bin(Bin::Arctan2, a.1, a.0)?))
+    }
+    fn z_exp(&mut self, a: (Ref, Ref)) -> R<(Ref, Ref)> {
+        let r = self.un(Un::Exp, a.0)?;
+        if a.1 == self.zero {
+            return Ok((r, a.1));
+        }
+        let (c, s) = (self.un(Un::Cos, a.1)?, self.un(Un::Sin, a.1)?);
+        Ok((self.bin(Bin::Mul, r, c)?, self.bin(Bin::Mul, r, s)?))
+    }
+    fn z_div(&mut self, a: (Ref, Ref), b: (Ref, Ref)) -> R<(Ref, Ref)> {
+        if b.1 == self.zero {
+            return Ok((self.bin(Bin::Div, a.0, b.0)?, self.bin(Bin::Div, a.1, b.0)?));
+        }
+        let (x, y) = (self.bin(Bin::Mul, b.0, b.0)?, self.bin(Bin::Mul, b.1, b.1)?);
+        let size = self.bin(Bin::Add, x, y)?;
+        let minus = self.un(Un::Neg, b.1)?;
+        let (p, q) = self.z_mul(a, (b.0, minus))?;
+        Ok((self.bin(Bin::Div, p, size)?, self.bin(Bin::Div, q, size)?))
+    }
+    fn extra(&mut self, f: usize, k: usize, args: &[Id], ty: Ty) -> R<V> {
+        let of = &crate::extra::ALL[k];
+        let tys: Vec<Ty> = args.iter().map(|&a| self.frames[f].code.tys[a as usize]).collect();
+        // numbers in, a number out: its own code can do it
+        if ty == Ty::Num && args.len() <= 3 && tys.iter().all(|t| *t == Ty::Num) {
+            let mut all = [0; 3];
+            for (to, &a) in all.iter_mut().zip(args) {
+                *to = self.num(f, a)?;
+            }
+            if of.name == "hypot" {
+                return Ok(V::One(self.op(Op::Long(all[0], all[1]))?));
+            }
+            return Ok(V::One(self.op(Op::Extra(k as u32, args.len() as u32, all))?));
+        }
+        if !tys.iter().all(|t| *t == Ty::Num || *t == Ty::Thing(crate::value::Thing::Complex)) {
+            return Err(Refused);
+        }
+        let z = args.iter().map(|&a| self.two(f, a)).collect::<R<Vec<_>>>()?;
+        let two = |v: (Ref, Ref)| Ok(V::Pair(v.0, v.1));
+        match (of.name, &z[..]) {
+            (" z", [a]) => two(*a),
+            (" number", [a]) => {
+                if a.1 == self.zero {
+                    return Ok(V::One(a.0));
+                }
+                let (q, u) = (self.op(Op::Test(Cmp::Eq, a.1, self.zero))?, self.number(f64::NAN)?);
+                Ok(V::One(self.op(Op::Choose(q, a.0, u))?))
+            }
+            ("real", [a]) => Ok(V::One(a.0)),
+            ("imag", [a]) => Ok(V::One(a.1)),
+            ("conj", [a]) => { let b = self.un(Un::Neg, a.1)?; two((a.0, b)) }
+            (" zabs", [a]) => Ok(V::One(self.op(Op::Long(a.0, a.1))?)),
+            (" zneg", [a]) => { let v = (self.un(Un::Neg, a.0)?, self.un(Un::Neg, a.1)?); two(v) }
+            (" z+", [a, b]) => { let v = (self.bin(Bin::Add, a.0, b.0)?, self.bin(Bin::Add, a.1, b.1)?); two(v) }
+            (" z-", [a, b]) => { let v = (self.bin(Bin::Sub, a.0, b.0)?, self.bin(Bin::Sub, a.1, b.1)?); two(v) }
+            (" z*", [a, b]) => { let v = self.z_mul(*a, *b)?; two(v) }
+            (" z/", [a, b]) => { let v = self.z_div(*a, *b)?; two(v) }
+            (" zexp", [a]) => { let v = self.z_exp(*a)?; two(v) }
+            (" zln", [a]) => { let v = self.z_ln(*a)?; two(v) }
+            (" zsin" | " zcos", [a]) => {
+                let (s, c) = (self.un(Un::Sin, a.0)?, self.un(Un::Cos, a.0)?);
+                let (sh, ch) = (self.un(Un::Sinh, a.1)?, self.un(Un::Cosh, a.1)?);
+                let v = if of.name == " zsin" { (self.bin(Bin::Mul, s, ch)?, self.bin(Bin::Mul, c, sh)?) } else { let m = self.un(Un::Neg, s)?; (self.bin(Bin::Mul, c, ch)?, self.bin(Bin::Mul, m, sh)?) };
+                two(v)
+            }
+            (" z^", [a, b]) => {
+                let whole = self.constant(b.0).filter(|n| b.1 == self.zero && n.fract() == 0.0 && n.abs() <= 64.0 && matches!(self.out.ops[b.0 as usize], Op::Const(_)));
+                if let Some(n) = whole {
+                    let one = self.number(1.0)?;
+                    let (mut y, mut square, mut k) = (None, *a, n.abs() as u32);
+                    while k > 0 {
+                        if k % 2 == 1 {
+                            y = Some(match y { None => square, Some(y) => self.z_mul(y, square)? });
+                        }
+                        k /= 2;
+                        if k > 0 {
+                            square = self.z_mul(square, square)?;
+                        }
+                    }
+                    let y = y.unwrap_or((one, self.zero));
+                    let y = if n < 0.0 { self.z_div((one, self.zero), y)? } else { y };
+                    return two(y);
+                }
+                // nothing to any power is nothing, or undefined
+                let l = self.z_ln(*a)?;
+                let y = self.z_mul(*b, l)?;
+                let y = self.z_exp(y)?;
+                let size = self.op(Op::Long(a.0, a.1))?;
+                let none = self.op(Op::Test(Cmp::Eq, size, self.zero))?;
+                let nan = self.number(f64::NAN)?;
+                let low = if b.1 == self.zero { let up = self.op(Op::Test(Cmp::Gt, b.0, self.zero))?; self.op(Op::Choose(up, self.zero, nan))? } else { nan };
+                let v = (self.op(Op::Choose(none, low, y.0))?, self.op(Op::Choose(none, low, y.1))?);
+                two(v)
+            }
+            _ => Err(Refused),
+        }
+    }
+}
+
+pub fn compare(op: Cmp, a: f64, b: f64) -> bool {
+    match op {
+        Cmp::Eq => a == b,
+        Cmp::Lt => a < b,
+        Cmp::Gt => a > b,
+        Cmp::Le => a <= b,
+        Cmp::Ge => a >= b,
+    }
+}
+
+impl Flat {
+    /// the same steps, whatever the numbers they were given
+    pub fn alike(&self, o: &Flat) -> bool {
+        self.ops == o.ops && self.outs == o.outs && self.loops == o.loops && self.tables == o.tables
+    }
+    /// ... and the same numbers
+    pub fn same(&self, o: &Flat) -> bool {
+        let bits = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits());
+        self.alike(o) && bits(&self.given, &o.given) && bits(&self.rows, &o.rows)
+    }
+    /// only what some of the values need
+    pub fn only(&self, outs: &[usize]) -> Flat {
+        let mut needed = vec![false; self.ops.len()];
+        let mut todo: Vec<Ref> = outs.iter().map(|&k| self.outs[k]).collect();
+        let mut loops = vec![false; self.loops.len()];
+        // in which loops each step stands
+        let mut inside: Vec<u32> = vec![u32::MAX; self.ops.len()];
+        let mut open: Vec<u32> = vec![];
+        for (i, op) in self.ops.iter().enumerate() {
+            if let Op::Begin(l) = op { open.push(*l) }
+            if let Some(&l) = open.last() { inside[i] = l }
+            if let Op::End(_) = op { open.pop(); }
+        }
+        while let Some(r) = todo.pop() {
+            if std::mem::replace(&mut needed[r as usize], true) {
+                continue;
+            }
+            self.ops[r as usize].parts(&mut |p| todo.push(p));
+            let l = inside[r as usize];
+            if l != u32::MAX && !std::mem::replace(&mut loops[l as usize], true) {
+                todo.extend(self.loops[l as usize].held.iter().flat_map(|h| [h.0, h.1]));
+                for (i, op) in self.ops.iter().enumerate() {
+                    if matches!(op, Op::Begin(k) | Op::Held(k, _) | Op::End(k) if *k == l) {
+                        todo.push(i as Ref);
+                    }
+                }
+            }
+        }
+        let mut new = vec![0; self.ops.len()];
+        let mut out = Flat { rows: self.rows.clone(), tables: self.tables.clone(), ..Flat::default() };
+        let mut names = vec![0; self.loops.len()];
+        for (i, op) in self.ops.iter().enumerate().filter(|(i, _)| needed[*i]) {
+            let op = match op.renamed(|r| new[r as usize]) {
+                Op::Given(k) => {
+                    out.given.push(self.given[k as usize]);
+                    Op::Given(out.given.len() as u32 - 1)
+                }
+                Op::Begin(l) => {
+                    names[l as usize] = out.loops.len() as u32;
+                    out.loops.push(self.loops[l as usize].clone());
+                    Op::Begin(names[l as usize])
+                }
+                Op::Held(l, k) => Op::Held(names[l as usize], k),
+                Op::End(l) => Op::End(names[l as usize]),
+                o => o,
+            };
+            new[i] = out.ops.len() as Ref;
+            out.ops.push(op);
+        }
+        for l in &mut out.loops {
+            l.held.iter_mut().for_each(|h| *h = (new[h.0 as usize], new[h.1 as usize]));
+        }
+        out.outs = outs.iter().map(|&k| new[self.outs[k] as usize]).collect();
+        out
+    }
+    /// how many steps one place takes
+    pub fn work(&self) -> f64 {
+        let mut times = vec![1.0];
+        let mut sum = 0.0;
+        for op in &self.ops {
+            match op {
+                Op::Begin(l) => { let l = &self.loops[*l as usize]; times.push(times[times.len() - 1] * l.counts.iter().map(|c| *c as f64).sum::<f64>() / l.counts.len().max(1) as f64) }
+                Op::End(_) => { times.pop(); }
+                _ => sum += times[times.len() - 1],
+            }
+        }
+        sum
+    }
+}
+
+// ---------------------------------------------------------------- many places at once
+
+/// so many places side by side
+pub const WIDE: usize = 64;
+type Lane = [f64; WIDE];
+
+/// the steps with a place for what each of them gives; the places are used again
+#[derive(Clone)]
+pub struct Plan {
+    pub flat: Flat,
+    at: Vec<u32>,
+    lanes: usize,
+    ends: Vec<usize>,
+}
+/// what one thread writes into
+pub struct Desk {
+    lanes: Vec<Lane>,
+    /// round and table row of each open loop
+    rounds: Vec<(usize, usize, usize)>,
+}
+
+impl Plan {
+    pub fn new(flat: Flat) -> Plan {
+        let n = flat.ops.len();
+        // the last step that reads each, counting that a loop comes round again
+        let (mut last, mut open, mut begins, mut ends) = (vec![0usize; n], vec![], vec![0; flat.loops.len()], vec![0; flat.loops.len()]);
+        for (i, op) in flat.ops.iter().enumerate() {
+            match op { Op::Begin(l) => begins[*l as usize] = i, Op::End(l) => ends[*l as usize] = i, _ => {} }
+        }
+        let mut read = |r: Ref, by: usize, open: &[u32]| {
+            let r = r as usize;
+            // carried numbers live as long as their loop
+            let from = match flat.ops[r] { Op::Held(l, _) => begins[l as usize], _ => r };
+            let until = open.iter().find(|&&l| from < begins[l as usize]).map_or(by, |&l| ends[l as usize]);
+            last[r] = last[r].max(until);
+        };
+        for (i, op) in flat.ops.iter().enumerate() {
+            match op {
+                Op::Begin(l) => {
+                    flat.loops[*l as usize].held.iter().for_each(|h| read(h.0, i, &open));
+                    open.push(*l);
+                }
+                Op::End(l) => {
+                    flat.loops[*l as usize].held.iter().for_each(|h| read(h.1, i, &open));
+                    open.pop();
+                }
+                op => op.parts(&mut |p| read(p, i, &open)),
+            }
+        }
+        for o in &flat.outs {
+            last[*o as usize] = usize::MAX;
+        }
+        let mut at = vec![0u32; n];
+        let (mut free, mut lanes) = (vec![], 0u32);
+        let mut leave: Vec<Vec<u32>> = vec![vec![]; n + 1];
+        let mut take = |free: &mut Vec<u32>| free.pop().unwrap_or_else(|| { lanes += 1; lanes - 1 });
+        for (i, op) in flat.ops.iter().enumerate() {
+            match op {
+                // they stay as they are
+                Op::Const(_) | Op::Given(_) => {}
+                Op::End(_) => {}
+                Op::Begin(l) => {
+                    // carried numbers begin before the first round
+                    for (k, o) in flat.ops.iter().enumerate().skip(i).take_while(|(k, _)| *k <= ends[*l as usize]) {
+                        if matches!(o, Op::Held(m, _) if m == l) {
+                            at[k] = take(&mut free);
+                            let until = last[k].max(ends[*l as usize]);
+                            if until < n { leave[until].push(at[k]) }
+                        }
+                    }
+                }
+                Op::Held(..) => {}
+                _ => {
+                    at[i] = take(&mut free);
+                    let until = last[i].max(i);
+                    if until < n { leave[until].push(at[i]) }
+                }
+            }
+            free.append(&mut leave[i]);
+        }
+        // numbers that stay stand behind the others, each once
+        for (i, op) in flat.ops.iter().enumerate() {
+            if matches!(op, Op::Const(_) | Op::Given(_)) {
+                at[i] = lanes;
+                lanes += 1;
+            }
+        }
+        Plan { at, lanes: lanes as usize, ends, flat }
+    }
+    /// for the same formula with other numbers most of it stays
+    pub fn with(self: &Arc<Plan>, flat: Flat) -> Arc<Plan> {
+        if self.flat.same(&flat) {
+            return self.clone();
+        }
+        Arc::new(if self.flat.alike(&flat) { Plan { flat, at: self.at.clone(), ends: self.ends.clone(), lanes: self.lanes } } else { Plan::new(flat) })
+    }
+    pub fn desk(&self) -> Desk {
+        let mut lanes = vec![[0.0; WIDE]; self.lanes.max(1)];
+        for (op, &at) in self.flat.ops.iter().zip(&self.at) {
+            match op {
+                Op::Const(b) => lanes[at as usize] = [f64::from_bits(*b); WIDE],
+                Op::Given(k) => lanes[at as usize] = [self.flat.given[*k as usize]; WIDE],
+                _ => {}
+            }
+        }
+        Desk { lanes, rounds: vec![] }
+    }
+    /// The values for up to WIDE places: `give` gets each output's number and its lane.
+    pub fn run(&self, d: &mut Desk, vars: &[&[f64]], give: impl FnMut(usize, &[f64])) {
+        self.steps::<false>(d, vars, give);
+    }
+    /// the values as the graphics card would work them out: every step is rounded to its 24 bits
+    pub fn as_card(&self, vars: &[&[f64]], out: &mut Vec<f64>) {
+        let (n, wide, from) = (vars[0].len(), self.flat.outs.len(), out.len());
+        out.resize(from + n * wide, 0.0);
+        let mut d = self.desk();
+        d.lanes.iter_mut().flatten().for_each(|x| *x = *x as f32 as f64);
+        for start in (0..n).step_by(WIDE) {
+            let part: Vec<&[f64]> = vars.iter().map(|v| &v[start..(start + WIDE).min(n)]).collect();
+            self.steps::<true>(&mut d, &part, |k, lane| lane.iter().enumerate().for_each(|(i, x)| out[from + (start + i) * wide + k] = *x));
+        }
+    }
+    fn steps<const CARD: bool>(&self, d: &mut Desk, vars: &[&[f64]], mut give: impl FnMut(usize, &[f64])) {
+        let n = vars[0].len();
+        debug_assert!(n <= WIDE);
+        let f = &self.flat;
+        let at = |r: Ref| self.at[r as usize] as usize;
+        let mut i = 0;
+        d.rounds.clear();
+        while i < f.ops.len() {
+            let op = f.ops[i];
+            let to = self.at[i] as usize;
+            macro_rules! each {
+                ($a:expr, |$x:ident| $y:expr) => {{ let a = d.lanes[at($a)]; let o = &mut d.lanes[to]; for k in 0..n { let $x = a[k]; o[k] = $y; } }};
+                ($a:expr, $b:expr, |$x:ident, $z:ident| $y:expr) => {{ let (a, b) = (d.lanes[at($a)], d.lanes[at($b)]); let o = &mut d.lanes[to]; for k in 0..n { let ($x, $z) = (a[k], b[k]); o[k] = $y; } }};
+            }
+            match op {
+                Op::Const(_) | Op::Given(_) | Op::Held(..) => {}
+                Op::Var(k) => d.lanes[to][..n].copy_from_slice(&vars[k as usize][..n]),
+                Op::Row(t, level) => {
+                    let row = if level == 0 { 0 } else { d.rounds[level as usize - 1].1 };
+                    d.lanes[to] = [f.rows[f.tables[t as usize].from as usize + row]; WIDE];
+                }
+                Op::Pick(t, a) => {
+                    let t = f.tables[t as usize];
+                    let rows = &f.rows[t.from as usize..(t.from + t.long) as usize];
+                    each!(a, |x| if x >= 0.0 && x < rows.len() as f64 { rows[x as usize] } else { f64::NAN });
+                }
+                Op::Un(op, a) => match op {
+                    Un::Neg => each!(a, |x| 0.0 - x),
+                    Un::Floor => each!(a, |x| x.floor()),
+                    Un::Ceil => each!(a, |x| x.ceil() + 0.0),
+                    Un::Round => each!(a, |x| { let f = x.floor(); if x - f >= 0.5 { f + 1.0 } else { f } }),
+                    Un::Abs => each!(a, |x| x.abs()),
+                    Un::Sign => each!(a, |x| if x.is_nan() { x } else { (x > 0.0) as u8 as f64 - (x < 0.0) as u8 as f64 }),
+                    Un::Sqrt => each!(a, |x| x.sqrt()),
+                    Un::Exp => each!(a, |x| libm::exp(x)),
+                    Un::Ln => each!(a, |x| libm::log(x)),
+                    Un::Sin => each!(a, |x| num::sin(x)),
+                    Un::Cos => each!(a, |x| num::cos(x)),
+                    Un::Tan => each!(a, |x| num::tan(x)),
+                    op => each!(a, |x| crate::run::un(op, float(x)).v()),
+                },
+                Op::Bin(op, a, b) => match op {
+                    Bin::Add => each!(a, b, |x, y| x + y),
+                    Bin::Sub => each!(a, b, |x, y| x - y),
+                    Bin::Mul => each!(a, b, |x, y| x * y + 0.0),
+                    Bin::Div => each!(a, b, |x, y| x / y + 0.0),
+                    Bin::Min => each!(a, b, |x, y| if x.is_nan() || y.is_nan() { f64::NAN } else if x < y { x } else { y }),
+                    Bin::Max => each!(a, b, |x, y| if x.is_nan() || y.is_nan() { f64::NAN } else if x < y { y } else { x }),
+                    Bin::Mod => each!(a, b, |x, y| if y == 0.0 { f64::NAN } else { x - y * (x / y).floor() }),
+                    Bin::Arctan2 => each!(a, b, |x, y| libm::atan2(x + 0.0, y + 0.0)),
+                    op => each!(a, b, |x, y| crate::run::bin(op, float(x), float(y)).v()),
+                },
+                Op::Long(a, b) => each!(a, b, |x, y| x.hypot(y)),
+                Op::Whole(a, p) => {
+                    let a = d.lanes[at(a)];
+                    let o = &mut d.lanes[to];
+                    let (mut y, mut s, mut k) = ([1.0; WIDE], a, p.unsigned_abs());
+                    while k > 0 {
+                        if k % 2 == 1 {
+                            for i in 0..n { y[i] *= s[i] }
+                        }
+                        k /= 2;
+                        if k > 0 {
+                            for i in 0..n { s[i] *= s[i] }
+                        }
+                    }
+                    for i in 0..n { o[i] = if p < 0 { 1.0 / y[i] } else { y[i] } + 0.0 }
+                }
+                Op::Power(a, b, Root::Even) => each!(a, b, |x, y| x.powf(y)),
+                Op::Power(a, b, Root::Same) => each!(a, b, |x, y| x.abs().powf(y)),
+                Op::Power(a, b, Root::Opposite) => each!(a, b, |x, y| { let r = x.abs().powf(y); if x < 0.0 { -r } else { r } }),
+                Op::Extra(which, count, all) => {
+                    let from = all.map(|r| at(r));
+                    let mut y = [0.0; WIDE];
+                    for (k, y) in y[..n].iter_mut().enumerate() {
+                        let v = from.map(|a| Val::Num(float(d.lanes[a][k])));
+                        *y = (crate::extra::ALL[which as usize].work)(&v[..count as usize]).map_or(f64::NAN, |v| v.num().v());
+                    }
+                    d.lanes[to] = y;
+                }
+                Op::Test(op, a, b) => match op {
+                    Cmp::Eq => each!(a, b, |x, y| (x == y) as u8 as f64),
+                    Cmp::Lt => each!(a, b, |x, y| (x < y) as u8 as f64),
+                    Cmp::Gt => each!(a, b, |x, y| (x > y) as u8 as f64),
+                    Cmp::Le => each!(a, b, |x, y| (x <= y) as u8 as f64),
+                    Cmp::Ge => each!(a, b, |x, y| (x >= y) as u8 as f64),
+                },
+                Op::And(a, b) => each!(a, b, |x, y| x * y),
+                Op::Or(a, b) => each!(a, b, |x, y| x.max(y)),
+                Op::Choose(q, a, b) => {
+                    let (q, a, b) = (d.lanes[at(q)], d.lanes[at(a)], d.lanes[at(b)]);
+                    let o = &mut d.lanes[to];
+                    for k in 0..n { o[k] = if q[k] != 0.0 { a[k] } else { b[k] } }
+                }
+                Op::Begin(l) => {
+                    let own = &f.loops[l as usize];
+                    let outer = d.rounds.last().map_or(0, |r| r.1);
+                    // the first carried number stands right behind
+                    for (k, h) in own.held.iter().enumerate() {
+                        d.lanes[self.at[i + 1 + k] as usize] = d.lanes[at(h.0)];
+                    }
+                    if own.counts[outer] == 0 {
+                        i = self.ends[l as usize] + 1;
+                        continue;
+                    }
+                    d.rounds.push((0, outer * own.width as usize, i));
+                }
+                Op::End(l) => {
+                    let own = &f.loops[l as usize];
+                    let begin = d.rounds.last().unwrap().2;
+                    let next: [Lane; 2] = std::array::from_fn(|k| own.held.get(k).map_or([0.0; WIDE], |h| d.lanes[at(h.1)]));
+                    for k in 0..own.held.len() {
+                        d.lanes[self.at[begin + 1 + k] as usize] = next[k];
+                    }
+                    let outer = d.rounds.len().checked_sub(2).map_or(0, |k| d.rounds[k].1);
+                    let r = d.rounds.last_mut().unwrap();
+                    (r.0, r.1) = (r.0 + 1, r.1 + 1);
+                    if r.0 < own.counts[outer] as usize {
+                        i = begin + 1;
+                        continue;
+                    }
+                    d.rounds.pop();
+                }
+            }
+            if CARD && !matches!(op, Op::Begin(_) | Op::End(_)) {
+                d.lanes[to].iter_mut().for_each(|x| *x = *x as f32 as f64);
+            }
+            i += 1;
+        }
+        for (k, &o) in f.outs.iter().enumerate() {
+            give(k, &d.lanes[at(o)][..n]);
+        }
+    }
+    /// ... for any number of places, all values of a place beside each other
+    pub fn all(&self, d: &mut Desk, vars: &[&[f64]], out: &mut Vec<f64>) {
+        let (n, wide) = (vars[0].len(), self.flat.outs.len());
+        let from = out.len();
+        out.resize(from + n * wide, 0.0);
+        for start in (0..n).step_by(WIDE) {
+            let end = (start + WIDE).min(n);
+            let part: Vec<&[f64]> = vars.iter().map(|v| &v[start..end]).collect();
+            self.run(d, &part, |k, lane| {
+                for (i, x) in lane.iter().enumerate() {
+                    out[from + (start + i) * wide + k] = *x;
+                }
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    pub fn graph(lines: &[&str]) -> Graph {
+        let list: Vec<_> = lines.iter().enumerate().map(|(i, l)| json!({ "type": "expression", "id": i.to_string(), "latex": l })).collect();
+        Graph::load(&json!({ "expressions": { "list": list }, "graph": { "complex": lines[0] == "c_{omplex}=1", "viewport": { "xmin": -10, "xmax": 10, "ymin": -6, "ymax": 6 } } }), (1000.0, 600.0)).unwrap()
+    }
+
+    /// the flat form gives what the evaluator gives; the lines before the last are definitions
+    #[test]
+    fn flat_is_the_same() {
+        let cases: &[&[&str]] = &[
+            &["x^2+y^2<9"],
+            &["f(x,y)=\\frac{\\cos(x)}{\\sin(y)}+\\frac{\\sin(x)}{\\cos(x)}", "a=2.2", "af(x,y)<\\sin(x)"],
+            &["\\sum_{n=1}^{7}\\frac{\\sin(nx)}{n}>y+x"],
+            &["k=5", "\\sum_{n=1}^{k}\\sum_{m=1}^{n}\\frac{\\cos(nx+my)}{nm}>0.1"],
+            &["\\prod_{n=1}^{4}(x-n)(y+n)>1"],
+            &["L=[1,3,2.5,-4]", "\\operatorname{total}(L\\sin(xL+y))>0"],
+            &["L=[1,3,2.5,-4]", "\\operatorname{mean}(L\\sin(xL+y))>\\max(L\\cos(xy))"],
+            &["L=[1,3,2.5,-4]", "L[\\operatorname{mod}(\\operatorname{floor}(x+y),4)+1]>y"],
+            &["P=[(1,2),(-3,1),(4,-2)]", "\\min(\\left|P-(x,y)\\right|)<1"],
+            &["P=[(1,2),(-3,1),(4,-2)]", "\\left|P-(x,y)\\right|<[1,2,3]"],
+            &["m(x,y,n)=\\left\\{n=0:(0,0),s(m(x,y,n-1),x,y)\\right\\}", "s(p,x,y)=(p.x^2-p.y^2+x,2p.xp.y+y)", "m(x,y,8).x^2+m(x,y,8).y^2<4"],
+            &["g(a,n)=\\left\\{n\\le 0:a,\\left|a\\right|>4:a,g(a^2+x,n-1)\\right\\}", "g(y,12)<2"],
+            &["x^{\\frac{1}{3}}+y^{\\frac{2}{3}}<2"],
+            &["x^{1.5}+\\sqrt{y}<4"],
+            &["x^y>1"],
+            &["\\left|x\\right|^{y}+2^{x}>\\ln(y)\\log_{3}(x+20)"],
+            &["\\left\\{x>0:y,x<-3:xy,\\sin(x)\\right\\}>0.5"],
+            &["y\\left\\{x>1\\right\\}+x>0"],
+            &["\\operatorname{mod}(x,3)>\\operatorname{mod}(y,-2)"],
+            &["\\operatorname{round}(x)+\\operatorname{ceil}(y)>\\operatorname{sign}(x-y)"],
+            &["\\operatorname{round}(x,1)>\\operatorname{gcd}(x,6)"],
+            &["\\arctan(y,x)>\\arcsin(x/11)+\\tanh(y)"],
+            &["\\csc(x)+\\sec(y)+\\cot(xy)>1"],
+            &["r<2+\\sin(5\\theta)"],
+            &["r>\\theta"],
+            &["\\operatorname{total}([x,y,xy])>\\min([x^2,y,3])"],
+            &["\\operatorname{total}([nx+m\\operatorname{for}n=[1,2,3],m=[4,5]])>y"],
+            &["[nx+m\\operatorname{for}n=[1,2,3],m=[4,5]]>y^2"],
+            &["\\operatorname{join}(x\\cdot[1,2],y,[3,4])>xy"],
+            &["K(t)=\\operatorname{join}(t\\cdot[1,2,3],[1,2]t^2,t)", "\\operatorname{join}(K(x),-K(y))>xy"],
+            &["L=[1...5]", "h(a)=\\operatorname{total}(a^2)", "h(xL-y)>40"],
+            &["x!>y+3"],
+            &["1<x-y^2", "2y<3"],
+            &["x^{[1,2,3]}>y"],
+            &["x^{\\operatorname{floor}(y)}>\\operatorname{mod}(x,1)"],
+            &["y+x^{[\\frac{1}{3},2]}>1"],
+            &["c_{omplex}=1", "\\left|(x+iy)^2-1\\right|<1.5"],
+            &["c_{omplex}=1", "c=\\frac{2\\pi i}{\\ln(16)+2\\pi i}", "\\operatorname{real}(e^{c\\ln(x+iy)})>0.3"],
+            &["c_{omplex}=1", "\\operatorname{imag}(\\sin(x+iy)+\\frac{1}{x+iy})>0.3"],
+        ];
+        let mut by_number = vec![];
+        for lines in cases {
+            let mut g = graph(lines);
+            let i = lines.len() - 1;
+            let c = g.items[i].curve.clone().unwrap_or_else(|| panic!("{lines:?} is no area: {:?}", g.says(i).error));
+            for (n, _) in &c.parts {
+                let params = g.defs[*n as usize].params.clone().unwrap();
+                let (code, ty) = g.instance(*n, &params, &vec![Ty::Num; params.len()], &[]).unwrap_or_else(|e| panic!("{lines:?}: {}", e.text));
+                let code = g.codes[code as usize].clone();
+                g.begin_reading();
+                let flat = g.flat(&[code.clone()], params.len()).unwrap_or_else(|| panic!("{lines:?} was refused"));
+                let plan = Plan::new(flat);
+                let mut d = plan.desk();
+                let places: Vec<[f64; 2]> = (0..300).map(|k| [((k * 7919) % 2003) as f64 / 100.0 - 10.0 + (k % 3) as f64 * 0.0037, ((k * 104729) % 1201) as f64 / 100.0 - 6.0 + (k % 5) as f64 * 0.0011]).collect();
+                let (x, y): (Vec<f64>, Vec<f64>) = places.iter().map(|p| (p[0], p[1])).unzip();
+                let mut out = vec![];
+                plan.all(&mut d, &[&x[..], &y[..]][..params.len()], &mut out);
+                let wide = plan.flat.outs.len();
+                for (k, p) in places.iter().enumerate() {
+                    let v = g.run_with(&code, &p[..params.len()]);
+                    let v = crate::complex::plainly(v, false);
+                    let all: Vec<f64> = if ty.is_list() { v.nums().iter().map(|n| n.v()).collect() } else { vec![v.num().v()] };
+                    for (e, a) in all.iter().enumerate() {
+                        let b = if is_pair(ty.element()) { let (a, b) = (out[k * wide + 2 * e], out[k * wide + 2 * e + 1]); if b == 0.0 { a } else { f64::NAN } } else { out[k * wide + e] };
+                        let near = a == &b || a.is_nan() && b.is_nan() || (a - b).abs() <= 1e-9 * a.abs().max(1.0);
+                        assert!(near, "{lines:?} at {p:?}, element {e}: {a} and {b}");
+                    }
+                }
+                // each element by its number
+                if ty.is_list() {
+                    let parts = if is_pair(ty.element()) { 2 } else { 1 };
+                    let ways = g.stretches(&[code.clone()], params.len(), wide / parts).unwrap_or_else(|| panic!("{lines:?}: no stretches"));
+                    by_number.push(ways.from.len());
+                    for (n, &from) in ways.from.iter().enumerate() {
+                        let any = Plan::new(ways.flat.only(&(n * parts..(n + 1) * parts).collect::<Vec<_>>()));
+                        for e in from..ways.from.get(n + 1).copied().unwrap_or(wide / parts) {
+                            let mut own = vec![];
+                            let k = vec![e as f64; x.len()];
+                            any.all(&mut any.desk(), &[&x[..], if params.len() == 2 { &y[..] } else { &k[..] }, &k[..]][..params.len() + 1], &mut own);
+                            for (a, b) in own.chunks(parts).zip(out.chunks(wide)) {
+                                for p in 0..parts {
+                                    let b = b[e * parts + p];
+                                    assert!((a[p] - b).abs() <= 1e-9 * b.abs().max(1.0) || a[p].is_nan() && b.is_nan(), "{lines:?}, element {e}: {} {b}", a[p]);
+                                }
+                            }
+                        }
+                    }
+                }
+                // the same for a part of it
+                if wide > 1 {
+                    let part = Plan::new(plan.flat.only(&[wide - 1]));
+                    let mut few = vec![];
+                    part.all(&mut part.desk(), &[&x[..], &y[..]][..params.len()], &mut few);
+                    for k in 0..places.len() {
+                        let (a, b) = (few[k], out[k * wide + wide - 1]);
+                        assert!(a == b || a.is_nan() && b.is_nan(), "{lines:?}: {a} {b}");
+                    }
+                }
+            }
+        }
+        // in how many ways the elements of these lists are made
+        assert_eq!(by_number, [1, 1, 3, 6, 1, 2]);
+    }
+    /// what can't be flat is said to be so, and other values aren't disturbed
+    #[test]
+    fn some_are_refused() {
+        for lines in [&["\\int_{0}^{x}t^2dt>y"][..], &["\\operatorname{median}([x,y,1])>0.5"], &["\\sum_{n=1}^{x}n>y"], &["x^{\\frac{\\operatorname{floor}(y)}{3}}>1"], &["f(n)=\\left\\{n<0:1,f(n-x^2-1)\\right\\}", "f(y)>0"]] {
+            let mut g = graph(lines);
+            let c = g.items[lines.len() - 1].curve.clone().unwrap();
+            let (code, _) = g.instance(c.parts[0].0, &g.defs[c.parts[0].0 as usize].params.clone().unwrap(), &[Ty::Num; 2], &[]).unwrap_or_else(|e| panic!("{}", e.text));
+            let code = g.codes[code as usize].clone();
+            g.begin_reading();
+            assert!(g.flat(&[code], 2).is_none(), "{lines:?}");
+            assert!(g.failed.is_none());
+        }
+    }
+}
