@@ -6,7 +6,7 @@ use crate::graph::Graph;
 use crate::num::{self, float, Num, NAN, ONE, ZERO};
 use crate::parse::{Big, Cmp};
 use crate::things::Rows;
-use crate::value::{Point, Ty, Val, NO_POINT};
+use crate::value::{Data, Fact, Point, Ty, Val, NO_POINT};
 use std::rc::Rc;
 
 pub const LONGEST: usize = 10_000;
@@ -22,6 +22,39 @@ pub struct Waits {
     around: usize,
 }
 
+/// what is given back where counting in floats only ends (num.rs)
+trait Settle: Sized {
+    fn settled(self) -> Self { self }
+}
+impl Settle for () {}
+impl Settle for bool {}
+impl Settle for Num {
+    fn settled(self) -> Self { Num::settled(self) }
+}
+impl Settle for Point {
+    fn settled(self) -> Self { self.map(Num::settled) }
+}
+impl Settle for Val {
+    fn settled(self) -> Self { counted(self, Num::is_plain, Num::settled) }
+}
+/// a value with its numbers changed; the same one where there is nothing to change
+fn counted(v: Val, ask: fn(Num) -> bool, f: fn(Num) -> Num) -> Val {
+    match v {
+        Val::Num(n) => Val::Num(f(n)),
+        Val::Point(p) => Val::Point(p.map(f)),
+        Val::Nums(l) if l.iter().any(|&n| ask(n)) => Val::Nums(Row::new(l.iter().map(|&n| f(n)).collect())),
+        Val::Points(l) if l.iter().any(|p| p.iter().any(|&n| ask(n))) => Val::Points(Row::new(l.iter().map(|p| p.map(f)).collect())),
+        Val::Thing(d) => match &*d {
+            Data::Facts(kind, l) if l.iter().any(|n| matches!(n, Fact::One(n) if ask(*n))) => {
+                Val::Thing(Rc::new(Data::Facts(*kind, l.iter().map(|n| match n { Fact::One(n) => Fact::One(f(*n)), n => n.clone() }).collect())))
+            }
+            Data::Matrix { wide, cells } if cells.iter().any(|&n| ask(n)) => Val::Thing(Rc::new(Data::Matrix { wide: *wide, cells: cells.iter().map(|&n| f(n)).collect() })),
+            _ => Val::Thing(d),
+        },
+        v => v,
+    }
+}
+
 pub fn un(op: Un, a: Num) -> Num {
     match op {
         Un::Neg => a.neg(),
@@ -33,19 +66,19 @@ pub fn un(op: Un, a: Num) -> Num {
         Un::Sqrt => a.sqrt(),
         _ => {
             let x = a.v();
-            float(match op {
-                Un::Exp => libm::exp(x),
-                Un::Ln => libm::log(x),
+            a.gives(match op {
+                Un::Exp => crate::js::exp(x),
+                Un::Ln => crate::js::ln(x),
                 Un::Log => num::log10(x),
                 Un::Sin => num::sin(x),
                 Un::Cos => num::cos(x),
                 Un::Tan => num::tan(x),
-                Un::Arcsin => libm::asin(x),
-                Un::Arccos => libm::acos(x),
-                Un::Arctan => libm::atan(x),
-                Un::Sinh => libm::sinh(x),
-                Un::Cosh => libm::cosh(x),
-                Un::Tanh => libm::tanh(x),
+                Un::Arcsin => crate::js::asin(x),
+                Un::Arccos => crate::js::acos(x),
+                Un::Arctan => crate::js::atan(x),
+                Un::Sinh => crate::js::sinh(x),
+                Un::Cosh => crate::js::cosh(x),
+                Un::Tanh => crate::js::tanh(x),
                 Un::Csc => 1.0 / num::sin(x),
                 Un::Sec => 1.0 / num::cos(x),
                 Un::Cot => 1.0 / num::tan(x),
@@ -65,17 +98,17 @@ pub fn bin(op: Bin, a: Num, b: Num) -> Num {
         Bin::Mod => a.modulo(b),
         Bin::Min | Bin::Max => {
             let (x, y) = (a.v(), b.v());
-            float(if x.is_nan() || y.is_nan() { f64::NAN } else if (x < y) == (op == Bin::Min) { x } else { y })
+            a.add(b).gives(if x.is_nan() || y.is_nan() { f64::NAN } else if (x < y) == (op == Bin::Min) { x } else { y })
         }
         Bin::RoundTo => a.round_to(b),
         Bin::LogBase => {
             if b.v() == 0.0 {
                 return NAN;
             }
-            let r = libm::log(a.v()) / libm::log(b.v());
-            float(if (r - r.round()).abs() < 1e-12 && b.v().powi(r.round() as i32) == a.v() { r.round() } else { r })
+            let r = if b.v() == 2.0 { crate::js::log2(a.v()) } else { crate::js::ln(a.v()) / crate::js::ln(b.v()) };
+            a.add(b).gives(if (r - r.round()).abs() < 1e-12 && b.v().powi(r.round() as i32) == a.v() { r.round() } else { r })
         }
-        Bin::Arctan2 => float(libm::atan2(a.v(), b.v())),
+        Bin::Arctan2 => a.add(b).gives(crate::js::atan2(a.v(), b.v())),
         Bin::Gcd | Bin::Lcm => {
             let (x, y) = (a.v().round().abs(), b.v().round().abs());
             if !(x + y < num::MAX) {
@@ -173,7 +206,7 @@ impl Graph {
             return;
         };
         self.count += 1;
-        let before = (self.reader, self.failed.take(), self.reading.len(), self.loop_key, std::mem::take(&mut self.acting));
+        let before = (self.reader, self.failed.take(), self.reading.len(), self.loop_key, std::mem::take(&mut self.acting), std::mem::take(&mut self.plain));
         let calls = (std::mem::take(&mut self.depth), std::mem::take(&mut self.too_deep), std::mem::take(&mut self.around), self.waits.take());
         self.reader = self.count;
         self.loop_key = 0;
@@ -194,7 +227,7 @@ impl Graph {
         def.checked = self.now;
         def.reads.clear();
         def.reads.extend(self.reading.drain(before.2..));
-        (self.reader, self.failed, self.loop_key, self.acting) = (before.0, before.1, before.3, before.4);
+        (self.reader, self.failed, self.loop_key, self.acting, self.plain) = (before.0, before.1, before.3, before.4, before.5);
         (self.depth, self.too_deep, self.around, self.waits) = calls;
     }
 
@@ -229,7 +262,7 @@ impl Graph {
     }
     /// `or`: what stands for a value when a function called itself too often
     #[inline]
-    fn call<T>(&mut self, c: &Code, code: u32, args: &[Id], or: T, f: impl FnOnce(&mut Self, &Code) -> T) -> T {
+    fn call<T: Settle>(&mut self, c: &Code, code: u32, args: &[Id], or: T, f: impl FnOnce(&mut Self, &Code) -> T) -> T {
         if !self.codes[code as usize].again {
             return self.called(c, code, args, f);
         }
@@ -244,7 +277,7 @@ impl Graph {
         self.depth += 1;
         let v = self.called(c, code, args, f);
         self.depth -= 1;
-        if self.too_deep { or } else { v }
+        if self.too_deep { or } else if self.plain { v } else { v.settled() }
     }
     /// a function that calls itself in several places: what it gave for the same numbers is remembered, as in Desmos
     fn value_of(&mut self, c: &Code, code: u32, args: &[Id]) -> Option<Val> {
@@ -258,15 +291,15 @@ impl Graph {
             match c.tys[a as usize] {
                 Ty::Num => {
                     let n = self.num(c, a);
-                    key.extend([n.n.to_bits(), n.d.to_bits()]);
+                    key.extend([n.v().to_bits(), 0]);
                 }
-                Ty::Point => key.extend(self.point(c, a).iter().flat_map(|n| [n.n.to_bits(), n.d.to_bits()])),
-                Ty::Thing(crate::value::Thing::Space) => key.extend(self.val(c, a).space().iter().flat_map(|n| [n.n.to_bits(), n.d.to_bits()])),
+                Ty::Point => key.extend(self.point(c, a).iter().flat_map(|n| [n.v().to_bits(), 0])),
+                Ty::Thing(crate::value::Thing::Space) => key.extend(self.val(c, a).space().iter().flat_map(|n| [n.v().to_bits(), 0])),
                 // lists only where the stack asks for it
                 Ty::Nums if self.step < DEEPEST => {
                     let v = self.val(c, a);
                     key.push(v.len() as u64);
-                    key.extend(v.nums().iter().flat_map(|n| [n.n.to_bits(), n.d.to_bits()]));
+                    key.extend(v.nums().iter().flat_map(|n| [n.v().to_bits(), 0]));
                 }
                 _ => return None,
             }
@@ -277,7 +310,7 @@ impl Graph {
         }
         let key = (code, key);
         if let Some(v) = self.known.get(&key) {
-            return Some(v.clone());
+            return Some(if self.plain { v.clone() } else { v.clone().settled() });
         }
         if self.step < DEEPEST && self.depth >= self.step && self.around + self.depth < DEEPEST {
             if !std::mem::replace(&mut self.too_deep, true) {
@@ -305,13 +338,14 @@ impl Graph {
         while let Some(w) = todo.pop() {
             (self.draws, self.too_deep, self.around, self.depth) = (draws, false, w.around, 1);
             let (code, from, key) = (self.codes[w.code as usize].clone(), self.slots.len(), std::mem::take(&mut self.loop_key));
-            self.slots.extend_from_slice(&w.args);
+            self.slots.extend(w.args.iter().map(|v| counted(v.clone(), |n| !n.is_plain(), Num::plain)));
+            let plain = std::mem::replace(&mut self.plain, true);
             let v = self.framed(&code, from, |g, c| g.val(c, c.root));
-            (self.loop_key, self.around, self.depth) = (key, 0, 0);
+            (self.loop_key, self.around, self.depth, self.plain) = (key, 0, 0, plain);
             match self.waits.take() {
                 Some(inner) => todo.extend([w, inner]),
                 None if self.too_deep => break,
-                None if todo.is_empty() => return v,
+                None if todo.is_empty() => return if plain { v } else { v.settled() },
                 // what was drawn by chance would be another number the next time
                 None if self.draws != draws => break,
                 None => {
@@ -327,15 +361,21 @@ impl Graph {
         nothing
     }
     fn called<T>(&mut self, c: &Code, code: u32, args: &[Id], f: impl FnOnce(&mut Self, &Code) -> T) -> T {
-        let from = self.slots.len();
+        let (from, plain) = (self.slots.len(), self.plain);
+        let again = self.codes[code as usize].again;
         for &a in args {
-            let v = self.val(c, a);
+            let mut v = self.val(c, a);
+            // (lists from inside stay as they are: they are long, and share their places)
+            if again && (!plain || matches!(v, Val::Num(_) | Val::Point(_))) {
+                v = counted(v, |n| !n.is_plain(), Num::plain);
+            }
             self.slots.push(v);
         }
         let code = self.codes[code as usize].clone();
         let key = std::mem::take(&mut self.loop_key);
+        self.plain = plain || again;
         let v = self.framed(&code, from, f);
-        self.loop_key = key;
+        (self.loop_key, self.plain) = (key, plain);
         v
     }
 
@@ -523,6 +563,10 @@ impl Graph {
         k
     }
 
+    fn now(&self, n: Num) -> Num {
+        if self.plain { n.plain() } else { n }
+    }
+
     fn num(&mut self, c: &Code, n: Id) -> Num {
         match &c.nodes[n as usize] {
             Node::Num(k) => *k,
@@ -532,7 +576,7 @@ impl Graph {
             }
             Node::Un(op, a) => un(*op, self.num(c, *a)),
             Node::Slot(s) => self.slot(*s).num(),
-            Node::Element(s) => self.slot(*s).nums().get(self.ix).copied().unwrap_or(NAN),
+            Node::Element(s) => { let n = self.slot(*s).nums().get(self.ix).copied().unwrap_or(NAN); self.now(n) }
             Node::Lazy(s, x) => {
                 let k = self.lazy(c, *s, *x);
                 self.slots[k].num()
@@ -543,7 +587,8 @@ impl Graph {
             }
             Node::If(q, a, b) => {
                 let x = if self.cond(c, *q) { *a } else { *b };
-                self.num(c, x)
+                let n = self.num(c, x);
+                self.now(n)
             }
             Node::X(p) => self.point(c, *p)[0],
             Node::Y(p) => self.point(c, *p)[1],
@@ -551,9 +596,13 @@ impl Graph {
                 let (a, b) = (self.point(c, *a), self.point(c, *b));
                 a[0].mul(b[0]).add(a[1].mul(b[1]))
             }
+            Node::Far(a, b) => {
+                let (a, b) = (self.point(c, *a), self.point(c, *b));
+                a[0].add(b[0]).gives(crate::js::hypot(a[0].v() - b[0].v(), a[1].v() - b[1].v()))
+            }
             Node::Norm(a) => {
                 let a = self.point(c, *a);
-                float(a[0].v().hypot(a[1].v()))
+                a[0].add(a[1]).gives(crate::js::hypot(a[0].v(), a[1].v()))
             }
             Node::At(l, i) => {
                 let i = place_in(self.num(c, *i));
@@ -561,7 +610,8 @@ impl Graph {
                     return self.one_of(c, m, i, |g, b| g.num(c, b)).unwrap_or(NAN);
                 }
                 let h = self.held(c, *l);
-                self.look(&h).nums().get(i).copied().unwrap_or(NAN)
+                let n = self.look(&h).nums().get(i).copied().unwrap_or(NAN);
+                self.now(n)
             }
             Node::Length(l) => {
                 if let Node::Map(m) = &c.nodes[*l as usize] {
@@ -656,7 +706,8 @@ impl Graph {
             }
             Node::If(q, a, b) => {
                 let x = if self.cond(c, *q) { *a } else { *b };
-                self.point(c, x)
+                let p = self.point(c, x);
+                if self.plain { p.map(Num::plain) } else { p }
             }
             Node::At(l, i) => {
                 let i = place_in(self.num(c, *i));
@@ -1099,7 +1150,7 @@ impl Graph {
         let key = self.loop_key;
         let set = |g: &mut Self, x: Num, i: u64| {
             let k = g.base + b.slot as usize;
-            g.slots[k] = Val::Num(x);
+            g.slots[k] = Val::Num(if b.kind == Big::Integral { x } else { x.plain() });
             for &s in &b.lazy {
                 let k = g.base + s as usize;
                 g.slots[k] = Val::None;
@@ -1149,9 +1200,14 @@ impl Graph {
             let count = if to < from { 0 } else { (to - from) as u64 + 1 };
             let product = b.kind == Big::Product;
             let join = |a: Num, b: Num| if product { a.mul(b) } else { a.add(b) };
-            if let (Node::Num(x), false) = (&c.nodes[b.body as usize], product) {
+            let plain = self.plain;
+            self.plain = plain || !b.still;
+            let y = if b.still && ty == Ty::Num && count > 0 {
                 // the same number each time
-                Val::Num(if x.d == 1.0 { x.mul(float(count as f64)) } else { float(x.v() * count as f64) })
+                set(self, float(from), 0);
+                let x = self.num(c, b.body);
+                let count = float(count as f64);
+                Val::Num(if product { x.pow(count) } else { x.mul(count) })
             } else if ty == Ty::Num {
                 let mut y = if product { ONE } else { ZERO };
                 for i in 0..count {
@@ -1181,7 +1237,7 @@ impl Graph {
                     set(self, float(from + i as f64), i);
                     let x = self.val(c, b.body);
                     if y.as_ref().is_some_and(|y| y.len() != x.len()) {
-                        self.loop_key = key;
+                        (self.loop_key, self.plain) = (key, plain);
                         return self.fail(&format!("Can't sum a list whose length depends on summation index '{}'.", b.name));
                     }
                     y = Some(match (y, x) {
@@ -1192,7 +1248,7 @@ impl Graph {
                         (Some(a @ Val::Thing(_)), x) => match crate::things::joined(&a, &x, product) {
                             Ok(v) => v,
                             Err(e) => {
-                                self.loop_key = key;
+                                (self.loop_key, self.plain) = (key, plain);
                                 return self.fail(&e);
                             }
                         },
@@ -1203,7 +1259,9 @@ impl Graph {
                     });
                 }
                 y.unwrap_or(Val::undefined(ty))
-            }
+            };
+            self.plain = plain;
+            if plain { counted(y, |n| !n.is_plain(), Num::plain) } else { y.settled() }
         };
         self.loop_key = key;
         y

@@ -90,7 +90,7 @@ impl Spread {
         match self.kind {
             Chance::Normal => {
                 let z = (v - a) / b;
-                (-z * z / 2.0).exp() / (b * (2.0 * std::f64::consts::PI).sqrt())
+                1.0 / (b * (2.0 * std::f64::consts::PI).sqrt()) * crate::js::exp(-z * z / 2.0)
             }
             Chance::T => x::student_density((v - b) / c, a) / c,
             Chance::Chi => x::squares_density(v, a),

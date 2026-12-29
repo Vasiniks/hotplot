@@ -65,6 +65,8 @@ pub struct Run {
     pub to: Id,
     pub lazy: Vec<u32>,
     pub body: Id,
+    /// the body doesn't hang on the index, and draws nothing
+    pub still: bool,
 }
 #[derive(Debug)]
 pub struct Draw {
@@ -102,6 +104,8 @@ pub enum Node {
     PointDiv(Id, Id),
     Dot(Id, Id),
     Norm(Id),
+    /// how far two points are apart
+    Far(Id, Id),
     MakePolygon(Box<[Id]>),
     PolygonOf(Id),
     PolygonMove(Id, Id),
@@ -155,7 +159,7 @@ impl Node {
             Node::Num(_) | Node::Val(_) | Node::Undefined | Node::Slot(_) | Node::Global(_) | Node::Element(_) | Node::Fit(_) | Node::Fitted(..) | Node::Inferred(..) | Node::Nothing => {}
             Node::Lazy(_, a) | Node::Un(_, a) | Node::X(a) | Node::Y(a) | Node::Norm(a) | Node::PolygonOf(a) | Node::Sort(a) | Node::Unique(a) | Node::Fold(_, a)
             | Node::Length(a) | Node::Set(_, a) | Node::Only(a, _) => f(*a),
-            Node::Bin(_, a, b) | Node::Compare(_, a, b) | Node::And(a, b) | Node::Or(a, b) | Node::MakePoint(a, b) | Node::PointAdd(a, b) | Node::PointSub(a, b) | Node::PointMul(a, b)
+            Node::Bin(_, a, b) | Node::Compare(_, a, b) | Node::And(a, b) | Node::Or(a, b) | Node::MakePoint(a, b) | Node::PointAdd(a, b) | Node::PointSub(a, b) | Node::Far(a, b) | Node::PointMul(a, b)
             | Node::PointDiv(a, b) | Node::Dot(a, b) | Node::PolygonMove(a, b) | Node::PolygonScale(a, b) | Node::Fill(a, b) | Node::SortBy(a, b) | Node::Repeat(a, b)
             | Node::At(a, b) => {
                 f(*a);
@@ -1001,7 +1005,7 @@ impl Compiler<'_> {
                 return wrong(format!("Cannot take the {what} of {}.", if kind == Big::Integral { y.ty } else { y.ty.element() }.text()));
             }
             let free = ends[0].free | ends[1].free | y.free & !(bit & !OVERFLOW);
-            let y = s.node(Node::Big(Run { kind, name: s.g.shown_name(v.0).into(), slot, from: ends[0].id, to: ends[1].id, lazy: l.lazy, body: y.id }.into()), y.ty, free, y.cost.saturating_mul(8).saturating_add(20));
+            let y = s.node(Node::Big(Run { kind, name: s.g.shown_name(v.0).into(), slot, from: ends[0].id, to: ends[1].id, lazy: l.lazy, body: y.id, still: y.free & bit == 0 }.into()), y.ty, free, y.cost.saturating_mul(8).saturating_add(20));
             if angle && kind == Big::Integral && s.g.degrees {
                 return s.each(&[y], |s, p| Ok(s.hidden(" angle", Ty::Thing(Thing::Angle), p)));
             }
@@ -1715,6 +1719,9 @@ impl Compiler<'_> {
                 let solid = p.iter().all(|q| matches!(q.ty.element(), SPACE | Ty::Empty));
                 if !solid && p.iter().any(|q| !matches!(q.ty.element(), Ty::Point | Ty::Empty)) {
                     return misfit();
+                }
+                if f == Fun::Distance && !solid {
+                    return self.each(&p, |s, p| Ok(s.over(Node::Far(p[0].id, p[1].id), Ty::Num, p, 5)));
                 }
                 let d = if f == Fun::Distance { self.op(Op::Sub, p[0], p[1])? } else { self.op(Op::Add, p[0], p[1])? };
                 if f == Fun::Distance {

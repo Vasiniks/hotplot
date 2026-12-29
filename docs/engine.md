@@ -164,6 +164,12 @@ Found by asking the API (v1.13), and copied:
 
 - **Numbers are fractions** while numerator and denominator stay below 2^53: `0.1+0.2` is `0.3`, `floor(0.7*10)` is 7, also through definitions and
   lists. Results of `max`, `min`, `median`, `sin` ... are floats, but a whole one counts as a fraction again.
+  Two places know floats only: what hangs on the index of a sum or a product, and a function that calls itself. There `0.1+0.2` is
+  `0.30000000000000004`. A sum whose body doesn't hang on the index is that value times the count, and exact. `distance` takes floats, too.
+- **The last digit** of `sin`, `ln`, `^` ... is the browser's: Desmos asks the browser's own functions, and so does the engine in a page (`src/js.rs`), so
+  both say the same. On the desktop there is no browser, and the last digit can be another. Not the same to the last digits: integrals, factorials of
+  broken numbers, `nCr` of broken numbers, `erf`, and what the distributions make of them; in the cases measured the difference was below 1e-12 of the value. Integrals over very many waves are the exception: there
+  Desmos gives up early (`sin` from 0 to 1000000 is -105.04 there, and is 0.06 in truth), and the engine gives up elsewhere.
 - `sin`, `cos` and `tan` are exact at multiples of pi/2. A negative number to the power p/q has a real root when q is odd.
 - **`with` and `for` replace a name inside the definitions the formula reads** too; a function's parameter doesn't.
 - In an `if` whose branches are lists, a single value becomes as long as the *last* list written in it.
@@ -195,8 +201,9 @@ Found by asking the API (v1.13), and copied:
 - **The wheel**: a step makes the view 16/17 as wide, or 17/16, around the mouse. With `userLockedViewport` neither zoom nor moving; points can still be dragged.
 - Labels lie on top of everything. The green `#388c46` is drawn as `#348543`.
 **Random numbers differ from Desmos's.** There they are fixed by the graph's `randomSeed`, the item's id, which draw of the item it is, the
-seed given and, with `includeFunctionParametersInRandomSeed`, the parameters of the function around it. How the number comes from these was
-not found. The engine draws from the same things but the id with a generator of its own.
+seed given and, with `includeFunctionParametersInRandomSeed`, the parameters of the function around it. The text it starts from begins with the
+graph's seed, `::id` and the item's id. What follows, and the generator, were not found: 10,000 draws in a row show that it is none that only shifts and xors
+(xorshift, Mersenne Twister, xor4096), and none of the common 32-bit ones. The engine draws from the same things but the id with a generator of its own.
 
 ## What is proven
 

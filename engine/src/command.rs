@@ -536,6 +536,29 @@ mod tests {
         let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/edges.json").to_string();
         std::thread::Builder::new().stack_size(512 << 20).spawn(|| compare_graphs(file)).unwrap().join().unwrap();
     }
+    /// tests/exact.json: definitions, and formulas with what the real Desmos said of them, the same to the last bit: where it counts in
+    /// fractions and where in floats
+    #[test]
+    fn exact_as_in_desmos() {
+        let all: Json = serde_json::from_str(include_str!("../tests/exact.json")).unwrap();
+        let list: Vec<Json> = all["given"].as_array().unwrap().iter().enumerate().map(|(i, l)| json!({ "type": "expression", "id": i.to_string(), "latex": l })).collect();
+        let mut g = Graph::load(&json!({ "expressions": { "list": list }, "graph": { "viewport": {} } }), (1000.0, 600.0)).unwrap();
+        let mut bad = vec![];
+        fn same(a: &Json, b: &Json) -> bool {
+            match (a, b) {
+                (Json::Array(a), Json::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b)),
+                (a, b) => a.as_f64().zip(b.as_f64()).map_or(a == b, |(a, b)| a == b),
+            }
+        }
+        for row in all["said"].as_array().unwrap() {
+            let latex = row[0].as_str().unwrap();
+            let ours = g.eval(latex).map_or_else(|e| json!(e), |v| print::to_json(&v.0));
+            if !same(&ours, &row[1]) {
+                bad.push(format!("{latex}: here {ours}, Desmos {}", row[1]));
+            }
+        }
+        assert!(bad.is_empty(), "{} differ:\n{}", bad.len(), bad.join("\n"));
+    }
     fn compare_graphs(file: String) {
         let graphs: Json = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
         let (mut bad, mut count) = (vec![], 0);

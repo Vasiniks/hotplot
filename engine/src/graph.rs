@@ -181,6 +181,8 @@ pub struct Graph {
     pub base: usize,
     pub ix: usize,
     pub loop_key: u64,
+    /// what is worked out now is counted in floats only (num.rs)
+    pub plain: bool,
     pub seed: u64,
     pub draws: u64,
     /// calls of functions that call themselves: how many are open, whether that became too many, and what the earlier ones gave
@@ -228,7 +230,7 @@ impl Graph {
         let mut g = Graph { listed, names: Names::default(), defs: vec![], items: vec![], codes: vec![], instances: HashMap::new(), open: vec![], unsolved: vec![], made: vec![], floor: 0, varying: vec![], compiled: HashMap::new(), readers: vec![], below: HashMap::new(),
             draw_places: 0, own: vec![], functions: HashSet::new(), lost: HashSet::new(), defined: HashSet::new(), twice: HashSet::new(), columns: HashSet::new(), own_cells: HashMap::new(), fits: HashMap::new(), recursive: HashSet::new(), started: HashSet::new(), starts: vec![], kinds_changed: 0, said: vec![], ticker: None, min_step: None, dt: 0, index: 1, role: Role::Plain, graph: json["graph"].clone(), options: Json::Null, degrees: json["graph"]["degreeMode"] == true && json["graph"]["complex"] != true, viewport,
             size, shown: vec![],
-            now: 1, count: 0, reader: 0, reading: vec![], failed: None, slots: Vec::with_capacity(1 << 14), base: 0, ix: 0, loop_key: 0, seed: 0, draws: 0,
+            now: 1, count: 0, reader: 0, reading: vec![], failed: None, slots: Vec::with_capacity(1 << 14), base: 0, ix: 0, loop_key: 0, plain: false, seed: 0, draws: 0,
             depth: 0, too_deep: false, step: crate::run::STEP, around: 0, waits: None, known: HashMap::new(), known_for: 0,
             acting: false, drawn_slots: vec![], watch: false, slow: 0.0, compiling: 0.0 };
         for b in json["randomSeed"].as_str().unwrap_or("").bytes() {

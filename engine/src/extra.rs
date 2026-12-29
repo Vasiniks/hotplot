@@ -125,26 +125,26 @@ macro_rules! all {
 const SAME: Option<Ty> = None;
 all! {
     // numbers
-    "hypot" "nn" 2 N |v| y(x(v, 0).hypot(x(v, 1)));
-    "rtxsqpone" "n" 1 N |v| y(x(v, 0).hypot(1.0));
+    "hypot" "nn" 2 N |v| y(crate::js::hypot(x(v, 0), x(v, 1)));
+    "rtxsqpone" "n" 1 N |v| y(crate::js::hypot(x(v, 0), 1.0));
     "rtxsqmone" "n" 1 N |v| { let a = x(v, 0).abs(); y((a - 1.0).sqrt() * (a + 1.0).sqrt()) };
-    "logbase" "nn" 2 N |v| y(if x(v, 1) <= 0.0 { f64::NAN } else { x(v, 0).ln() / x(v, 1).ln() });
+    "logbase" "nn" 2 N |v| y(if x(v, 1) <= 0.0 { f64::NAN } else { crate::js::ln(x(v, 0)) / crate::js::ln(x(v, 1)) });
     "factorial" "n" 1 N |v| Ok(Val::Num(crate::run::un(crate::code::Un::Fact, v[0].num())));
     "polyGamma" "nn" 2 N |v| y(poly_gamma(x(v, 0), x(v, 1)));
     "nCr" "nn" 2 N |v| y(choose(x(v, 0), x(v, 1)));
     "nPr" "nn" 2 N |v| y(fall(x(v, 0), x(v, 1)));
-    "sech" "n" 1 N |v| y(1.0 / x(v, 0).cosh());
-    "csch" "n" 1 N |v| y(1.0 / x(v, 0).sinh());
-    "coth" "n" 1 N |v| y(1.0 / x(v, 0).tanh());
-    "arcsinh" "n" 1 N |v| y(x(v, 0).asinh());
-    "arccosh" "n" 1 N |v| y(x(v, 0).acosh());
-    "arctanh" "n" 1 N |v| y(x(v, 0).atanh());
-    "arcsech" "n" 1 N |v| y((1.0 / x(v, 0)).acosh());
-    "arccsch" "n" 1 N |v| y((1.0 / x(v, 0)).asinh());
-    "arccoth" "n" 1 N |v| y((1.0 / x(v, 0)).atanh());
-    "arcsec" "n" 1 N |v| y((1.0 / x(v, 0)).acos());
-    "arccsc" "n" 1 N |v| y((1.0 / x(v, 0)).asin());
-    "arccot" "n" 1 N |v| y(std::f64::consts::FRAC_PI_2 - x(v, 0).atan());
+    "sech" "n" 1 N |v| y(1.0 / crate::js::cosh(x(v, 0)));
+    "csch" "n" 1 N |v| y(1.0 / crate::js::sinh(x(v, 0)));
+    "coth" "n" 1 N |v| y(1.0 / crate::js::tanh(x(v, 0)));
+    "arcsinh" "n" 1 N |v| y(crate::js::asinh(x(v, 0)));
+    "arccosh" "n" 1 N |v| y(crate::js::acosh(x(v, 0)));
+    "arctanh" "n" 1 N |v| y(crate::js::atanh(x(v, 0)));
+    "arcsech" "n" 1 N |v| y(crate::js::acosh(1.0 / x(v, 0)));
+    "arccsch" "n" 1 N |v| y(crate::js::asinh(1.0 / x(v, 0)));
+    "arccoth" "n" 1 N |v| y(crate::js::atanh(1.0 / x(v, 0)));
+    "arcsec" "n" 1 N |v| y(crate::js::acos(1.0 / x(v, 0)));
+    "arccsc" "n" 1 N |v| y(crate::js::asin(1.0 / x(v, 0)));
+    "arccot" "n" 1 N |v| { let a = x(v, 0); y(if a > 0.0 { crate::js::atan(1.0 / a) } else { std::f64::consts::FRAC_PI_2 - crate::js::atan(a) }) };
     "erf" "n" 1 N |v| y(libm::erf(x(v, 0)));
 
     // lists

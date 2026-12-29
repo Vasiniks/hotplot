@@ -1,6 +1,8 @@
 //! Numbers as Desmos counts: a value is an exact fraction as long as its parts stay below 2^53, otherwise a float.
 //! 0.1 + 0.2 is 0.3 and floor(0.7 * 10) is 7. Whole numbers are fractions with denominator 1. What comes out of sin, ln, max
 //! ... is a float, but a whole one counts as a fraction again. (All of it observed in the API, v1.13.)
+//! What hangs on the index of a sum or a product, and all that a function calling itself is given, is counted in floats only: there
+//! 0.1 + 0.2 is 0.30000000000000004. Such a number is `plain`: d is -0. What is worked out with it is plain again, until `settled`.
 
 pub const MAX: f64 = 9007199254740991.0;
 
@@ -69,6 +71,28 @@ impl PartialEq for Num {
 
 impl Num {
     #[inline]
+    pub fn plain(self) -> Num {
+        Num { n: self.v(), d: -0.0 }
+    }
+    #[inline]
+    pub fn is_plain(self) -> bool {
+        self.d == 0.0 && self.d.is_sign_negative()
+    }
+    /// a whole one counts as a fraction again
+    #[inline]
+    pub fn settled(self) -> Num {
+        if self.is_plain() { float(self.n) } else { self }
+    }
+    /// the float x, worked out from this number
+    #[inline]
+    pub fn gives(self, x: f64) -> Num {
+        if self.is_plain() { Num { n: x, d: -0.0 } } else { float(x) }
+    }
+    #[inline]
+    fn give(self, b: Num, x: f64) -> Num {
+        if b.is_plain() { b.gives(x) } else { self.gives(x) }
+    }
+    #[inline]
     pub fn v(self) -> f64 {
         if self.d <= 1.0 { self.n } else { self.n / self.d }
     }
@@ -88,7 +112,7 @@ impl Num {
         if self.exact(b) {
             return frac(self.n * b.d + b.n * self.d, self.d * b.d);
         }
-        float(self.v() + b.v())
+        self.give(b, self.v() + b.v())
     }
     #[inline]
     pub fn sub(self, b: Num) -> Num {
@@ -102,13 +126,13 @@ impl Num {
         if self.exact(b) {
             return frac(self.n * b.n, self.d * b.d);                         // too large: still one division, as in Desmos
         }
-        float(self.v() * b.v())
+        self.give(b, self.v() * b.v())
     }
     pub fn div(self, b: Num) -> Num {
         if self.exact(b) && b.n != 0.0 {
             return frac(self.n * b.d, self.d * b.n);
         }
-        float(self.v() / b.v())
+        self.give(b, self.v() / b.v())
     }
     #[inline]
     pub fn neg(self) -> Num {
@@ -124,7 +148,7 @@ impl Num {
         } else if self.d > 1.0 {
             Num { n: (self.n as i64).div_euclid(self.d as i64) as f64, d: 1.0 }
         } else {
-            float(self.n.floor())
+            self.gives(self.n.floor())
         }
     }
     pub fn ceil(self) -> Num {
@@ -140,7 +164,7 @@ impl Num {
             return if self.sub(f).v() >= 0.5 { f.add(ONE) } else { f };
         }
         let f = self.n.floor();
-        float(if self.n - f >= 0.5 { f + 1.0 } else { f })
+        self.gives(if self.n - f >= 0.5 { f + 1.0 } else { f })
     }
     pub fn round_to(self, digits: Num) -> Num {
         let p = Num { n: 10.0, d: 1.0 }.pow(digits.round());
@@ -159,7 +183,7 @@ impl Num {
         self.sub(b.mul(self.div(b).floor()))
     }
     pub fn sign(self) -> Num {
-        if self.n.is_nan() { NAN } else if self.n > 0.0 { ONE } else if self.n < 0.0 { ONE.neg() } else { ZERO }
+        if self.n.is_nan() { NAN } else { self.gives(if self.n > 0.0 { 1.0 } else if self.n < 0.0 { -1.0 } else { 0.0 }) }
     }
     pub fn pow(self, b: Num) -> Num {
         let (a, x) = (self.v(), b.v());
@@ -174,10 +198,10 @@ impl Num {
                     return if x >= 0.0 { frac(n, d) } else { frac(d, n) };
                 }
             }
-            return float(a.powf(x));
+            return self.give(b, power(a, x));
         }
         if b.d == 0.0 {
-            return float(a.powf(x));
+            return self.give(b, power(a, x));
         }
         // a fraction p/q as exponent: the q-th root, also of a negative number when q is odd
         if a < 0.0 && b.d % 2.0 == 0.0 {
@@ -188,8 +212,8 @@ impl Num {
                 return Num { n, d }.pow(Num { n: b.n, d: 1.0 });
             }
         }
-        let r = a.abs().powf(x);
-        float(if a < 0.0 && b.n % 2.0 != 0.0 { -r } else { r })
+        let r = power(a.abs(), x);
+        self.give(b, if a < 0.0 && b.n % 2.0 != 0.0 { -r } else { r })
     }
     pub fn sqrt(self) -> Num {
         if self.d != 0.0 && self.n >= 0.0 {
@@ -197,8 +221,13 @@ impl Num {
                 return Num { n, d };
             }
         }
-        float(self.v().sqrt())
+        self.gives(self.v().sqrt())
     }
+}
+
+/// e^x is asked as exp(x): the same number, but often another last digit
+fn power(a: f64, x: f64) -> f64 {
+    if a == std::f64::consts::E { crate::js::exp(x) } else { crate::js::pow(a, x) }
 }
 
 fn whole_power(x: f64, k: i32) -> f64 {
@@ -231,10 +260,10 @@ fn whole(x: f64) -> bool {
 
 /// sin(pi) is 0, cos(pi/2) too, tan(pi/2) infinite
 pub fn sin(x: f64) -> f64 {
-    if whole(x / PI) { 0.0 } else { libm::sin(x) }
+    if whole(x / PI) { 0.0 } else { crate::js::sin(x) }
 }
 pub fn cos(x: f64) -> f64 {
-    if whole(x / PI - 0.5) { 0.0 } else { libm::cos(x) }
+    if whole(x / PI - 0.5) { 0.0 } else { crate::js::cos(x) }
 }
 pub fn tan(x: f64) -> f64 {
     if whole(x / PI) {
@@ -242,22 +271,63 @@ pub fn tan(x: f64) -> f64 {
     } else if whole(x / PI - 0.5) {
         f64::INFINITY
     } else {
-        libm::tan(x)
+        crate::js::tan(x)
     }
 }
 pub fn log10(x: f64) -> f64 {
-    let r = x.log10();
+    let r = crate::js::log10(x);
     let w = r.round();
     if (r - w).abs() < 1e-9 && w.abs() < 300.0 && format!("1e{}", w as i32).parse() == Ok(x) { w } else { r }
 }
+/// how many steps in the last digit Desmos's 0!, 1!, 2! ... lie from what multiplying one after the other gives (asked of the API, v1.13)
+const OFF: [i8; 171] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 1, 0, -1, -1, 1, 0, 2, -1, 0, 0, 1, 0, 1, 1, 0,
+    -1, 1, -1, 0, 1, 0, 1, 1, -1, 1, 0, 0, 1, -1, 0, 0, 0, -1, -1, -1, -1, 0, 0, 2, 0, -1, 1, 0, 1, 2, 1, 3, 2, 1, 1, 3, 1, 2, 2, 2,
+    3, 1, 1, 4, 3, 0, 1, 3, 3, 5, 4, 3, 2, 5, 4, 4, 3, 2, 4, 3, 4, 4, 2, 6, 5, 3, 4, 3, 2, 3, 6, 3, 4, 4, 3, 3, 4, 2, 3, 3,
+    3, 3, 2, 3, 2, 2, 3, 1, 2, 1, 2, 1, 1, 0, 1, 1, 3, 2, 4, 3, 1, 3, 2, 2, 3, 6, 2, 5, 4, 3, 5, 4, 3, 3, 5, 2, 3, 3, 3, 3,
+    4, 7, 4, 3, 3, 2, 3, 2, 3, 4, 4,
+];
 pub fn factorial(x: f64) -> f64 {
     if x < 0.0 && x.trunc() == x {
         f64::INFINITY
     } else if x.trunc() == x && x <= 170.0 {
-        (1..=x as u32).fold(1.0, |r, k| r * k as f64)
+        let plain = (1..=x as u32).fold(1.0, |r, k| r * k as f64);
+        f64::from_bits(plain.to_bits().wrapping_add_signed(OFF[x as usize] as i64))
     } else {
-        libm::tgamma(x + 1.0)
+        x * gamma(x)
     }
+}
+
+/// The gamma function with the numbers of the Cephes library (Stephen L. Moshier, netlib.org/cephes, gamma.c). `libm`'s is nearer to
+/// the truth, but this one makes the same small mistakes as Desmos's: up to two units in the last digit apart, not a hundred.
+fn gamma(mut x: f64) -> f64 {
+    const P: [f64; 7] = [1.60119522476751861407e-4, 1.19135147006586384913e-3, 1.04213797561761569935e-2, 4.76367800457137231464e-2, 2.07448227648435975150e-1, 4.94214826801497100753e-1, 9.99999999999999996796e-1];
+    const Q: [f64; 8] = [-2.31581873324120129819e-5, 5.39605580493303397842e-4, -4.45641913851797240494e-3, 1.18139785222060435552e-2, 3.58236398605498653373e-2, -2.34591795718243348568e-1, 7.14304917030273074085e-2, 1.0];
+    const S: [f64; 5] = [7.87311395793093628397e-4, -2.29549961613378126380e-4, -2.68132617805781232825e-3, 3.47222221605458667310e-3, 8.33333333333482257126e-2];
+    let row = |x: f64, c: &[f64]| c.iter().fold(0.0, |s, a| s * x + a);
+    if x.is_nan() || x > 171.7 {
+        return if x.is_nan() { x } else { f64::INFINITY };
+    }
+    if x < -33.0 {
+        return PI / (sin(PI * x) * -x * gamma(-x));
+    }
+    if x > 33.0 {
+        let w = 1.0 + row(1.0 / x, &S) / x;
+        // in two steps where the power alone would be too large
+        let half = crate::js::pow(x, 0.5 * x - 0.25);
+        let y = if x > 143.01608 { half * (half / crate::js::exp(x)) } else { crate::js::pow(x, x - 0.5) / crate::js::exp(x) };
+        return 2.50662827463100050242 * y * w;
+    }
+    let mut z = 1.0;
+    while x >= 3.0 {
+        x -= 1.0;
+        z *= x;
+    }
+    while x < 2.0 {
+        z /= x;
+        x += 1.0;
+    }
+    if x == 2.0 { z } else { z * (row(x - 2.0, &P) / row(x - 2.0, &Q)) }
 }
 
 /// red, green, blue from 0 to 255

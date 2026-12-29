@@ -23,6 +23,7 @@ mod gpu;
 mod graph;
 mod grips;
 mod icons;
+mod js;
 mod interest;
 #[allow(dead_code)] // the window has to show it
 mod keypad;
