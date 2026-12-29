@@ -102,22 +102,37 @@ mod threads {
 #[cfg(not(target_arch = "wasm32"))]
 pub use threads::later;
 
+/// may be done by another thread, where there are any
+#[cfg(not(target_arch = "wasm32"))]
+pub trait Goes: Send {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Send> Goes for T {}
+#[cfg(target_arch = "wasm32")]
+pub trait Goes {}
+#[cfg(target_arch = "wasm32")]
+impl<T> Goes for T {}
+
 /// something large isn't needed anymore: to give back its memory takes milliseconds, which a picture hasn't
-pub fn away<T: Send + 'static>(old: T) {
+pub fn away<T: Goes + 'static>(old: T) {
     #[cfg(not(target_arch = "wasm32"))]
     later(move || drop(old));
     #[cfg(target_arch = "wasm32")]
     drop(old);
 }
 
-/// the results of f(0), f(1) ... f(n-1), worked out side by side where that is possible
+/// the results of f(0), f(1) ... f(n-1), worked out side by side
+#[cfg(not(target_arch = "wasm32"))]
 pub fn all<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    #[cfg(not(target_arch = "wasm32"))]
     if n > 1 {
         let out: Vec<std::sync::Mutex<Option<T>>> = (0..n).map(|_| Default::default()).collect();
         threads::each(n, &|k| *out[k].lock().unwrap() = Some(f(k)));
         return out.into_iter().map(|x| x.into_inner().unwrap().unwrap()).collect();
     }
+    (0..n).map(f).collect()
+}
+/// ... in a page one after the other: what belongs to the graphics card can't leave its thread there
+#[cfg(target_arch = "wasm32")]
+pub fn all<T>(n: usize, f: impl Fn(usize) -> T) -> Vec<T> {
     (0..n).map(f).collect()
 }
 

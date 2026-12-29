@@ -96,7 +96,10 @@ pub struct Hand {
     chosen: Option<usize>,
     grey: Vec<P>,
     /// what the grey points were worked out from
-    known: Option<(usize, Area, (f64, f64), Vec<u64>)>,
+    known: Option<(usize, Area, (f64, f64), Vec<(u64, usize)>)>,
+    /// they are still being looked for, since when; and whether it took more than one picture the last time
+    search: Option<(crate::interest::Search, f64)>,
+    slow: bool,
     /// those whose box stays, and of which item they are
     kept: Vec<(usize, P)>,
     hover: Option<usize>,
@@ -140,6 +143,7 @@ impl Hand {
         if self.chosen != i {
             (self.chosen, self.known, self.hover, self.trace) = (i, None, None, None);
             self.grey.clear();
+            self.search = None;
         }
     }
     /// everything put away: another graph was opened
@@ -149,7 +153,7 @@ impl Hand {
 
     /// Before every picture. The grey points are worked out again if a curve or the view changed.
     pub fn marks(&mut self, g: &mut Graph) -> Marks {
-        self.bring_up(g);
+        self.bring_up(g, true);
         let unit = [(g.viewport[1] - g.viewport[0]) / g.size.0, (g.viewport[3] - g.viewport[2]) / g.size.1];
         let wide = [g.viewport[1] - g.viewport[0], g.viewport[3] - g.viewport[2]];
         let mut m = Marks { chosen: self.chosen, grey: self.grey.clone(), black: self.kept.iter().map(|k| k.1).collect(), trace: self.trace, over: self.over, ..Marks::default() };
@@ -174,23 +178,37 @@ impl Hand {
         m.grown = self.grown.iter().map(|&(i, up, since)| (i, if up { eased(now - since, 30.0) } else { 1.0 - eased(now - since, 30.0) })).collect();
         m
     }
-    fn bring_up(&mut self, g: &mut Graph) {
+    /// `picture`: before a picture, not for the mouse. In a window it doesn't wait for the grey points: the old ones stay until the new are there
+    fn bring_up(&mut self, g: &mut Graph, picture: bool) {
         let Some(i) = self.chosen.filter(|&i| i < g.items.len()) else { return };
         for j in 0..g.items.len() {
             if g.items[j].curve.is_some() || matches!(g.shown[j].as_ref().map(|s| &s.what), Some(What::Points(_))) {
                 g.show(j);
             }
         }
-        let built = g.shown.iter().map(|s| s.as_ref().map_or(0, |s| s.built)).collect();
+        // in a window a curve can come later than what it is made of
+        let built = g.shown.iter().map(|s| s.as_ref().map_or((0, 0), |s| (s.built, match &s.what { What::Curves(l) => std::sync::Arc::as_ptr(l) as usize, _ => 0 }))).collect();
         let key = (i, g.viewport, g.size, built);
-        if self.known.as_ref() == Some(&key) {
+        if self.known.as_ref() != Some(&key) {
+            let same = self.known.as_ref().is_some_and(|k| k.0 == i && k.3.iter().map(|b| b.0).eq(key.3.iter().map(|b| b.0)));
+            if !same || g.options["pointsOfInterest"] == false {
+                self.grey.clear();
+            }
+            (self.hover, self.known) = (None, Some(key));
+            self.search = (g.options["pointsOfInterest"] != false).then(|| (crate::interest::Search::new(g, i), self.now));
+        }
+        // what takes long waits until nothing moves
+        let Some((search, since)) = self.search.as_mut().filter(|s| !g.live || picture && !(self.slow && self.now - s.1 < 0.1)) else { return };
+        let begun = web_time::Instant::now();
+        if !search.go(g, g.live.then(|| begun + web_time::Duration::from_millis(3))) {
+            self.slow = true;
             return;
         }
-        self.grey = if g.options["pointsOfInterest"] == false { vec![] } else { g.interest(i) };
-        self.hover = None;
+        self.slow &= self.now > *since;
+        self.grey = std::mem::take(&mut search.out);
+        (self.hover, self.search) = (None, None);
         let grey = &self.grey;
         self.kept.retain(|k| k.0 != i || grey.contains(&k.1));
-        self.known = Some(key);
     }
 
     /// Once a frame, with the time in seconds: true while something moves by itself. `Did::view` is where the paper is on its way.
@@ -205,7 +223,7 @@ impl Hand {
             }
         }
         self.grown.retain(|&(_, up, since)| up || eased(now - since, 30.0) < 1.0);
-        (self.way.is_some() || self.grown.iter().any(|&(_, up, since)| up && eased(now - since, 30.0) < 1.0 || !up), did)
+        (self.way.is_some() || self.search.is_some() || self.grown.iter().any(|&(_, up, since)| up && eased(now - since, 30.0) < 1.0 || !up), did)
     }
 
     // ---------------------------------------------------------------- the wheel and the buttons
@@ -253,7 +271,7 @@ impl Hand {
     pub fn press(&mut self, g: &mut Graph, at: P, shift: bool) -> Did {
         self.way = None;
         self.nothing = false;
-        self.bring_up(g);
+        self.bring_up(g, false);
         let v = View::new(g, 1.0);
         let locked = g.options["lockViewport"] == true;
         let before = self.chosen;
@@ -390,7 +408,7 @@ impl Hand {
             self.grow(None);
             return arrow(look::stretches(g.viewport, g.size, g.log_axes(), at));
         }
-        self.bring_up(g);
+        self.bring_up(g, false);
         let v = View::new(g, 1.0);
         let place = v.under(at[0], at[1]);
         if self.boxed(at) {

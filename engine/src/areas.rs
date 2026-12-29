@@ -120,7 +120,7 @@ impl Programs {
         new
     }
     /// Makes something for the card and then tells whether the card took it: what it doesn't take is no reason to stop.
-    fn make<T: FnOnce(&Programs, bool) + 'static>(self: &Arc<Programs>, work: impl FnOnce(&Programs) -> T + Send + 'static) {
+    fn make<T: FnOnce(&Programs, bool) + 'static>(self: &Arc<Programs>, work: impl FnOnce(&Programs) -> T + crate::crew::Goes + 'static) {
         let all = self.clone();
         let asked = move || {
             let guard = all.device.push_error_scope(wgpu::ErrorFilter::Validation);
