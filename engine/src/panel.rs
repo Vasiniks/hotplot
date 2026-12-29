@@ -146,9 +146,16 @@ struct Laid {
     corners: Vec<Vertex>,
     height: f32,
     hits: Vec<Hit>,
+    /// how far below a whole pixel of the screen its top is: what is in it is brought onto whole pixels from there
+    part: f32,
     used: Vec<(u32, bool)>,
     built: u64,
     looked: u64,
+}
+
+/// how far a place is below a whole pixel, in the steps a browser counts in
+fn part(y: f32) -> f32 {
+    ((y - y.floor()) * 64.0).round().rem_euclid(64.0) / 64.0
 }
 
 pub struct Panel {
@@ -171,6 +178,8 @@ pub struct Panel {
     /// of every item, in pixels of the screen; guessed until it was set
     heights: Vec<f32>,
     laid: HashMap<usize, Laid>,
+    /// where the row that is set next will probably be (`Laid::part`)
+    part: f32,
     dirty: bool,
     s: f32,
     window: (u32, u32),
@@ -192,7 +201,7 @@ pub const NARROW: f32 = 450.0;
 
 impl Panel {
     pub fn new(doc: &Doc, open: bool) -> Panel {
-        let mut p = Panel { open, tab: open, gone: false, wide: None, ticker: 0.0, ui: Ui { blink: true, ..Default::default() }, glyphs: Glyphs::new(), rows: vec![], first: 0, off: 0.0, heights: vec![], laid: HashMap::new(), dirty: true,
+        let mut p = Panel { open, tab: open, gone: false, wide: None, ticker: 0.0, ui: Ui { blink: true, ..Default::default() }, glyphs: Glyphs::new(), rows: vec![], first: 0, off: 0.0, heights: vec![], laid: HashMap::new(), part: 0.0, dirty: true,
             s: 1.0, window: (0, 0), home: false, hits: vec![], over: 0, side: Side::default(), set: 0 };
         p.renew(doc);
         p
@@ -277,7 +286,7 @@ impl Panel {
         self.dirty = true;
     }
     pub fn scroll(&mut self, pixels: f32) {
-        self.off = (self.off + pixels).round();
+        self.off += pixels.round();
         self.dirty = true;
     }
     /// a small round picture for the gutter
@@ -308,7 +317,7 @@ impl Panel {
     }
     fn space(&self, doc: &Doc) -> f32 {
         let keys = if self.ui.keys() { keypad::HIGH * self.s } else { 0.0 };
-        (self.window.1 as f32 - keys - (self.top(doc) * self.s).round()).max(0.0)
+        (self.window.1 as f32 - keys - self.top(doc) * self.s).max(0.0)
     }
     /// what the keypad needs to know: the window in pixels of the graph, whether the keys are there. None: there is no keypad
     pub fn keypad(&self) -> Option<(f32, f32, bool)> {
@@ -317,6 +326,7 @@ impl Panel {
     /// moved so far that a row is seen as a whole, if it can be
     pub fn reveal(&mut self, g: &mut Graph, doc: &Doc, i: usize) {
         let Some(k) = self.rows.iter().position(|&r| r == i) else { return };
+        let _screen = maths::Screen::new(self.s);
         let foot = 60.0 * self.s;
         let space = self.space(doc) - foot;
         if k <= self.first {
@@ -359,7 +369,7 @@ impl Panel {
     pub fn slot(&self, doc: &Doc, i: usize, y: f32) -> (usize, Option<Id>) {
         let own = i..doc.end_of(i);
         let folder = doc.kind(i) == "folder";
-        let mut at = (self.top(doc) * self.s).round() - self.off;
+        let mut at = self.top(doc) * self.s - self.off;
         let y = y * self.s;
         let mut best: Option<(f32, usize, Option<Id>)> = None;
         let id = |k: usize| Id::from(doc.id(k).as_str());
@@ -392,7 +402,7 @@ impl Panel {
     }
     /// where a row is on the screen, in pixels of the graph: its top and height
     pub fn row_at(&self, doc: &Doc, i: usize) -> Option<[f32; 2]> {
-        let mut y = (self.top(doc) * self.s).round() - self.off;
+        let mut y = self.top(doc) * self.s - self.off;
         for &r in &self.rows[self.first.min(self.rows.len())..] {
             if r == i {
                 return Some([y / self.s, self.heights[r] / self.s]);
@@ -409,6 +419,7 @@ impl Panel {
 
     /// Bring what is seen up to date, for a window of so many pixels; true if there is something new to draw.
     pub fn update(&mut self, g: &mut Graph, doc: &Doc, window: (u32, u32), scale: f64, home: bool) -> bool {
+        let _screen = maths::Screen::new(scale as f32);
         let (left, _, high) = self.paper(window, scale);
         if (self.s, self.side.left, self.window.0) != (scale as f32, left, window.0) {
             // rows are as high as their text needs in this width
@@ -463,6 +474,7 @@ impl Panel {
             self.first -= 1;
             self.off += self.heights[self.rows[self.first]];
         }
+        self.part = part(self.top(doc) * self.s - self.off);
         self.back(g, doc);
         loop {
             let h = self.high(g, doc, self.first);
@@ -474,7 +486,9 @@ impl Panel {
             self.first += 1;
         }
         let (mut y, mut k) = (-self.off, self.first);
+        let top = self.top(doc) * self.s;
         while y < space && k < self.rows.len() {
+            self.part = part(top + y);
             y += self.high(g, doc, k);
             k += 1;
         }
@@ -516,7 +530,8 @@ impl Panel {
                 return l.height;
             }
         }
-        let new = self.lay(g, doc, i);
+        let part = self.laid.get(&i).map_or(self.part, |l| l.part);
+        let new = self.lay(g, doc, i, part);
         let h = new.height;
         self.heights[i] = h;
         self.dirty = true;
@@ -528,7 +543,7 @@ impl Panel {
         if self.below(self.window, self.s as f64) { self.window.0 as f32 / self.s } else { self.side.left as f32 / self.s }
     }
 
-    fn lay(&mut self, g: &mut Graph, doc: &Doc, i: usize) -> Laid {
+    fn lay(&mut self, g: &mut Graph, doc: &Doc, i: usize, part: f32) -> Laid {
         self.set += 1;
         let (s, w) = (self.s, self.width());
         let built = g.now;
@@ -544,15 +559,16 @@ impl Panel {
             pen.text(crate::glyphs::Face::Plain, &(i + 1).to_string(), 10.4, ink(0.65), 2.0, 2.0 + foot(11.0, 10.4));
             pen.hit([0.0, 0.0, w, 57.0], Act::After, "");
             (height, used) = (56.0, vec![]);
-            hits = pen.draw(s, &mut corners);
+            hits = pen.draw_at(s, part, &mut corners);
         } else {
             let id: Id = doc.id(i).as_str().into();
             let mut row = Row { pen: Pen::new(&mut self.glyphs), g, doc, ui: &mut self.ui, i, id, w, used: vec![], zoom: false };
-            height = row.write();
+            let more = maths::thin() - 1.0;
+            height = row.write() + 2.0 * more;
             used = std::mem::take(&mut row.used);
-            hits = row.pen.draw(s, &mut corners);
+            hits = row.pen.draw_at(s, part + more * s, &mut corners);
         }
-        Laid { corners, height: height * s, hits, used, built, looked: g.now }
+        Laid { corners, height: height * s, hits, part, used, built, looked: g.now }
     }
 
     /// everything that is seen, as triangles
@@ -566,7 +582,7 @@ impl Panel {
         let w = self.width();
         let y0 = if self.open && below { self.side.high as f32 / s } else { 0.0 };
         if self.open {
-            let top = (self.top(doc) * s).round();
+            let top = self.top(doc) * s;
             let mut pen = Pen::new(&mut self.glyphs);
             pen.rect([0.0, y0, w, height - y0], WHITE);
             pen.hit([0.0, y0, w, height - y0], Act::After, "");
@@ -580,17 +596,19 @@ impl Panel {
             // the others make room where it would go
             let gap = self.ui.moving.as_ref().map(|m| m.3);
             let room: f32 = moving.iter().flat_map(|m| m.clone()).filter(|i| self.rows.contains(i)).map(|i| self.heights[i]).sum();
-            for &i in &self.rows[self.first.min(self.rows.len())..] {
-                // rows stand on whole pixels
-                let at = y;
-                y = y.round();
+            for k in self.first.min(self.rows.len())..self.rows.len() {
+                let i = self.rows[k];
+                let at = if gap == Some(i) { y + room } else { y };
+                y = (at + 0.5 / 64.0).floor();
                 if y >= self.window.1 as f32 {
                     break;
                 }
-                if gap == Some(i) {
-                    y += room;
+                // what is in a row is brought onto whole pixels from where it really is
+                let part = part(at);
+                if self.laid.get(&i).is_some_and(|l| l.part != part) {
+                    let new = self.lay(g, doc, i, part);
+                    self.laid.insert(i, new);
                 }
-                let at = if gap == Some(i) { at + room } else { at };
                 let Some(l) = self.laid.get(&i) else { break };
                 if moving.as_ref().is_some_and(|m| m.contains(&i)) {
                     lifted.push(i);
@@ -643,7 +661,7 @@ impl Panel {
             if !lifted.is_empty() {
                 self.lifted(&lifted, &mut out);
             }
-            boxes::clip(&mut out, start, [0.0, top + s.round(), w * s, height * s]);
+            boxes::clip(&mut out, start, [0.0, top.round() + s.round(), w * s, height * s]);
             let limit = top / s + 1.0;
             self.hits.retain(|h| h.at[1] + h.at[3] > limit || matches!(h.act, Act::After));
             self.head(doc, y0, w, &mut out);

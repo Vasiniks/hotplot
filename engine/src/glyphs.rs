@@ -419,7 +419,8 @@ impl Glyphs {
                     (Key { font: SHAPES, glyph: shape as u16 | down << 6, size: (w * s * 4.0).round() as u16, part: part as u8, tall: (h * s * 4.0).round() as u16 }, px, py)
                 }
                 Ink::Box { w, h } => {
-                    let side = |a: f32, l: f32| { let from = a.round(); (from, (a + l).round().max(from + 1.0)) };
+                    // a line of one pixel is whole pixels of the screen, never more than asked for
+                    let side = |a: f32, l: f32| if l == s { let from = a.round(); (from, from + s.floor().max(1.0)) } else { let from = a.round(); (from, (a + l).round().max(from + 1.0)) };
                     let ((x0, x1), (y0, y1)) = (side(mx, w * s), side(my, h * s));
                     quad(out, [x0, y0, x1, y1], [1.0, 1.0, 2.0, 2.0], m.color);
                     if let Some(i) = &within {

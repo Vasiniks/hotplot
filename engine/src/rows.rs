@@ -4,6 +4,7 @@ use crate::doc::Doc;
 use crate::edit::Line;
 use crate::glyphs::{Face, Icon, Ink};
 use crate::graph::{Graph, Kind};
+use crate::maths;
 use crate::panel::{Edit, Focus, Ui};
 use crate::parse::{Ast, Fun};
 use crate::pen::*;
@@ -111,12 +112,14 @@ impl Row<'_, '_> {
 
     fn gutter(&mut self, h: f32, mark: Mark, inside: bool) {
         let (sel, w, id) = (self.chosen(), self.w, self.id.clone());
-        self.pen.rect([0.0, 0.0, w, h], WHITE);
+        // (the line above is outside of what stands in the row: with a zoom it is a little more or less than a pixel wide)
+        let out = maths::thin() - 1.0;
+        self.pen.rect([0.0, -out, w, h + 2.0 * out], WHITE);
         self.pen.rect([0.0, 1.0, GUTTER, h - 1.0], if sel { BLUE } else { grey(238) });
         if !sel {
             self.pen.rect([GUTTER - 1.0, 1.0, 1.0, h - 1.0], ink(0.06));
         }
-        self.pen.rect([0.0, 0.0, w - 1.0, 1.0], EDGE);
+        self.pen.rect([0.0, -out, w - 1.0, 1.0], EDGE);
         if self.doc.kind(self.i) == "folder" && self.json()["collapsed"] != true && self.doc.end_of(self.i) > self.i + 1 {
             self.pen.rect([56.0, 34.0, 1.0, h - 39.0], grey(206));
         } else if inside {
@@ -185,7 +188,6 @@ impl Row<'_, '_> {
                     self.pen.hit(hot, Act::Icon(id.clone(), 0), show);
                 }
                 Mark::Slider => {
-                    let y = y - 1.0;
                     let plays = self.json()["slider"]["isPlaying"] == true;
                     let over = self.hover(&Act::Play(id.clone()));
                     self.outline(x, y, over, sel, false);
@@ -334,18 +336,20 @@ impl Row<'_, '_> {
         let room = self.w - 73.0 - 38.0;
         let hit = [70.0, 1.0, self.w - 72.0, 42.0];
         let name = format!("Folder {} has {count} items", self.i + 1);
-        let (size, line) = (self.z(15.84, 17.9), self.z(18.0, 21.0));
+        let size = self.z(15.84, 17.9);
+        let line = lines(size);
         plain(&mut self.pen, self.ui, self.doc, Place { id: self.id.clone(), path: "title".into() }, &title, "Untitled folder", size, line, 73.0, 16.0, room, hit, &name);
         let name = self.named(if closed { "Expand" } else { "Collapse" });
         self.pen.hit([38.0, 1.0, 32.0, 48.0], act, name);
-        self.z(49.0, 52.0)
+        line + 31.0
     }
     fn note(&mut self, x: f32) -> f32 {
         let text = self.text("text");
         let room = self.w - x - 53.0 - if self.ui.edit { 106.0 } else { 45.0 };
         let hit = [x + 38.0, 1.0, self.w - x - 40.0, 30.0];
         let name = self.named("Edit Title");
-        let (size, line) = (self.z(15.84, 17.9), self.z(18.0, 21.0));
+        let size = self.z(15.84, 17.9);
+        let line = lines(size);
         let at = self.pen.hits.len();
         let place = self.place("text");
         let lines = plain(&mut self.pen, self.ui, self.doc, place, &text, "Empty note", size, line, x + 53.0, 16.0, room, hit, &name);

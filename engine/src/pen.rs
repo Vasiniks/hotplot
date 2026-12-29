@@ -211,9 +211,18 @@ pub struct Pen<'a> {
     pub frames: Vec<(usize, Option<Rect>)>,
 }
 
+/// how high a line of plain letters is where nothing else is said: as high as the letters, in whole pixels of the screen
+pub fn lines(size: f32) -> f32 {
+    let s = maths::SCREEN.get();
+    [0.90527, 0.21191, 0.03271].map(|k: f32| (k * size * s).round()).iter().sum::<f32>() / s
+}
+
 /// where the foot of plain letters stands in a line so high
 pub fn foot(high: f32, size: f32) -> f32 {
-    (high - 1.1175 * size) / 2.0 + 0.9053 * size
+    // as a browser does it: how far letters go up and down is whole pixels of the screen, and so is the room above
+    let s = maths::SCREEN.get();
+    let (up, down) = ((0.9053 * size * s).round(), (0.2119 * size * s).round());
+    (((high * s - up - down) / 2.0).floor() + up) / s
 }
 
 impl<'a> Pen<'a> {
@@ -225,13 +234,17 @@ impl<'a> Pen<'a> {
     }
     /// as triangles; `s`: pixels of the screen for one of ours
     pub fn draw(self, s: f32, out: &mut Vec<Vertex>) -> Vec<Hit> {
+        self.draw_at(s, 0.0, out)
+    }
+    /// the same, so many pixels of the screen lower
+    pub fn draw_at(self, s: f32, lower: f32, out: &mut Vec<Vertex>) -> Vec<Hit> {
         let mut from = 0;
         let mut frame: Option<Rect> = None;
         for (to, next) in self.frames.iter().copied().chain([(self.marks.len(), None)]) {
             let start = out.len();
-            self.g.put(&self.marks[from..to], s, 0.0, 0.0, out);
+            self.g.put(&self.marks[from..to], s, 0.0, lower, out);
             if let Some([x, y, w, h]) = frame {
-                boxes::clip(out, start, [x * s, y * s, (x + w) * s, (y + h) * s].map(f32::round));
+                boxes::clip(out, start, [x * s, y * s + lower, (x + w) * s, (y + h) * s + lower].map(f32::round));
             }
             (from, frame) = (to, next);
         }
