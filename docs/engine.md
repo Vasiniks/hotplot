@@ -125,6 +125,18 @@ The first look at a new formula, until its program is made, comes from the proce
 
 While the paper moves, the processor's curves and areas are drawn from the last ones, moved, until the new ones are there; at rest they are as exact as `shot`.
 
+Milliseconds for a picture at 2560 x 1440 on an RTX 5070, as many pictures as there can be, the median and the worst twentieth. The engine's own (`smooth --seconds 2`)
+wait for the card, those of Desmos (`smooth.mjs`) and of the engine's page don't:
+
+| dragged / zoomed | Desmos | Engine, `--areas processor` | Desmos with GLesmos | Engine | Engine in a page, WebGPU |
+|---|---|---|---|---|---|
+| `af(x,y)<\sin(x)`, f of four sines and cosines | 1.4 2.4 / 1.2 3.0 | 0.2 0.8 / 0.3 1.1 | 1.5 2.4 / 1.4 1.8 | 0.3 1.0 / 2.1 3.0 | 0.6 0.9 / 0.5 2.3 |
+| `\sin(20x)\sin(20y)>0` | 9.7 59 / 6.1 66 | 0.6 1.6 / 0.6 1.8 | 1.4 2.7 / 1.4 1.7 | 0.3 1.0 / 4.5 7.5 | - / 3.5 8.8 |
+| Mandelbrot by recursion | 1.3 2.2 / 1.1 3.2 | 0.2 0.9 / 0.3 1.2 | 1.3 1.9 / 1.3 1.6 | 0.6 1.2 / 1.3 2.1 | 0.9 1.2 / 0.6 1.3 |
+| `y=\{\mod(\floor(50x),2)=0:\sin(x)\}` and `\tan(x^2+y^2)=1` | 6.7 16 / 1.5 17 | 0.2 1.1 / 0.5 3.1 | 2.5 3.6 / 2.0 5.3 | 0.3 1.2 / 3.1 7.4 | 0.6 1.0 / 1.8 9.2 |
+
+With the slider a of the first moving: GLesmos 31 and 374 (16 pictures in 2 seconds), the engine 2.0 and 2.9, in a page 1.4 and 2.9.
+
 **What it can't do it says.** An unknown function or notation is an error at load, with the item's name. An item that can't be
 drawn and a picture that can't be had are named too. A mistake that Desmos
 reports as well ("Cannot add a point and a number") is no such error: the definition is in error, as it is there.
