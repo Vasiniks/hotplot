@@ -11,7 +11,7 @@ use crate::panel::{Edit, Focus, Menu, Panel, Side};
 use crate::pen::{Act, Cursor, Id, Place};
 use crate::play::Done;
 use crate::plots::Fit;
-use crate::rows::{cell, table_of};
+use crate::rows::{cell, table_of, Tabled};
 use crate::value::Val;
 use serde_json::{json, Value as Json};
 use std::collections::HashMap;
@@ -412,6 +412,15 @@ impl Desk {
             at = k.parse::<usize>().ok().and_then(|n| at.get(n)).unwrap_or(&at[k]);
         }
         if let Some(n) = at.as_f64() { return crate::rows::evaluated(n, 8) }
+        // what a picture doesn't say is there to be changed
+        if at.is_null() && self.doc.find(&p.id).is_some_and(|i| self.doc.list[i]["type"] == "image") {
+            match &*p.path {
+                "center" => return "\\left(0,0\\right)".into(),
+                "angle" => return "0".into(),
+                "opacity" => return "1".into(),
+                _ => {}
+            }
+        }
         at.as_str().unwrap_or("").to_string()
     }
     /// what is typed goes where it belongs
@@ -687,20 +696,49 @@ impl Desk {
         }
     }
     fn make_table(&mut self, g: &mut Graph, i: usize) {
-        let Some((x, y)) = table_of(g, i) else { return };
+        let Some(what) = table_of(g, i) else { return };
         self.begin(g, "");
         let mut e = self.made("table");
-        e["columns"][0]["latex"] = json!(x);
-        e["columns"][0]["values"] = json!(["-2", "-1", "0", "1", "2"]);
-        e["columns"][1]["latex"] = json!(y);
         e["columns"][1]["color"] = self.doc.list[i]["color"].clone();
+        let mut at = i + 1;
+        let (x, y) = match what {
+            Tabled::Curve(y) => {
+                e["columns"][0]["values"] = json!(["-2", "-1", "0", "1", "2"]);
+                ("x".to_string(), y)
+            }
+            Tabled::Named(name) => (format!("{name}.x"), format!("{name}.y")),
+            // the table stands in the place of the points
+            Tabled::Points(all) => {
+                for k in 0..2 {
+                    e["columns"][k]["values"] = all.iter().map(|p| json!(p[k])).collect();
+                }
+                if self.doc.list[i]["lines"] == true {
+                    e["columns"][1]["lines"] = json!(true);
+                }
+                at = i;
+                ("x".into(), "y".into())
+            }
+        };
+        (e["columns"][0]["latex"], e["columns"][1]["latex"]) = (json!(x), json!(y));
+        let named = x.ends_with(".x");
         if let Some(f) = self.doc.list[i]["folderId"].as_str() {
             e["folderId"] = json!(f);
         }
-        self.doc.insert(i + 1, e);
+        // it is there to be written in: the list is no longer edited
+        self.panel.ui.edit = false;
+        self.doc.insert(at, e);
+        if at == i {
+            self.doc.remove(i + 1, i + 2);
+        }
         self.load(g);
-        let p = self.door(i + 1);
-        self.focus(g, p, At::End);
+        self.panel.all_again();
+        if named {
+            let id: Id = self.doc.id(at).as_str().into();
+            self.choose(Some(id));
+        } else {
+            let p = self.door(at);
+            self.focus(g, p, At::End);
+        }
     }
     fn add_sliders(&mut self, g: &mut Graph, i: usize, names: Vec<String>) {
         self.begin(g, "");

@@ -217,6 +217,12 @@ pub fn lines(size: f32) -> f32 {
     [0.90527, 0.21191, 0.03271].map(|k: f32| (k * size * s).round()).iter().sum::<f32>() / s
 }
 
+/// how much higher than its foot the middle of a sign is
+pub fn half_sign(size: f32) -> f32 {
+    let s = maths::SCREEN.get();
+    ((0.9375 * size * s).round() - (0.0625 * size * s).round()) / 2.0 / s
+}
+
 /// where the foot of plain letters stands in a line so high
 pub fn foot(high: f32, size: f32) -> f32 {
     // as a browser does it: how far letters go up and down is whole pixels of the screen, and so is the room above

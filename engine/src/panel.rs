@@ -562,8 +562,8 @@ impl Panel {
             hits = pen.draw_at(s, part, &mut corners);
         } else {
             let id: Id = doc.id(i).as_str().into();
-            let mut row = Row { pen: Pen::new(&mut self.glyphs), g, doc, ui: &mut self.ui, i, id, w, used: vec![], zoom: false };
-            let more = maths::thin() - 1.0;
+            let mut row = Row { pen: Pen::new(&mut self.glyphs), g, doc, ui: &mut self.ui, i, id, w, used: vec![], zoom: false, high: 0.0 };
+            let more = row.out();
             height = row.write() + 2.0 * more + 1.0 - maths::cut(1.0) + maths::cut(6.0) - 6.0;
             used = std::mem::take(&mut row.used);
             hits = row.pen.draw_at(s, part + more * s, &mut corners);
@@ -798,11 +798,11 @@ impl Panel {
         let over = |ui: &Ui, a: &Act| ui.hover.as_ref() == Some(a);
         if ui.edit {
             pen.round([5.0, y0 + 6.0, 99.6, 35.0], 3.0, if over(ui, &Act::DeleteAll) { rgb(180, 55, 51) } else { rgb(206, 73, 69) });
-            pen.middle("Delete All", 16.0, WHITE, [5.0, y0 + 6.0, 99.6, 35.0]);
+            pen.middle("Delete All", 16.0, WHITE, [5.0, y0 + 7.0, 99.6, 35.0]);
             pen.hit([5.0, y0 + 6.0, 99.6, 35.0], Act::DeleteAll, "Delete All");
             let at = [w - 76.25, y0 + 6.0, 70.25, 35.0];
             pen.blue_button(at, over(ui, &Act::Done));
-            pen.middle("Done", 16.0, WHITE, at);
+            pen.middle("Done", 16.0, WHITE, [at[0], at[1] + 1.0, at[2], at[3]]);
             pen.hit(at, Act::Done, "Done");
         } else {
             let open = ui.menu == Some(Menu::Plus);
@@ -828,7 +828,7 @@ impl Panel {
             pen.tip("Randomize");
         }
         let (undo, redo) = doc.can();
-        let middle = if ui.edit { 102.0 + (w - 184.0) / 2.0 } else { let more = (below as u8 + ui.random as u8) as f32 * 19.0; 47.0 + (w - 129.0) / 2.0 + more };
+        let middle = if ui.edit { 106.0 + (w - 184.0) / 2.0 } else { let more = (below as u8 + ui.random as u8) as f32 * 19.0; 47.0 + (w - 129.0) / 2.0 + more };
         for (x, icon, act, name, can) in [(middle - 19.0, Icon::Undo, Act::Undo, "Undo", undo), (middle + 19.0, Icon::Redo, Act::Redo, "Redo", redo)] {
             pen.icon(icon, 21.12, x, y0 + 22.2, ink(if !can { 0.18 } else if over(ui, &act) { 0.9 } else { 0.6 }));
             pen.hit([x - 20.0, y0 + 4.0, 40.0, 40.0], act, name);

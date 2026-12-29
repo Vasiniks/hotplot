@@ -91,7 +91,7 @@ enum What {
 
 /// how far a font goes up and down, and what a line of it takes
 fn font(times: bool, high: f32, size: f32) -> (U, U, U, U) {
-    let (a, d) = if times { (0.89111, 0.21631) } else { (0.78418, 0.21582) };
+    let (a, d) = if times { (0.89111, 0.21631) } else if PLAIN.get() { (0.90527, 0.21191) } else { (0.78418, 0.21582) };
     let s = SCREEN.get();
     let size = size * s;
     let (a, d) = ((a * size).round() as U * PX, (d * size).round() as U * PX);

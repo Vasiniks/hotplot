@@ -36,6 +36,8 @@ pub struct Row<'a, 'g> {
     pub used: Vec<(u32, bool)>,
     /// it has a button that makes the paper fit what it draws
     pub zoom: bool,
+    /// how high the row has become, for what stands at its right while the list is edited
+    pub high: f32,
 }
 
 /// what stands in the gutter
@@ -100,10 +102,12 @@ impl Row<'_, '_> {
         // first the frames of what stands behind (none), then those of the text
         self.pen.frames.extend(frames.into_iter().map(|(k, f)| (k - behind + by, f)));
         self.pen.frame(None);
+        self.high = h - 1.0;
         self.corner();
         if self.chosen() {
             let w = self.w;
-            for at in [[0.0, 0.0, w - 1.0, 2.0], [w - 2.0, 0.0, 1.0, h]] {
+            let out = self.out();
+            for at in [[0.0, -out, w - 1.0, maths::line(2.0)], [w - 2.0, 0.0, 1.0, h]] {
                 self.pen.rect(at, BLUE);
             }
         }
@@ -112,10 +116,16 @@ impl Row<'_, '_> {
 
     // ---------------------------------------------------------------- the edge
 
+    /// How much more than usual the line above a row takes: none without a zoom. (In the row that is
+    /// chosen it is two pixels wide, and what stands there begins one higher in it.)
+    pub fn out(&self) -> f32 {
+        if self.chosen() { maths::line(2.0) - 2.0 } else { maths::thin() - 1.0 }
+    }
+
     fn gutter(&mut self, h: f32, mark: Mark, inside: bool) {
         let (sel, w, id) = (self.chosen(), self.w, self.id.clone());
         // (the line above is outside of what stands in the row: with a zoom it is a little more or less than a pixel wide)
-        let out = maths::thin() - 1.0;
+        let out = self.out();
         self.pen.rect([0.0, -out, w, h + 2.0 * out], WHITE);
         self.pen.rect([0.0, 1.0, GUTTER, h - 1.0], if sel { BLUE } else { grey(238) });
         if !sel {
@@ -199,7 +209,7 @@ impl Row<'_, '_> {
                     self.pen.hit(hot, Act::Play(id.clone()), format!("{} {name} Animation", if plays { "Pause" } else { "Play" }));
                     let c = if sel { WHITE } else { ink(0.65) };
                     let over = self.hover(&Act::Modes(id.clone()));
-                    self.pen.icon(mode_icon(self.json()), 14.56, 18.5, 59.0, faint(c, if over { 1.0 } else { 0.75 }));
+                    self.pen.icon(mode_icon(self.json()), 14.56, 18.5, 47.5 + foot(29.0, 10.4) - half_sign(14.56), faint(c, if over { 1.0 } else { 0.75 }));
                     self.pen.hit([6.5, 47.5, 24.0, 24.0], Act::Modes(id.clone()), "Animation Properties");
                 }
                 Mark::Action => {
@@ -275,13 +285,18 @@ impl Row<'_, '_> {
         let (w, id) = (self.w, self.id.clone());
         if !self.ui.edit {
             let over = self.hover(&Act::Delete(id.clone()));
-            self.pen.icon(Icon::Clear, 18.4, w - 18.21, 18.2, ink(if over { 0.6 } else { 0.2 }));
+            self.pen.icon(Icon::Clear, 18.4, w - 16.21 - 2.0 * maths::thin(), 18.2, ink(if over { 0.6 } else { 0.2 }));
             let name = self.named("Delete");
             self.pen.hit([w - 32.4, 1.0, 30.4, 34.4], Act::Delete(id), name);
             return;
         }
         let y = 27.0;
         let table = self.can_be_table();
+        // they stand on white, and what goes on below them fades out before it
+        let h = self.high;
+        let from = w - if table { 152.0 } else { 106.0 };
+        self.pen.fade_across([from - 40.0, 1.0, 40.0, h], [1.0, 1.0, 1.0, 0.0], WHITE, 40);
+        self.pen.rect([from, 1.0, w - 2.0 - from, h], WHITE);
         let mut one = |x: f32, icon: Icon, act: Act, name: String| {
             let over = self.ui.hover.as_ref() == Some(&act);
             self.pen.icon(icon, 20.0, x, y, ink(if over { 0.9 } else { 0.6 }));
@@ -296,7 +311,11 @@ impl Row<'_, '_> {
         }
     }
     fn can_be_table(&mut self) -> bool {
-        self.doc.kind(self.i) == "expression" && table_of(self.g, self.i).is_some()
+        if self.doc.kind(self.i) != "expression" {
+            return false;
+        }
+        self.used.extend(self.g.items[self.i].def.map(|d| (d, true)));
+        table_of(self.g, self.i).is_some()
     }
 
     // ---------------------------------------------------------------- fields
@@ -325,7 +344,7 @@ impl Row<'_, '_> {
         let closed = self.json()["collapsed"] == true;
         let act = Act::Caret(self.id.clone());
         let c = if self.hover(&act) { grey(100) } else { grey(148) };
-        if closed { self.pen.icon(Icon::CaretRight, 16.72, 56.36, 24.14, c) } else { self.pen.icon(Icon::CaretDown, 16.72, 56.36, 24.86, c) }
+        if closed { self.pen.icon(Icon::CaretRight, 16.72, 55.36, 25.14, c) } else { self.pen.icon(Icon::CaretDown, 16.72, 56.36, 24.86, c) }
         let title = self.text("title");
         let count = self.doc.end_of(self.i) - self.i - 1;
         let room = self.w - 73.0 - 38.0;
@@ -340,7 +359,7 @@ impl Row<'_, '_> {
     }
     fn note(&mut self, x: f32) -> f32 {
         let text = self.text("text");
-        let room = self.w - x - 53.0 - if self.ui.edit { 106.0 } else { 45.0 };
+        let room = self.w - 2.0 - x - 53.0 - 35.0;
         let hit = [x + 38.0, 1.0, self.w - x - 40.0, 30.0];
         let name = self.named("Edit Title");
         let size = self.z(15.84, 17.9);
@@ -372,28 +391,53 @@ impl Row<'_, '_> {
         let wide = self.pen.width(&name, 14.96).min(room - 90.0).max(20.0);
         let hit = [x + 50.0, 14.0, wide + 6.0, 22.0];
         let place = self.place("name");
-        plain(&mut self.pen, self.ui, self.doc, place, &name, "Untitled image", 14.96, 17.0, x + 53.0, 17.0, 1e6, hit, "Image Title");
+        let line = lines(14.96);
+        plain(&mut self.pen, self.ui, self.doc, place, &name, "Untitled image", 14.96, line, x + 53.0, 16.0, 1e6, hit, "Image Title");
         let from = x + 53.0 + wide + 13.0;
-        let end = self.pen.line("Change Image", 14.08, ink(0.6), from, 17.0, 16.0);
-        self.pen.rect([from, 31.0, end - from, 1.0], ink(0.6));
+        let base = 16.0 + foot(lines(14.08), 14.08);
+        let end = self.pen.text(Face::Plain, "Change Image", 14.08, ink(0.6), from, base);
+        self.pen.rect([from, base + 1.0, end - from, 1.0], ink(0.6));
         self.pen.hit([from, 14.0, end - from, 25.0], Act::Picture(self.id.clone()), "Change Image");
         let half = x + 53.0 + (right - x - 53.0 - 2.0 + 6.8) * 0.585;
-        let mut one = |label: &str, path: &str, or: &str, x: f32, y: f32, room: f32| {
-            let end = self.pen.line(label, 14.08, ink(0.6), x, y, 16.0).max(x + 49.6);
-            let latex = self.text(path);
-            let latex = if latex.is_empty() { or.to_string() } else { latex };
-            let to = self.field(path, &latex, 16.19, ink(0.6), end + 6.0, y - 2.5, room - 60.0, [end, y - 5.0, room - 50.0, 26.0], label.trim_end_matches(':'));
-            if path == "angle" {
-                self.pen.line(if self.doc.head["graph"]["degreeMode"] == true { "°" } else { "rad" }, 14.57, ink(0.6), to[1] + 4.0, y, 16.0);
-            }
-        };
+        // the fields of the row that is chosen are black, with a line below each
+        let on = self.chosen();
+        let c = if on { BLACK } else { ink(0.6) };
+        let rad = if self.doc.head["graph"]["degreeMode"] == true { "°" } else { "rad" };
         let left = x + 53.0;
-        one("Center:", "center", "\\left(0,0\\right)", left, 48.5, half - left);
-        one("Width:", "width", "10", half, 48.5, right - half);
-        one("Angle:", "angle", "0", left, 77.9, half - left);
-        one("Height:", "height", "10", half, 77.9, right - half);
-        one("Opacity:", "opacity", "1", left, 107.3, half - left);
-        143.95
+        let mut y = 27.0 + line;
+        for pair in [vec![("Center:", "center", "\\left(0,0\\right)"), ("Width:", "width", "10")], vec![("Angle:", "angle", "0"), ("Height:", "height", "10")], vec![("Opacity:", "opacity", "1")]] {
+            let all: Vec<_> = pair.into_iter().map(|(label, path, or)| {
+                let l = self.text(path);
+                let l = if l.is_empty() { or.to_string() } else { l };
+                // (the letters of its unit make a line a little higher, without a zoom)
+                let least = if path == "angle" && maths::SCREEN.get() == 1.0 { 20.58 } else { 20.19 };
+                let below = maths::thin();
+                let high = self.pen.stands(&l, 16.19).0.max(least);
+                (label, path, l, high, high + 2.0 + below)
+            }).collect();
+            let tall = all.iter().map(|a| a.4).fold(0.0, f32::max);
+            let middle = y + tall / 2.0;
+            for (k, (label, path, latex, high, whole)) in all.into_iter().enumerate() {
+                let (at, from) = if k == 0 { (left, left + 57.66) } else { (half, half + 50.62) };
+                let room = if k == 0 { half - 9.0 } else { right - 26.02 } - from;
+                let letters = lines(14.08);
+                self.pen.line(label, 14.08, c, at, middle - letters / 2.0, letters);
+                let top = middle - whole / 2.0;
+                let to = self.field(path, &latex, 16.19, c, from + 2.0, top + 1.0, room - 4.0, [from, top, room, whole], label.trim_end_matches(':'));
+                if path == "angle" {
+                    let foot = top + 1.0 + self.pen.foot(&latex, 16.19);
+                    self.pen.text(Face::Upright, rad, 14.57, faint(c, 0.6), to[1] - 2.0 + 3.0, foot);
+                }
+                if on {
+                    let focused = self.ui.focused(&self.id, path);
+                    let w = maths::line(if focused { 2.0 } else { 1.0 });
+                    // (the blue one reaches a pixel further down)
+                    self.pen.rect([from, top + whole - maths::thin(), room, w], if focused { BLUE } else { ink(0.2) });
+                }
+            }
+            y += tall + 6.0;
+        }
+        y + 12.0
     }
 
     // ---------------------------------------------------------------- tables
@@ -408,7 +452,7 @@ impl Row<'_, '_> {
         let mut off = self.ui.sideways.get(&self.id).copied().unwrap_or(0.0);
         let says = self.g.table_says(self.i);
         // as high as the highest name
-        let head = columns.iter().map(|c| self.pen.measure(c["latex"].as_str().unwrap_or(""), 17.02).1 + 13.0).fold(42.0, f32::max);
+        let head = columns.iter().map(|c| self.pen.measure(c["latex"].as_str().unwrap_or(""), 17.02).1 + 13.0).fold(42.0, f32::max) + maths::thin() - 1.0;
         // where each row begins, and where the last one ends
         let mut tops = vec![head];
         for r in 0..=rows {
@@ -448,7 +492,7 @@ impl Row<'_, '_> {
             if computed {
                 self.pen.rect([at, top + head, w, h - head], grey(240));
             }
-            self.pen.rect([at, top + head - 1.0, w, 1.0], BLACK);
+            self.pen.rect([at, top + head - maths::thin(), w, 1.0], BLACK);
             for r in 0..rows {
                 self.pen.rect([at, top + tops[r + 1] - 1.0, w, 1.0], edge(false));
             }
@@ -461,8 +505,8 @@ impl Row<'_, '_> {
             let icon = if c == 0 || latex.is_empty() { 0.0 } else { 34.0 };
             let (mw, _) = self.pen.measure(&latex, 17.02);
             let room = w - 3.0 - icon;
-            let x0 = if icon > 0.0 { at + 42.0 } else { at + 1.0 + ((room - mw) / 2.0).max(2.0) };
-            self.field(&path(0), &latex, 17.02, BLACK, x0, top + 9.0, room - 4.0, [at + icon, top, w - icon, 42.0], "Column Header");
+            let x0 = if icon > 0.0 { at + 41.0 } else { at + 1.0 + ((room - mw) / 2.0).max(2.0) };
+            self.field(&path(0), &latex, 17.02, BLACK, x0, top + 8.0, room - 4.0, [at + icon, top, w - icon, 42.0], "Column Header");
             if icon > 0.0 {
                 let col = col.unwrap();
                 let color = col["color"].as_str().and_then(color_of).unwrap_or(BLACK);
@@ -476,7 +520,8 @@ impl Row<'_, '_> {
                     self.pen.hit([cx - 14.5, cy - 14.5, 29.0, 29.0], Act::Wrong(self.id.clone(), t.into()), "Error");
                 } else if col["hidden"] == true { self.hidden(cx, cy) } else {
                     let lines = col["lines"] == true;
-                    self.colored(cx, cy, color, Some((if !lines { Icon::Points } else if col["points"] == false { Icon::LinesSolid } else { Icon::LinesPoints }, 23.8)), false);
+                    let sign = (if !lines { Icon::Points } else if col["points"] == false { Icon::LinesSolid } else { Icon::LinesPoints }, 23.8);
+                    self.colored(cx, cy, color, Some(sign).filter(|_| !self.ui.edit), false);
                 }
                 if says.get(c).is_none_or(|s| s.error.is_none()) {
                     self.pen.hit([cx - 14.5, cy - 14.5, 29.0, 29.0], Act::Icon(self.id.clone(), c), if col["hidden"] == true { "Show Column" } else { "Hide Column" });
@@ -492,14 +537,14 @@ impl Row<'_, '_> {
                             continue;
                         }
                         let (tw, th) = self.pen.measure(text, 14.72);
-                        self.pen.maths(text, 14.72, BLACK, at + 1.0 + (w - 3.0 - tw) / 2.0, y + 6.5 + (high - 15.28 - th) / 2.0);
+                        self.pen.maths(text, 14.72, BLACK, at + 1.0 + (w - 3.0 - tw) / 2.0, y + 7.0 + (high - 15.28 - th) / 2.0);
                     }
                     continue;
                 }
                 let latex = col.and_then(|c| c["values"][r - 1].as_str()).unwrap_or("").to_string();
                 let (tw, th) = self.pen.measure(&latex, 14.72);
                 let x0 = at + 1.0 + ((w - 3.0 - tw) / 2.0).max(2.0);
-                self.field(&path(r), &latex, 14.72, BLACK, x0, y + 6.5 + (high - 15.28 - th) / 2.0, w - 7.0, [at, y, w, high], "Cell");
+                self.field(&path(r), &latex, 14.72, BLACK, x0, y + 7.0 + (high - 15.28 - th) / 2.0, w - 7.0, [at, y, w, high], "Cell");
                 if let Some(t) = says.get(c).and_then(|s| s.cells.get(r - 1)).and_then(|t| t.clone()) {
                     self.pen.icon(Icon::Warning, 14.0, at + 13.2, y + high / 2.0 - 1.8, rgb(230, 107, 60));
                     self.pen.hit([at + 5.0, y + high / 2.0 - 9.0, 16.5, 16.5], Act::Wrong(self.id.clone(), t.into()), "Error");
@@ -520,7 +565,7 @@ impl Row<'_, '_> {
         }
         self.pen.frame(None);
         self.ui.sideways.insert(self.id.clone(), off);
-        if columns.is_empty() || self.json()["regression"].is_null() { top + h + 16.0 } else { top + h + 5.0 + self.regression(left, w0 - 18.0, top + h + 5.0) }
+        if columns.is_empty() || self.json()["regression"].is_null() { top + h + 15.0 } else { top + h + 5.0 + self.regression(left, w0 - 18.0, top + h + 5.0) }
     }
     // ---------------------------------------------------------------- formulas
 
@@ -532,13 +577,13 @@ impl Row<'_, '_> {
     fn formula(&mut self, x: f32) -> (f32, Mark) {
         let i = self.i;
         let w = self.w;
-        let right = w - 7.0;
+        let right = w - 5.0 - 2.0 * maths::thin();
         let left = x + 53.0;
         let mut said = Said::of(self.g, i, if self.ui.whole.contains(&self.id) { 1000 } else { 15 }, &mut self.used);
         // while it is typed the field has the word
         let latex = if self.ui.focused(&self.id, "latex") { self.text("latex") } else { said.formula.clone() };
         let trouble = trouble(self.g, i, &mut self.used);
-        let end = if self.ui.edit { if self.can_be_table() { w - 146.0 } else { w - 100.0 } } else { w - 38.0 };
+        let end = w - 38.0;
         let hit = [x + 38.0, 1.0, w - x - 40.0, 48.2];
         let size = self.z(MATHS, 26.4);
         let at = self.pen.hits.len();
@@ -573,7 +618,7 @@ impl Row<'_, '_> {
         }
         let mark = match self.plot_sign() {
             Some((sign, size)) => {
-                self.zoom = !self.ui.edit;
+                self.zoom = true;
                 if self.json()["hidden"] == true { Mark::Hidden } else { Mark::Color(color(self.g, i, &mut self.used), sign, size) }
             }
             None => self.mark(),
@@ -599,11 +644,11 @@ impl Row<'_, '_> {
         y += run;
         let names = self.arguments(left, b);
         if names {
-            y += 15.0;
+            y += lines(12.8);
         }
         let domain = y > b && !names;
         // points can have a label
-        let points = matches!(self.ty(), Some(Ty::Point | Ty::Points)) && !self.ui.edit;
+        let points = matches!(self.ty(), Some(Ty::Point | Ty::Points));
         if points && run > 0.0 {
             y += 9.0;
         }
@@ -626,8 +671,9 @@ impl Row<'_, '_> {
                 label = 1e6;
             }
         }
-        if self.ui.edit {
-            return (y + 6.0, mark);
+        // the values themselves are not there while the list is edited
+        if self.ui.edit && !matches!(said.value, Value::Nothing) {
+            return (y + if points { self.z(18.0, 21.0) } else { 0.0 } + 6.0, mark);
         }
         if domain && !points && !matches!(said.value, Value::Nothing) {
             y += 9.0;
@@ -636,6 +682,7 @@ impl Row<'_, '_> {
             use crate::shown::Below;
             let what = self.g.below(i, if self.ui.whole.contains(&self.id) { 1000 } else { 15 });
             match &what {
+                Below::Words(_) | Below::Values(..) if self.ui.edit => return (y + 6.0, mark),
                 Below::Words(t) => said.value = Value::Words(t.clone()),
                 Below::Values(all, n) => said.value = Value::Boxes(all.clone(), *n),
                 _ => {}
@@ -709,10 +756,13 @@ impl Row<'_, '_> {
                 [true, true] => Mark::Color(color, Icon::Move, 19.25),
                 [true, false] => Mark::Color(color, Icon::MoveAcross, 19.25),
                 [false, true] => Mark::Color(color, Icon::MoveUpDown, 19.25),
-                _ => Mark::Color(color, match Some(crate::menus::point_style(&e)) {
-                    Some("OPEN") => Icon::PointOpen, Some("CROSS") => Icon::PointCross, Some("SQUARE") => Icon::PointSquare, Some("PLUS") => Icon::PointPlus,
-                    Some("TRIANGLE") => Icon::PointTriangle, Some("DIAMOND") => Icon::PointDiamond, Some("STAR") => Icon::PointStar, _ => Icon::Point,
-                }, 26.25),
+                _ => {
+                    let (sign, size) = match crate::menus::point_style(&e) {
+                        "OPEN" => (Icon::PointOpen, 26.25), "CROSS" => (Icon::PointCross, 26.25), "SQUARE" => (Icon::PointSquare, 22.75), "PLUS" => (Icon::PointPlus, 26.25),
+                        "TRIANGLE" => (Icon::PointTriangle, 26.25), "DIAMOND" => (Icon::PointDiamond, 28.7), "STAR" => (Icon::PointStar, 26.25), _ => (Icon::Point, 19.25),
+                    };
+                    Mark::Color(color, sign, size)
+                }
             },
             Some(Ty::Points) if e["lines"] != true && e["points"] == false => Mark::Hidden,
             Some(Ty::Polygon | Ty::Polygons | Ty::Segment | Ty::Segments) if e["lines"] == false && e["fill"] == false => Mark::Hidden,
@@ -762,10 +812,9 @@ impl Row<'_, '_> {
             let fields = ["min", "max", "step"].map(|k| if on && k != "step" || typed(k).trim().is_empty() { 24.2 } else { self.pen.stands(&typed(k), SMALL).0.max(19.2) + 5.0 });
             let between = format!("\\le {name}\\le");
             let still = self.pen.stands(&between, 18.4).0;
-            // (with an index in the name there is some more above)
-            let half = if on { 0.0 } else { still / 2.0 + if still > 23.0 { 6.7 } else { 1.3 } };
+            let half = if on { 0.0 } else { still / 2.0 + 1.3 };
             let middle = b - 3.0 + fields.iter().map(|h| h / 2.0).fold(half, f32::max);
-            let end = middle + fields.iter().map(|h| h / 2.0).fold(0.0, f32::max);
+            let end = middle + fields.iter().map(|h| h / 2.0).fold(if on { 0.0 } else { still / 2.0 - 1.3 }, f32::max);
             let mut to = left;
             for (k, key, says) in [(0, "min", "Slider Minimum"), (1, "max", "Slider Maximum"), (2, "step", "Slider Step")] {
                 if on && key != "step" {
@@ -774,7 +823,7 @@ impl Row<'_, '_> {
                 if key == "max" {
                     to += self.pen.maths(&between, 18.4, BLACK, to, middle - 1.3 - still / 2.0).set.end;
                 } else if key == "step" {
-                    to = self.pen.line("Step:", 13.6, BLACK, to + if on { 0.0 } else { 10.0 }, middle - 8.7, 15.0);
+                    to = self.pen.text(Face::Plain, "Step:", 13.6, BLACK, to + if on { 0.0 } else { 10.0 }, middle + 3.3);
                 }
                 let at = self.place(&format!("slider/{key}"));
                 let (y, h) = (middle - fields[k] / 2.0, fields[k]);
@@ -850,21 +899,23 @@ impl Row<'_, '_> {
     /// the boxes at the right; `label`: how much of the line is taken; where they end
     fn values(&mut self, said: &Said, left: f32, right: f32, y: f32, label: f32, points: bool) -> Option<f32> {
         let value = self.z(VALUE, 22.8);
+        // the lines around the boxes
+        let thin = maths::thin();
         let equals = |r: &mut Self, x: f32, base: f32| {
             let l = r.pen.maths("=", value, ink(0.55), if points { -0.1 * value } else { 0.0 }, 0.0);
             for m in r.pen.marks.iter_mut().rev().take(l.set.marks.len()) {
-                (m.x, m.y) = (m.x + x, m.y + base - l.set.foot);
+                (m.x, m.y) = (m.x + x, m.y + base - 1.0 - l.set.foot);
             }
         };
         let words = |r: &mut Self, t: &str, y: f32| {
-            let w = r.pen.width(t, SMALL) + 15.0;
-            let at = [right - w, y - 4.0, w, 25.0];
+            let (w, tall) = (r.pen.width(t, SMALL) + 13.0 + 2.0 * thin, lines(SMALL));
+            let at = [right - w, y - 4.0, w, tall + 6.0 + 2.0 * thin];
             r.pen.round(at, 4.0, grey(245));
             r.pen.rim(at, [4.0; 4], 1.0, EDGE);
-            r.pen.line(t, SMALL, BLACK, at[0] + 8.0, at[1] + 4.0, 17.0);
-            y + 20.8
+            r.pen.line(t, SMALL, BLACK, at[0] + 7.0 + thin, at[1] + 3.0 + thin, tall);
+            at[1] + at[3]
         };
-        let (pad, over, sign) = if points { (4.0, 3.0, self.z(21.06, 26.25)) } else { (6.0, 4.0, self.z(24.56, 30.81)) };
+        let (pad, over, sign) = if points { (3.0 + thin, 2.0 + thin, self.z(21.06, 26.25)) } else { (5.0 + thin, 3.0 + thin, self.z(24.56, 30.81)) };
         if let (Value::Boxes(all, _), true) = (&said.value, self.ui.whole.contains(&self.id)) {
             let top = if points && label > 0.0 { y + self.z(23.0, 26.0) } else { y - 4.0 };
             return Some(self.all_values(all, left, right, top, pad, points));
@@ -886,9 +937,9 @@ impl Row<'_, '_> {
             }
             Value::Boxes(all, count) => {
                 let single = *count == 1 && matches!(self.g.items[self.i].def.map(|d| self.g.defs[d as usize].ty), Some(Ty::Nums | Ty::Points));
-                let pad = if single { 8.0 } else { pad };
+                let pad = if single { 7.0 + thin } else { pad };
                 let shown: Vec<_> = all.iter().map(|t| { let plain = t == "undefined"; let (w, h) = if plain { (self.pen.width(t, SMALL), 17.0) } else if points { let l = self.pen.tuple(t, value, BLACK); (l.end, l.height) } else { self.pen.measure(t, value) }; (t, plain, w + 2.0 * pad, h) }).collect();
-                let high = shown.iter().map(|s| s.3).fold(value + 4.0, f32::max) + if points { 4.0 } else { 6.0 };
+                let high = shown.iter().map(|s| s.3).fold(value + 4.0, f32::max) + 2.0 * (over - 1.0);
                 let wide: f32 = shown.iter().map(|s| s.2 + 4.0).sum::<f32>() - 4.0;
                 let whole = shown.len() == *count && wide + sign <= right - left;
                 // beside the label if there is room
@@ -1046,11 +1097,13 @@ pub fn small(pen: &mut Pen, ui: &mut Ui, place: Place, latex: &str, or: &str, si
     let focused = ui.focused(&place.id, &place.path);
     let now = match &ui.focus { Some(Focus { place: p, edit: Edit::Maths(f), .. }) if *p == place => f.latex(), _ => latex.to_string() };
     let air = if least == 37.0 { 1.0 } else { 0.0 };
-    let wide = (pen.measure(&now, size).0 + 1.0 + 5.0 * air).max(least);
+    // (they grow with what stands in them, up to a point; the rest is reached with the cursor)
+    let most = if least == 37.0 { 72.0 } else { 1e6 };
+    let wide = (pen.measure(&now, size).0 + 1.0 + 5.0 * air).clamp(least, most);
     if now.is_empty() && !or.is_empty() {
         pen.maths(or, 14.44, ink(0.47), x + 2.0, y + 2.8);
     }
-    field(pen, ui, place, latex, size, BLACK, x + 1.0 + 2.0 * air, y + 1.0 + air, 1e6, [x, y, wide, high], name);
+    field(pen, ui, place, latex, size, BLACK, x + 1.0 + 2.0 * air, y + 1.0 + air, if wide < most { 1e6 } else { most - 2.0 }, [x, y, wide, high], name);
     pen.rect([x + air, y + high - if focused { 2.0 } else { 1.0 + air }, wide - 2.0 * air, maths::line(if focused { 2.0 } else { 1.0 })], if focused { BLUE } else { ink(0.2) });
     wide
 }
@@ -1458,22 +1511,63 @@ pub fn names_unknown(g: &mut Graph, d: u32, latex: &str) -> Vec<String> {
     all.into_iter().map(|n| n.1).collect()
 }
 
-/// the columns of the table an item would become
-pub fn table_of(g: &Graph, i: usize) -> Option<(String, String)> {
-    let item = &g.items[i];
-    let latex = item.json["latex"].as_str()?;
-    let c = item.curve.as_ref()?;
-    if c.shape != Shape::Up {
+/// the table an item would become
+pub enum Tabled {
+    /// some places along x, and what is worked out there
+    Curve(String),
+    /// points that have a name: a column for each side
+    Named(String),
+    /// the points themselves, which then stand in the table and nowhere else
+    Points(Vec<[String; 2]>),
+}
+pub fn table_of(g: &mut Graph, i: usize) -> Option<Tabled> {
+    let latex = g.items[i].json["latex"].as_str()?.to_string();
+    let define = crate::parse::split_define(&latex).map(|(n, p, _)| (n.to_string(), p.map(|p| p.len())));
+    if let Some(c) = &g.items[i].curve {
+        if c.shape != Shape::Up {
+            return None;
+        }
+        return match define {
+            Some((name, Some(1))) => Some(Tabled::Curve(format!("{name}\\left(x\\right)"))),
+            Some((name, None)) if name != "y" => None,
+            // (the signs of a condition in braces are none of its own)
+            _ if c.parts.iter().any(|p| p.1 != crate::parse::Cmp::Eq) => None,
+            _ => {
+                // (a name alone would be a new one)
+                let body = latex.trim().strip_prefix("y=").unwrap_or(&latex).trim();
+                Some(Tabled::Curve(if body == "x" || is_name(body) { format!("1{body}") } else { body.to_string() }))
+            }
+        };
+    }
+    let d = g.items[i].def.filter(|_| g.items[i].kind == Kind::Formula)?;
+    g.ready(d);
+    let def = &g.defs[d as usize];
+    if def.error.is_some() || def.params.is_some() {
         return None;
     }
-    match crate::parse::split_define(latex) {
-        Some((name, Some(p), _)) if p.len() == 1 => Some(("x".into(), format!("{name}\\left(x\\right)"))),
-        Some((name, None, _)) if name != "y" => None,
-        _ if latex.contains(['<', '>']) || latex.contains("\\le") || latex.contains("\\ge") => None,
-        _ => {
-            // (a name alone would be a new one)
-            let body = latex.trim().strip_prefix("y=").unwrap_or(latex).trim();
-            Some(("x".into(), if body == "x" || is_name(body) { format!("1{body}") } else { body.to_string() }))
+    let name = define.filter(|d| d.1.is_none()).map(|d| d.0);
+    let all = match (def.ty, &def.val, name) {
+        (Ty::Points, _, Some(name)) => return Some(Tabled::Named(name)),
+        (Ty::Points, Val::Points(l), None) => l.to_vec(),
+        // one that a slider moves stays what it is
+        (Ty::Point, Val::Point(p), None) if !def.ast.as_deref().is_some_and(|a| moved(g, a)) => vec![*p],
+        _ => return None,
+    };
+    let side = |n: crate::num::Num| if n.v().is_nan() { String::new() } else { crate::print::number_text(n) };
+    (!all.is_empty()).then(|| Tabled::Points(all.iter().map(|p| [side(p[0]), side(p[1])]).collect()))
+}
+/// does a side of this point go straight up or down with one number of the graph, as a, 2a or a+1?
+fn moved(g: &Graph, point: &Ast) -> bool {
+    use crate::parse::Op;
+    fn straight(g: &Graph, a: &Ast) -> bool {
+        match a {
+            Ast::Name(n) => g.plain_number(*n),
+            Ast::Neg(a) => straight(g, a),
+            Ast::Op(Op::Add | Op::Sub, a, b) => straight(g, a) || straight(g, b),
+            Ast::Op(Op::Mul | Op::Beside, a, b) => straight(g, a) != straight(g, b),
+            Ast::Op(Op::Div, a, _) => straight(g, a),
+            _ => false,
         }
     }
+    matches!(point, Ast::Group(l) if l.len() == 2 && l.iter().any(|a| straight(g, a)))
 }

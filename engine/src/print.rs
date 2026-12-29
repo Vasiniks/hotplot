@@ -87,7 +87,7 @@ pub fn literal_or_float(x: f64) -> Num {
 // ---------------------------------------------------------------- what an action writes
 
 /// A number as Desmos writes it into a formula: like JavaScript, 2e21 as 2\\cdot 10^{21}.
-fn number_text(n: Num) -> String {
+pub fn number_text(n: Num) -> String {
     let x = n.v();
     if x == 0.0 {
         return "0".into();

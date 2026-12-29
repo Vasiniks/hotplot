@@ -417,7 +417,8 @@ impl Glyphs {
                     continue;
                 }
                 Ink::Stretched { shape, w, h } => {
-                    let ((px, part), (py, down)) = (quarter(mx), if shape == Shape::Integral { (my.round(), 0) } else { quarter(my) });
+                    // (a browser draws such a picture from the nearest pixel on)
+                    let ((px, part), (py, down)) = if shape == Shape::Integral { (quarter(mx), (my.round(), 0)) } else { ((mx.round(), 0), (my.round(), 0)) };
                     (Key { font: SHAPES, glyph: shape as u16 | down << 6, size: (w * s * 4.0).round() as u16, part: part as u8, tall: (h * s * 4.0).round() as u16 }, px, py)
                 }
                 Ink::Box { w, h } => {
