@@ -24,6 +24,6 @@ hotplot differ a.json b.json        what differs between two graphs
 2. `hotplot import state.json myGraph`, then `hotplot tidy --types myGraph`. Building it gives back the same graph.
 3. Rename in the `.plot` files, and change the program there, never in `graph.txt`.
 
-`latex "..."`, `raw "title" (names) = json "{...}"` and options with `json "..."` are what the language has no words for. They stay as they were; rewrite one only if you have to change it.
+`latex "..."`, `raw "title" (names) = json "{...}"` and options with `json "..."` are what the language has no words for, or what the importer left alone. They stay as they were; rewrite one only if you have to change it. A whole row of `latex` can have options like any other. A whole row that is `raw` is often a mistake in the graph itself, like `binompdf(1)` with one value of three, which does nothing in Desmos either; then ask what was meant. The note after an import counts only the `raw` rows.
 
 Putting a graph into Desmos: `Calc.setState(...)` in the console, or paste the program into the Hotplot extension for Chrome.

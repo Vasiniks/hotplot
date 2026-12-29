@@ -22,7 +22,7 @@ use crate::short::expand_all;
 use crate::signs::{for_desmos, write_greek};
 use crate::steps::{Cannot, Defs, late, merged, nested};
 use crate::syntax::{self, Mistake, RANGES, show, write_one};
-use crate::texts::{in_braces, in_note};
+use crate::texts::{from_braces, in_braces, in_note};
 use crate::tree::{self, Names, Node, Str, Tree, bound_in, curve_of, each, names_in, num};
 use Node::*;
 use indexmap::IndexMap;
@@ -204,7 +204,7 @@ impl Builder {
 
     /// json from the source: ${name} in its formulas
     fn inside(&mut self, key: &Str, mut fields: Object) -> Object {
-        spots(&mut fields, &mut |_, s| *s = in_braces(s, false, &mut |n| Some(self.name_in(key, &n.into()).to_string())));
+        spots(&mut fields, &mut |_, s| *s = from_braces(&in_braces(s, false, &mut |n| Some(self.name_in(key, &n.into()).to_string()))));
         fields
     }
 
@@ -589,7 +589,7 @@ fn compiled(project: &Project, memory: Memory) -> Result<Compiled> {
     }
     let slow = slow(&every);
     let mut notes = overwritten(&every);
-    notes.extend(unseen(&every[..many]));
+    notes.extend(unseen(&every[..many], &b.names));
     notes.extend(lost(&every[..many]));
     notes.extend(once(matrices(&every[..many]).into_iter().filter(|(_, refused)| !refused).map(|(said, _)| said)));
     notes.extend(geometry(&every[..many]));
@@ -660,7 +660,7 @@ fn hidden_used(every: &[Decl]) -> Vec<String> {
 }
 
 /// notes: a look for something that isn't shown, and the old way to say that it is
-fn unseen(decls: &[Decl]) -> Vec<String> {
+fn unseen(decls: &[Decl], names: &IndexMap<Str, Str>) -> Vec<String> {
     const LOOK: [&str; 6] = ["color", "pointSize", "lineWidth", "pointStyle", "lineStyle", "fill"];
     let mut out = vec![];
     for d in decls.iter().filter(|d| d.is(Kind::Define) && !d.shown && !d.fields.contains_key("label")) {
@@ -671,6 +671,21 @@ fn unseen(decls: &[Decl]) -> Vec<String> {
         let is_dragged = d.fields.get("dragMode").is_some_and(|v| *v != Field::Text("NONE".into()));
         if is_dragged && matches!(d.body.as_deref(), Some(Group(_))) {
             out.push(format!("{}: Desmos ignores the click of a point that can be dragged: leave out dragMode", d.at));
+        }
+    }
+    for d in decls {
+        if d.fields.contains_key("click") && d.fields.contains_key("description") {
+            out.push(format!("{}: a screen reader says the clickDescription of what can be clicked, not its description", d.at));
+        }
+        let Some(Field::Text(label)) = d.fields.get("label") else { continue };
+        for n in label.split("${").skip(1).filter_map(|s| s.split_once('}')).map(|(n, _)| n).filter(|n| !n.contains('{')) {
+            // m_up is a name as Desmos has it
+            let (head, small) = n.split_once('_').unwrap_or((n, "1"));
+            let is_letter = head.strip_prefix('\\').map_or(head.chars().count() == 1 && head.chars().all(|c| c.is_alphanumeric() || c == '_'), |w| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphabetic()));
+            let is_theirs = is_letter && !small.is_empty() && small.chars().all(|c| c.is_ascii_alphanumeric());
+            if !is_theirs && !names.contains_key(&*n.replace('_', "")) {
+                out.push(format!("{}: ${{{n}}} in a label takes the name of a number: this is shown as it is written", d.at));
+            }
         }
     }
     let old = decls.iter().find(|d| d.old);

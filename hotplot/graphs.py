@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 
-from .formula import normal, read, show, split_define
+from .formula import normal, proper, read, show, split_define
 from .fragile import FRAGILE
 from .tree import called, children, names_in
 
@@ -42,15 +42,23 @@ def said(e):
     if e.get("type") == "image":
         return {**e, **{k: v for k, v in UNSAID.items() if k not in e}}
     s = e.get("slider") or {}
+    if not isinstance(s, dict):
+        return e
     more = {end: usual for end, (hard, usual) in ENDS.items() if s.get(hard) and not s.get(end)}
     return {**e, "slider": {**s, **more}} if more else e
 
 
 def whole(state):
-    """what Desmos leaves out, a program says"""
+    """what Desmos leaves out, a program says; and formulas are spelled as Desmos spells them"""
     if not state.get("expressions", {}).get("list"):
         return state
-    return {**state, "expressions": {**state["expressions"], "list": [said(e) for e in state["expressions"]["list"]]}}
+    state = {**state, "expressions": {**state["expressions"], "list": [said(e) for e in state["expressions"]["list"]]}}
+    places = [s for e in state["expressions"]["list"] for s in spots(e)] + ticker_spots(state)
+    if any(proper(d[k]) != d[k] for d, k in places):
+        state = copy.deepcopy(state)
+        for d, k in [s for e in state["expressions"]["list"] for s in spots(e)] + ticker_spots(state):
+            d[k] = proper(d[k])
+    return state
 
 
 def save(state, path):
@@ -77,6 +85,11 @@ def spots(e):
     return out
 
 
+def odd(e):
+    """has it something no graph of Desmos has: a slider that is a number, a formula that is a list?"""
+    return any(not isinstance(e[k], dict) and (e[k] is not None or k == "slider") for k in INSIDE if k in e) or bool(e.get("latex")) and not isinstance(e["latex"], str)
+
+
 def ticker_spots(state):
     t = state["expressions"].get("ticker") or {}
     return [(t, k) for k in ("handlerLatex", "minStepLatex") if isinstance(t.get(k), str)]
@@ -96,7 +109,7 @@ def functions(state, prefix=None):
 def formula_of(e, prefix=None):
     if prefix and e["type"] == "text" and e.get("text", "").startswith(prefix):
         return e["text"][len(prefix):]
-    return e.get("latex", "") if e["type"] == "expression" else ""
+    return e.get("latex", "") if e["type"] == "expression" and isinstance(e.get("latex"), str) else ""
 
 
 def normal_state(state, prefix=None):

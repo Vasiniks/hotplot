@@ -11,7 +11,7 @@ use crate::declaration::{Decl, Field, Fields, Kind, Var};
 use crate::differ::differences;
 use crate::formula::{raw, read, show, split_define};
 use crate::fragile::is_fragile;
-use crate::graphs::{FORMULAS, Kinds, MOVES, functions, is_truthy, items, labels, picture_in, spots, text_of, ticker_spots};
+use crate::graphs::{FORMULAS, Kinds, MOVES, functions, is_odd, is_truthy, items, labels, picture_in, spots, text_of, ticker_spots};
 use crate::json::{self, Object, dump, dump_ascii, dump_indented};
 use crate::load::load;
 use crate::parts::all_of;
@@ -22,11 +22,12 @@ use crate::shorten::{sayable, shorten_all};
 use crate::short::{actions_of, expand_all};
 use crate::steps::{endless, late};
 use crate::syntax::{self, BUILTINS, COLORS, RANGES, is_block, is_reserved, write, yields};
-use crate::texts::in_note;
+use crate::texts::{in_note, to_braces};
 use crate::tree::{self, Bound, Names, Node, Piece, Str, Tree, any, bound_in, each, is_action, is_constant, name, names_in, num, rename, sum_of, transposed, word};
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::iter::once;
 
 type Result<T> = std::result::Result<T, Refused>;
 
@@ -52,6 +53,8 @@ pub struct Taker<'a> {
     table: Option<NameTable>,
     /// {name in the graph: its name in a source that is already there}
     known: HashMap<Str, Str>,
+    /// ids of what is kept as Desmos has it: rows, pictures, "ticker"
+    plain: HashSet<Str>,
     pub state: Object,
     /// its functions
     fns: Names,
@@ -143,11 +146,17 @@ fn stamp(e: &Object) -> String {
 
 impl<'a> Taker<'a> {
     pub fn new(project: &'a Project<'a>, state: Object, known: HashMap<Str, Str>) -> Result<Self> {
+        Taker::with_plain(project, state, known, HashSet::new())
+    }
+
+    fn with_plain(project: &'a Project<'a>, state: Object, known: HashMap<Str, Str>, mut plain: HashSet<Str>) -> Result<Self> {
+        plain.extend(items(&state).iter().filter_map(Value::as_object).filter(|e| is_row(e) && is_odd(e)).map(|e| Str::from(text_of(e, "id"))));
         let table = project.text("names.txt").map(|text| NameTable::read(&text, &project.place("names.txt"))).transpose()?;
         let mut out = Taker {
             project,
             table,
             known,
+            plain,
             fns: functions(&state, None),
             complex: is_complex(&state),
             state,
@@ -211,10 +220,17 @@ impl<'a> Taker<'a> {
                 if n.is_some() && matches!(*tree, Node::Compare(..)) {
                     tree = raw(&d.body); // a = 4y = 2: nothing Desmos understands either
                 }
+                let plain = self.plain.contains(&id);
+                if plain {
+                    tree = Tree::new(Node::List(vec![]));
+                }
                 if let Some(n) = &n {
                     self.defined.insert(n.clone(), id.clone());
                     self.trees.insert(n.clone(), tree.clone());
                     self.params.insert(n.clone(), params.clone());
+                }
+                if plain {
+                    continue;
                 }
                 self.body.insert(id.clone(), (n, params, tree));
             }
@@ -490,7 +506,7 @@ impl<'a> Taker<'a> {
         spots(&mut json, &mut |_, s| {
             let Node::Latex(pieces) = &*raw(s) else { return };
             *s = pieces.iter().map(|p| match p {
-                Piece::Text(s) => s.to_string(),
+                Piece::Text(s) => to_braces(s),
                 Piece::Name(n) => {
                     let n = n.own_name().cloned().unwrap_or_else(|| "".into());
                     self.new.get(&n).map_or_else(|| n.to_string(), |s| format!("${{{s}}}"))
@@ -533,6 +549,7 @@ impl<'a> Taker<'a> {
         let (kind, id) = (text_of(e, "type"), text_of(e, "id"));
         let mut keep = Object::new();
         let mut rest: Object = e.iter().filter(|(k, _)| !matches!(&***k, "type" | "id" | "folderId")).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let plain = matches!(kind, "image" | "expression") && self.plain.contains(id);
         match kind {
             "folder" => {
                 let title = rest.shift_remove("title").unwrap_or_else(|| "".into());
@@ -542,6 +559,21 @@ impl<'a> Taker<'a> {
                     d.fields.insert("open".into(), Field::yes(true));
                     if let Some(v) = e.get("collapsed") {
                         keep.insert("collapsed".into(), v.clone());
+                    }
+                }
+                for k in ["slider", "color", "colorLatex"] {
+                    if k != "slider" && rest.get(k).is_some_and(Value::is_string) {
+                        continue;
+                    }
+                    if let Some(v) = rest.shift_remove(k)
+                        && let Value::Object(also) = keep.entry("also").or_insert_with(|| json!({}))
+                    {
+                        also.insert(k.into(), v); // left there by some program: a folder has none
+                    }
+                }
+                if let Some(v) = e.get("folderId").filter(|v| is_truthy(Some(v))) {
+                    if let Value::Object(also) = keep.entry("also").or_insert_with(|| json!({})) {
+                        also.insert("folderId".into(), v.clone()); // nor is one in another
                     }
                 }
                 d.fields.extend(self.other(rest, None));
@@ -562,15 +594,16 @@ impl<'a> Taker<'a> {
                 let key = self.key_for("note", &format!("#{}", &sha1_hex(&d.text)[..12]));
                 return Some((d, key, keep));
             }
-            "image" => {}
-            "expression" => if !self.body.contains_key(id) {
+            "image" if !plain => {}
+            "expression" if !plain => if !self.body.contains_key(id) {
                 return None;
             },
             _ => {
                 let mut d = blank(Kind::Raw);
                 d.defines = self.defined.iter().filter(|(_, i)| &***i == id).map(|(n, _)| self.new[n].clone()).collect();
                 let title = text(&rest, "title");
-                let title = if title.is_empty() { format!("{kind} {id}") } else { title };
+                let own = d.defines.first().filter(|_| plain).map(|n| n.to_string());
+                let title = if title.is_empty() { own.unwrap_or_else(|| format!("{kind} {id}")) } else { title };
                 d.name = Some(self.item_name(e, "raw", &title));
                 d.json = self.hide(std::iter::once(("type".to_string(), kind.into())).chain(rest).collect());
                 let key = self.key_for("raw", d.name());
@@ -751,7 +784,7 @@ impl<'a> Taker<'a> {
             let is_seen = d.shown || !d.is_named();
             if does || rest.contains_key("color") && rest.contains_key("colorLatex") {
                 let color = rest.shift_remove("color");
-                also(&mut keep).extend(color.filter(|v| !v.is_null()).map(|v| ("color".to_string(), v)));
+                also(&mut keep).extend(color.map(|v| ("color".to_string(), v)));
             }
             if !is_seen && !is_truthy(e.get("showLabel")) && !e.contains_key("clickableInfo") {
                 // nothing of it is seen
@@ -846,7 +879,7 @@ impl<'a> Taker<'a> {
     /// what the ticker does, if there is one that does something
     pub fn ticker(&mut self) -> Option<Decl> {
         let ticker = self.state.get("expressions")?.get("ticker")?.as_object()?.clone();
-        let handler = Some(text_of(&ticker, "handlerLatex")).filter(|s| !s.is_empty())?;
+        let handler = Some(text_of(&ticker, "handlerLatex")).filter(|s| !s.is_empty() && !self.plain.contains("ticker"))?;
         let mut d = blank(Kind::Every);
         let key = Str::from("ticker");
         let step = self.read(Some(text_of(&ticker, "minStepLatex")).filter(|s| !s.is_empty()).unwrap_or("0"));
@@ -865,13 +898,19 @@ impl<'a> Taker<'a> {
         let items = self.items();
         let (mut decls, mut places): (Vec<Decl>, Vec<(&Object, Str)>) = (vec![], vec![]); // places: the item of each
         for e in &items {
-            let Some((d, key, keep)) = self.declaration(e) else {
+            let Some((d, key, mut keep)) = self.declaration(e) else {
                 self.memory.items.push(Object::from_iter([("raw".to_string(), e.clone().into())]));
                 continue;
             };
             let mut known = Object::from_iter([("key".to_string(), (&*key).into()), ("id".to_string(), e["id"].clone())]);
             known.extend(e.get("folderId").filter(|v| is_truthy(Some(v))).map(|v| ("in".to_string(), v.clone())));
             known.insert("order".into(), e.keys().map(|k| &**k).collect::<Vec<_>>().join(",").into());
+            if e.get("hidden") == Some(&Value::Bool(false)) && text_of(e, "type") == "expression" && !d.is(Kind::Raw) {
+                // says nothing, but some programs write it
+                if let Value::Object(also) = keep.entry("also").or_insert_with(|| json!({})) {
+                    also.entry("hidden").or_insert(false.into());
+                }
+            }
             known.extend(keep);
             if d.is(Kind::Folder) {
                 known.extend(e.iter().filter(|(k, _)| !matches!(&***k, "type" | "id")).map(|(k, v)| (k.clone(), v.clone())));
@@ -897,7 +936,7 @@ impl<'a> Taker<'a> {
 
     fn files(&mut self, mut decls: Vec<Decl>, places: &[(&Object, Str)], ticker: Option<Decl>, rows: &HashMap<Str, Vec<Str>>) -> Result<IndexMap<String, String>> {
         let many = decls.len();
-        let slots = if self.table.is_some() { self.files_by_table(&mut decls, places) } else { files_by_folder(places)? };
+        let slots = if self.table.is_some() { self.files_by_table(&mut decls, places) } else { files_by_folder(places) };
         let has_ticker = ticker.is_some();
         decls.extend(ticker);
         let mut files = self.shorter(slots, &mut decls, rows)?;
@@ -1038,27 +1077,26 @@ fn put_together(slots: Vec<Slot>, decls: &[Decl], dot: &Dot, short: bool) -> Vec
 }
 
 /// a file for each folder of the graph
-fn files_by_folder(places: &[(&Object, Str)]) -> Result<IndexMap<String, Vec<Slot>>> {
+fn files_by_folder(places: &[(&Object, Str)]) -> IndexMap<String, Vec<Slot>> {
     let (mut files, mut file): (IndexMap<String, Vec<Slot>>, String) = (IndexMap::new(), START.into());
-    let mut here: Option<&str> = None;
+    let mut folders: HashMap<&str, String> = HashMap::new();
     for (n, (e, _)) in places.iter().enumerate() {
         let (id, home) = (text_of(e, "id"), text_of(e, "folderId"));
         if text_of(e, "type") == "folder" {
             let title = Some(slug(text_of(e, "title"))).filter(|s| !s.is_empty()).unwrap_or_else(|| "folder".into());
             file = format!("{:02}-{title}.plot", files.len() + 1);
-            here = Some(id);
+            folders.insert(id, file.clone());
             files.insert(file.clone(), vec![Slot::Folder(n, vec![])]);
-        } else if home.is_empty() {
-            files.entry(file.clone()).or_default().push(Slot::One(n));
-        } else {
-            let into = files.get_mut(&file).and_then(|slots| slots.iter_mut().find_map(|slot| if let Slot::Folder(_, items) = slot { Some(items) } else { None }));
-            match into.filter(|_| here == Some(home)) {
-                Some(items) => items.push(Slot::One(n)),
-                None => return Err(Refused(format!("item {id} stands apart from its folder: Desmos never writes that"))),
-            }
+            continue;
+        }
+        // (one that stands apart from its folder, too: memory.json has its place)
+        let into = folders.get(home).and_then(|f| files.get_mut(f)).and_then(|slots| slots.iter_mut().find_map(|slot| if let Slot::Folder(_, items) = slot { Some(items) } else { None }));
+        match into {
+            Some(items) => items.push(Slot::One(n)),
+            None => files.entry(file.clone()).or_default().push(Slot::One(n)),
         }
     }
-    Ok(files)
+    files
 }
 
 /// memory.json, with one entry per line
@@ -1132,17 +1170,75 @@ pub fn rows_of(sources: &[(String, String)]) -> HashMap<Str, Vec<Str>> {
     out
 }
 
-/// a graph as a program. project: names.txt, project.json; draft: also when names are missing
-pub fn take_over(project: &mut Project, state: Object, draft: bool, rows: &HashMap<Str, Vec<Str>>) -> Result<Imported> {
-    if !project.known {
-        project.set.source_names = false;
+/// the ids of the rows and pictures that aren't kept as they are already
+fn told_rows(items: &[Object], plain: &HashSet<Str>) -> HashSet<Str> {
+    items.iter().filter(|e| is_row(e)).map(|e| Str::from(text_of(e, "id"))).filter(|id| !plain.contains(id)).collect()
+}
+
+fn is_row(e: &Object) -> bool {
+    matches!(text_of(e, "type"), "expression" | "image")
+}
+
+/// the ids of the rows that are why the source of this graph can't be read or built
+fn not_told(project: &Project, state: &Object, plain: &HashSet<Str>, files: Option<&Texts>, memory: &Memory, error: &str) -> Result<HashSet<Str>> {
+    let mut fresh = Taker::with_plain(project, state.clone(), HashMap::new(), plain.clone())?;
+    let items = fresh.items();
+    let rows = told_rows(&items, &fresh.plain);
+    let mut ids = HashSet::new();
+    for e in items.iter().filter(|e| rows.contains(text_of(e, "id"))) {
+        let Some((d, _, _)) = fresh.declaration(e) else { continue };
+        if write(&[d]).ok().and_then(|text| syntax::read(&text, &"".into()).ok()).is_none() {
+            ids.insert(text_of(e, "id").into());
+        }
     }
-    let project = &*project;
-    let mut out = Imported::default();
+    let Some(files) = files.filter(|_| ids.is_empty()) else { return Ok(ids) };
+    let mut again = Project::new(files)?;
+    again.set.source_names = project.set.source_names;
+    let Ok(source) = load(&again) else { return Ok(ids) };
+    let (many, mut every) = (source.decls.len(), source.decls);
+    every.extend(source.ticker);
+    expand_all(&mut every);
+    let run = every.get(many).map(|d| (d.at.file.clone(), d.at.line as usize));
+    let mut b = Builder::new(&every[..many], memory.clone(), &source.rest);
+    let by_key: HashMap<&str, &str> = memory.items.iter().filter(|x| x.contains_key("key")).map(|x| (text_of(x, "key"), text_of(x, "id"))).collect();
+    let keys: Vec<Str> = every[..many].iter().map(|d| b.key(d)).collect();
+    for line in error.lines() {
+        let mut parts = line.splitn(3, ':');
+        let (Some(file), Some(Ok(at)), Some(_)) = (parts.next(), parts.next().map(str::parse::<usize>), parts.next()) else { continue };
+        if run.as_ref().is_some_and(|(f, line)| &**f == file && *line <= at) {
+            ids.insert("ticker".into());
+            continue;
+        }
+        let there = every[..many].iter().zip(&keys).filter(|(d, _)| &*d.at.file == file && d.at.line as usize <= at).last();
+        ids.extend(there.and_then(|(_, key)| by_key.get(&**key)).map(|id| Str::from(*id)).filter(|id| rows.contains(id)));
+    }
+    Ok(ids)
+}
+
+/// one try: what was made, what differs, and what went wrong on the way
+struct Try {
+    out: Imported,
+    memory: Memory,
+    different: Vec<String>,
+    error: Option<Refused>,
+    /// 1: there are names missing, and nothing is to be written
+    stop: bool,
+}
+
+fn try_over(project: &Project, state: &Object, draft: bool, rows: &HashMap<Str, Vec<Str>>, plain: &HashSet<Str>) -> Result<Try> {
+    let mut done = Try { out: Imported::default(), memory: Memory::default(), different: vec![], error: None, stop: false };
     let (files, taker) = roomy(|| {
-        let mut taker = Taker::new(project, state, HashMap::new())?;
-        Ok((taker.take(rows)?, taker))
+        let mut taker = Taker::with_plain(project, state.clone(), HashMap::new(), plain.clone())?;
+        Ok((taker.take(rows), taker))
     })?;
+    let files = match files {
+        Ok(files) => files,
+        Err(e) => {
+            done.error = Some(e);
+            return Ok(done);
+        }
+    };
+    let out = &mut done.out;
     out.said = once_only(&taker.remarks).into_iter().map(|r| format!("note: {r}")).collect();
     let problems = once_only(&taker.problems);
     if !problems.is_empty() {
@@ -1151,7 +1247,8 @@ pub fn take_over(project: &mut Project, state: Object, draft: bool, rows: &HashM
         out.said.push(end);
         if !draft {
             out.wrong = 1;
-            return Ok(out);
+            done.stop = true;
+            return Ok(done);
         }
     }
     let many = files.len() - 1;
@@ -1168,22 +1265,72 @@ pub fn take_over(project: &mut Project, state: Object, draft: bool, rows: &HashM
         out.files.insert(name, address);
     }
     let items = taker.items();
-    let mut memory = taker.memory;
-    let different = {
+    done.memory = taker.memory;
+    let memory = &mut done.memory;
+    let built = (|| {
         let mut again = Project::new(&out.files)?;
         again.set.source_names = project.set.source_names;
-        roomy(|| learn_spelling(&mut memory, &items, &taker.state, &again))?;
-        let mut done = compile_with(&again, memory.clone())?;
-        differences(&done.graph(&again, true)?, &taker.state)
+        roomy(|| learn_spelling(memory, &items, &taker.state, &again))?;
+        let mut made = compile_with(&again, memory.clone())?;
+        Ok(differences(&made.graph(&again, true)?, &taker.state))
+    })();
+    done.different = match built {
+        Ok(different) => different,
+        Err(e) => {
+            done.error = Some(e);
+            return Ok(done);
+        }
     };
-    let end = if different.is_empty() { "the same graph".to_string() } else { format!("{} DIFFERENCES", different.len()) };
+    let end = if done.different.is_empty() { "the same graph".to_string() } else { format!("{} DIFFERENCES", done.different.len()) };
+    if !taker.plain.is_empty() {
+        out.said.push(format!("note: kept as Desmos has them, since the language can't say them: {} rows", taker.plain.len()));
+    }
     out.said.push(format!("{many} source files, {} pictures, {} names, {} items; built again: {end}", taker.pictures.len(), memory.names.len(), memory.items.len()));
-    if !different.is_empty() {
-        out.said.extend(different.into_iter().take(20));
+    if !done.different.is_empty() {
+        out.said.extend(done.different.iter().take(20).cloned());
         out.wrong = 2;
     }
-    out.files.insert("memory.json".into(), memory_text(&memory));
-    Ok(out)
+    out.files.insert("memory.json".into(), memory_text(memory));
+    Ok(done)
+}
+
+/// a graph as a program. project: names.txt, project.json; draft: also when names are missing
+pub fn take_over(project: &mut Project, state: Object, draft: bool, rows: &HashMap<Str, Vec<Str>>) -> Result<Imported> {
+    if !project.known {
+        project.set.source_names = false;
+    }
+    let project = &*project;
+    let all: Vec<Object> = items(&state).iter().filter_map(Value::as_object).cloned().collect();
+    let (mut plain, mut first): (HashSet<Str>, Option<Refused>) = (HashSet::new(), None);
+    loop {
+        // a row that can't be told in the source is kept as Desmos has it
+        let done = try_over(project, &state, draft, rows, &plain)?;
+        if done.stop {
+            return Ok(done.out);
+        }
+        let ids = match &done.error {
+            Some(e) => {
+                let files = Some(&done.out.files).filter(|files| !files.is_empty());
+                let found = roomy(|| not_told(project, &state, &plain, files, &done.memory, &e.0))?;
+                let found: HashSet<Str> = found.into_iter().filter(|id| !plain.contains(id)).collect();
+                if found.is_empty() { told_rows(&all, &plain).into_iter().chain(once("ticker".into())).filter(|id| !plain.contains(id)).collect() } else { found }
+            }
+            None => {
+                let left = told_rows(&all, &plain);
+                let rows = done.different.iter().filter_map(|d| d.strip_prefix("item ")?.split(' ').next()).map(|id| id.trim_end_matches(':')).filter(|id| left.contains(*id));
+                let ticker = done.different.iter().filter(|d| d.starts_with("ticker:")).map(|_| "ticker");
+                rows.chain(ticker).filter(|id| !plain.contains(*id)).map(Str::from).collect()
+            }
+        };
+        first = first.or(done.error);
+        if ids.is_empty() {
+            return match first.filter(|_| done.out.said.is_empty() || !done.out.files.contains_key("memory.json")) {
+                Some(e) => Err(e),
+                None => Ok(done.out),
+            };
+        }
+        plain.extend(ids);
+    }
 }
 
 fn once_only(messages: &[String]) -> Vec<String> {

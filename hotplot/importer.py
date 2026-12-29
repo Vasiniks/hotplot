@@ -17,7 +17,7 @@ from . import syntax
 from .build import FIELD_OF, FREE, IN_LABEL, WORD, Builder, compile_project, is_complex, load as load_source
 from .differ import differences
 from .formula import SUMS, raw, read, show, split_define
-from .graphs import FORMULAS, INSIDE, MOVES, PICTURE, Kinds, functions, labels, load, spots, ticker_spots
+from .graphs import FORMULAS, INSIDE, MOVES, PICTURE, Kinds, formula_of, functions, labels, load, odd, spots, ticker_spots
 from .check import endless, late, rings, sets_of
 from .groups import arrange, dot, inner
 from .names import desmos, guess, guess_local
@@ -61,18 +61,19 @@ def picture_file(url, label, seen):
 def stamp(e):
     """what names.txt knows a picture or shape by: its formulas, not ids or picture addresses, which move between builds
     (nor the numbers in names like Y_{t12}, which a tool hands out)"""
-    text = json.dumps([e.get(k) for k in ("latex", *FORMULAS)] + [e.get("clickableInfo", {}).get("latex")])
+    text = json.dumps([e.get(k) for k in ("latex", *FORMULAS)] + [(e.get("clickableInfo") if isinstance(e.get("clickableInfo"), dict) else {}).get("latex")])
     return hashlib.sha1(re.sub(r"(\w_\{[a-z])\d+\}", r"\1}", text).encode()).hexdigest()[:8]
 
 
 class Taker:
     """one graph being taken over"""
 
-    def __init__(self, project, state, draft=False, known=None):
+    def __init__(self, project, state, draft=False, known=None, plain=()):
         self.known = known or {}                              # {name in the graph: its name in a source that is already there}
         self.project, self.table, self.draft = project, project.names, draft
         self.state = project.hook("before", json.loads(json.dumps(state)))
         self.items = self.state["expressions"]["list"]
+        self.plain = {*plain, *(e["id"] for e in self.items if e["type"] in ("expression", "image") and odd(e))}     # ids of what is kept as Desmos has it
         self.fns = functions(self.state)
         self.free = FREE | {"i"} if is_complex(self.state) else FREE
         self.problems, self.remarks = [], []
@@ -89,7 +90,7 @@ class Taker:
     def read_definitions(self):
         self.body, self.defined, self.trees, self.params = {}, {}, {}, {}
         for e in self.items:
-            if e["type"] == "expression" and e.get("latex", "").strip("\\ "):
+            if e["type"] == "expression" and formula_of(e).strip("\\ "):
                 n, params, b = split_define(e["latex"])
                 if n in self.free and n not in self.fns:       # i=3 among complex numbers, r(t)=t beside r=2: they define nothing
                     n, params, b = None, None, e["latex"]
@@ -99,6 +100,10 @@ class Taker:
                 t = ("latex", [b]) if n is None and split_define(e["latex"])[0] else read(b, self.fns)
                 if n and t[0] == "compare":                    # a = 4y = 2: nothing Desmos understands either
                     t = raw(b)
+                if e["id"] in self.plain:
+                    if n:
+                        self.defined[n], self.trees[n], self.params[n] = e["id"], ("list", []), params
+                    continue
                 self.body[e["id"]] = (n, params, t)
                 if n:
                     self.defined[n], self.trees[n], self.params[n] = e["id"], t, params
@@ -255,7 +260,7 @@ class Taker:
         """json for the source: known names in its formulas as ${name}"""
         where = json.loads(json.dumps(where))
         for d, k in spots(where):
-            d[k] = "".join(p if isinstance(p, str) else "${" + self.new[p[1]] + "}" if p[1] in self.new else p[1] for p in raw(d[k])[1])
+            d[k] = "".join(BRACE.sub(r"$\\\1{", p) if isinstance(p, str) else "${" + self.new[p[1]] + "}" if p[1] in self.new else p[1] for p in raw(d[k])[1])
         return where
 
     # ---- items
@@ -286,6 +291,11 @@ class Taker:
                 d["fields"]["open"] = ("json", True)
                 if "collapsed" in e:
                     keep["collapsed"] = e["collapsed"]
+            odd = [k for k in ("color", "colorLatex") if k in rest and not isinstance(rest[k], str)]
+            for k in ["slider"] * ("slider" in rest) + odd:   # left there by some program: a folder has none
+                keep.setdefault("also", {})[k] = rest.pop(k)
+            if e.get("folderId"):                             # nor is one in another
+                keep.setdefault("also", {})["folderId"] = e["folderId"]
             d["fields"].update(self.other(rest))
             d["items"] = []
             keep["title"] = title
@@ -298,11 +308,11 @@ class Taker:
             except (ValueError, syntax.SourceError, IndexError):
                 pass
             return None
-        if t == "text" or t == "expression" and i not in self.body:
+        if t == "text" or t == "expression" and i not in self.body and i not in self.plain:
             return None
-        if t not in ("image", "expression"):
+        if t not in ("image", "expression") or i in self.plain:
             named = [n for n, k in self.defined.items() if k == i]
-            name = self.item_name(e, "raw", rest.get("title") or f"{t} {i}")
+            name = self.item_name(e, "raw", rest.get("title") or (self.new[named[0]] if named and i in self.plain else f"{t} {i}"))
             d = {"kind": "raw", "name": name, "defines": [self.new[n] for n in named], "json": self.hide({"type": t, **rest})}
             return d, self.key_for("raw", name), keep
         if t == "image":
@@ -366,7 +376,7 @@ class Taker:
             if not shown and not e.get("showLabel") and "clickableInfo" not in e:      # nothing of it is seen
                 for k in [k for k in rest if k not in FORMULAS]:
                     keep.setdefault("also", {})[k] = rest.pop(k)
-            if keep.get("also", {}).get("color", 0) is None:
+            if keep.get("also", {}).get("color", 0) is None and "color" not in e:
                 keep["also"].pop("color")
         click = rest.pop("clickableInfo", None)
         d["fields"].update(self.other(rest, key))
@@ -454,6 +464,8 @@ class Taker:
                 self.memory["items"].append({"raw": e})
                 continue
             d, key, keep = found
+            if e.get("hidden") is False and e["type"] == "expression" and d["kind"] != "raw":     # says nothing, but some programs write it
+                keep.setdefault("also", {})["hidden"] = False
             self.decls[e["id"]], self.keys[e["id"]] = d, key
             self.memory["items"].append({"key": key, "id": e["id"], **({"in": e["folderId"]} if e.get("folderId") else {}),
                                          "order": ",".join(e), **keep})
@@ -464,7 +476,7 @@ class Taker:
                               for s, n in self.table.item.items() if s not in self.table.seen]
         t = self.state["expressions"].get("ticker")
         run = []
-        if t and t.get("handlerLatex"):
+        if t and t.get("handlerLatex") and "ticker" not in self.plain:
             step = self.told("ticker", read(t.get("minStepLatex") or "0", self.fns))
             run = [{"kind": "every", "fields": {} if step == ("num", "0") else {"minStep": step}, "body": self.doing("ticker", read(t["handlerLatex"], self.fns))}]
         try:
@@ -482,19 +494,17 @@ class Taker:
         if self.table:
             files = self.files_by_table(real)
         else:
-            files, name, here, into = {}, "01-start.plot", None, []
+            files, name, folders = {}, "01-start.plot", {}
             for e in real:
                 d = self.decls[e["id"]]
                 if e["type"] == "folder":
                     slug = re.sub(r"[^a-z0-9]+", "-", e["title"].lower()).strip("-") or "folder"
-                    name, here, into = f"{len(files) + 1:02d}-{slug}.plot", e["id"], d["items"]
+                    name, folders[e["id"]] = f"{len(files) + 1:02d}-{slug}.plot", d["items"]
                     files[name] = [d]
-                elif not e.get("folderId"):
-                    files.setdefault(name, []).append(d)
-                elif e["folderId"] != here:
-                    raise SystemExit(f"item {e['id']} stands apart from its folder: Desmos never writes that")
+                elif e.get("folderId") in folders:            # (one that stands apart from its folder, too: memory.json has its place)
+                    folders[e["folderId"]].append(d)
                 else:
-                    into.append(d)
+                    files.setdefault(name, []).append(d)
         self.shorter(files, run)
         if not self.table and len(real) <= SMALL:
             return {"main.plot": syntax.write([d for ds in files.values() for d in ds] + run)}
@@ -659,26 +669,80 @@ def learn_spelling(taker, project):
     return memory
 
 
+BRACE = re.compile(r"\$(\\*)\{")                         # ${ in a formula of Desmos: written $\{, as ${name} is a name
+PLACE = re.compile(r"^(\S+\.plot):(\d+):", re.M)
+
+
+def not_told(taker, project, error):
+    """the ids of the rows that are why the source of this graph can't be read or built"""
+    ids, items = set(), {e["id"]: e for e in taker.items if e["type"] in ("expression", "image") and e["id"] not in taker.plain}
+    fresh = Taker(taker.project, taker.state, taker.draft, plain=taker.plain)
+    for i, e in items.items():
+        try:
+            found = fresh.declaration(e)
+            if found:
+                syntax.read(syntax.write([found[0]]))
+        except (ValueError, LookupError, TypeError, syntax.SourceError):
+            ids.add(i)
+    if ids:
+        return ids
+    try:
+        decls, run, rest, _ = load_source(project)
+        expand_all(decls + ([run] if run else []))
+    except (SystemExit, OSError, ValueError, syntax.SourceError):
+        return ids
+    if run:
+        at_run = (run["file"], run["line"])
+    b, by_key = Builder(project, decls, taker.memory, rest), {x["key"]: x["id"] for x in taker.memory["items"] if "key" in x}
+    at = [(d["file"], d["line"], by_key.get(b.key(d))) for d in decls]
+    for file, line in PLACE.findall(str(error)):
+        if run and at_run[0] == file and at_run[1] <= int(line):
+            ids.add("ticker")
+            continue
+        there = [i for f, n, i in at if f == file and n <= int(line)]
+        ids |= {i for i in there[-1:] if i in items}
+    return ids
+
+
 def take_over(graph, folder, draft=False):
     """the import command"""
     project = Project(folder)
     if not project.known:
         project.set["graphNames"] = "kept"
     state = load(graph)
-    taker = Taker(project, state, draft)
-    files, pictures, memory = taker.take()
+    plain, first = set(), None
+    while True:                                               # a row that can't be told in the source is kept as Desmos has it
+        taker = Taker(project, state, draft, plain=frozenset(plain))
+        error, ids = None, set()
+        try:
+            files, pictures, memory = taker.take()
+            problems = list(dict.fromkeys(taker.problems))
+            if problems and not draft:
+                break
+            write_project(project, files, pictures, memory)
+            memory = learn_spelling(taker, project)
+            write_project(project, files, pictures, memory)
+            different = differences(compile_project(project, memory)[1](True), state)
+            rows_there = {e["id"] for e in taker.items if e["type"] in ("expression", "image")}
+            ids = {d.split(" ")[1].rstrip(":") for d in different if d.startswith("item ")} & rows_there | {"ticker" for d in different if d.startswith("ticker:")}
+        except (SystemExit, ValueError, LookupError, TypeError, syntax.SourceError) as e:
+            error = e
+            ids = not_told(taker, project, e) - plain or {"ticker", *(e["id"] for e in taker.items if e["type"] in ("expression", "image"))}
+        first = first or error
+        if not ids - plain:
+            if error:
+                raise first
+            break
+        plain |= ids
     for r in dict.fromkeys(taker.remarks):
         print("note:", r)
-    problems = list(dict.fromkeys(taker.problems))
     if problems:
         print("\n".join(problems))
         print(f"{len(problems)} problems" + ("" if draft else ": nothing written"))
         if not draft:
             raise SystemExit(1)
-    write_project(project, files, pictures, memory)
-    memory = learn_spelling(taker, project)
-    write_project(project, files, pictures, memory)
-    different = differences(compile_project(project, memory)[1](True), state)
+    if taker.plain:
+        print(f"note: kept as Desmos has them, since the language can't say them: {len(taker.plain)} rows")
     print(f"{len(files) - 1} source files, {len(pictures)} pictures, {len(memory['names'])} names, {len(memory['items'])} items; "
           + ("built again: the same graph" if not different else f"built again: {len(different)} DIFFERENCES"))
     if different:

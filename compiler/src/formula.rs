@@ -1165,6 +1165,82 @@ pub fn raw(text: &str) -> Tree {
     if show(&x) == text { x } else { Tree::new(Latex(vec![Piece::Text(text.into())])) }
 }
 
+/// (1,2), a_1 and 2*3 as Desmos itself writes them, which takes both. None: nothing to change, or it can't be read then either
+pub fn proper(text: &str) -> Option<String> {
+    #[derive(PartialEq)]
+    enum Wait { Left, Root, For(&'static str) }
+    let (mut waits, mut out, mut rest) = (vec![], String::new(), text);
+    let word = |s: &str| s.bytes().take_while(u8::is_ascii_alphabetic).count();
+    while let Some(first) = rest.chars().next() {
+        let mut take = first.len_utf8();
+        let mut say = None;
+        match first {
+            '\\' => {
+                let after = &rest[1..];
+                let long = word(after);
+                let trimmed = after[long..].trim_start_matches(is_space);
+                let space = after.len() - long - trimmed.len();
+                match &after[..long] {
+                    side @ ("left" | "right") if !trimmed.is_empty() => {
+                        let mark = if ["\\{", "\\}", "\\|"].iter().any(|m| trimmed.starts_with(m)) { 2 } else { trimmed.chars().next()?.len_utf8() };
+                        take = 1 + long + space + mark;
+                        if side == "left" {
+                            waits.push(Wait::Left);
+                        } else if waits.pop() != Some(Wait::Left) {
+                            return None;
+                        }
+                    }
+                    "sqrt" if trimmed.starts_with('[') => {
+                        take = 1 + long + space + 1;
+                        waits.push(Wait::Root);
+                    }
+                    "" if after.starts_with('{') => {
+                        (take, say) = (2, Some("\\left\\{".to_string()));
+                        waits.push(Wait::For("\\}"));
+                    }
+                    "" if after.starts_with('}') => {
+                        (take, say) = (2, Some("\\right\\}".to_string()));
+                        if waits.pop() != Some(Wait::For("\\}")) {
+                            return None;
+                        }
+                    }
+                    "" => take = 1 + after.chars().next().map_or(0, char::len_utf8),
+                    _ => take = 1 + long,
+                }
+            }
+            '(' | '[' => {
+                say = Some(format!("\\left{first}"));
+                waits.push(Wait::For(if first == '(' { ")" } else { "]" }));
+            }
+            ')' | ']' => match waits.pop() {
+                Some(Wait::Root) if first == ']' => {}
+                Some(Wait::For(it)) if it.starts_with(first) => say = Some(format!("\\right{first}")),
+                _ => return None,
+            },
+            '*' => say = Some("\\cdot ".into()),
+            '<' | '>' if rest[1..].starts_with('=') => (take, say) = (2, Some(if first == '<' { "\\le " } else { "\\ge " }.into())),
+            '_' => {
+                if let Some(c) = rest[1..].chars().next().filter(char::is_ascii_alphanumeric) {
+                    (take, say) = (2, Some(format!("_{{{c}}}")));
+                }
+            }
+            _ => {}
+        }
+        out += say.as_deref().unwrap_or(&rest[..take]);
+        rest = &rest[take..];
+    }
+    if out == text || !waits.is_empty() {
+        return None;
+    }
+    let d = split_define(&out);
+    let is_read = match *read(&d.body, &Names::new()) {
+        Latex(_) => false,
+        Compare(..) => d.name.is_none(), // f(x)=x=2 is half typed
+        _ => true,
+    };
+    is_read.then_some(out)
+}
+
 pub fn read(text: &str, functions: &Names) -> Tree {
     let said = || {
         let x = parse(text, functions)?;

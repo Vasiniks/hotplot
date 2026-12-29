@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from hotplot import service, syntax  # noqa: E402
-from hotplot.formula import read, show  # noqa: E402
+from hotplot.formula import proper, read, show  # noqa: E402
 from hotplot.tidy import tidy  # noqa: E402
 
 L, R = r"\left(", r"\right)"
@@ -35,7 +35,7 @@ class Spellings(unittest.TestCase):
         r = service.call({"do": "import", "graph": graph(latex, **settings)})
         self.assertIn("built again: the same graph", r["said"])
         again = service.call({"do": "compile", "files": r["files"]})
-        self.assertEqual([e["latex"] for e in again["graph"]["expressions"]["list"]], latex)
+        self.assertEqual([e["latex"] for e in again["graph"]["expressions"]["list"]], [proper(t) for t in latex])
         return "".join(v for f, v in r["files"].items() if f.endswith(".plot"))
 
     def built(self, text, **settings):

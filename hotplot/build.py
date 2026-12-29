@@ -33,6 +33,7 @@ from .tree import rename as rename_tree
 FIELD_OF = {"color": "colorLatex", "hideFromStudents": "secret", "showInFront": "inFrontOfEverything"}                            # the property of the source that Desmos calls otherwise
 WORD = re.compile(r"\$\[([A-Za-z][A-Za-z0-9]*)\]|\$([A-Za-z][A-Za-z0-9]*)")            # names in notes
 IN_LABEL = re.compile(rf"\$\{{([{LETTER}][A-Za-z0-9]*)\}}")                                 # names in labels and in json
+ESCAPED = re.compile(r"\$\\(\\*)\{")                            # $\{ in json is ${ itself, and $\\{ is $\{
 LOOPS = ("LOOP_FORWARD_REVERSE", "LOOP_FORWARD", "PLAY_ONCE", "PLAY_INDEFINITELY")
 LOOK = ("color", "pointSize", "lineWidth", "pointStyle", "lineStyle", "fill")
 FREE = set("exytr")                                           # letters that mean something to Desmos by themselves
@@ -69,12 +70,18 @@ def products(x, values):
     return go(x)
 
 
-def unseen(decls):
+def unseen(decls, names):
     """notes: a look for something that isn't shown, and the old way to say that it is"""
     out = [f"{d['file']}:{d['line']}: {d['name']} has a {k}, but isn't shown: `show: yes` under it shows it" for d in decls
            if d["kind"] == "define" and not d.get("shown") and "label" not in d["fields"] for k in LOOK if k in d["fields"]]
     out += [f"{d['file']}:{d['line']}: Desmos ignores the click of a point that can be dragged: leave out dragMode" for d in decls
             if d["kind"] in ("define", "draw") and "click" in d["fields"] and d["body"][0] == "group" and d["fields"].get("dragMode", "NONE") != "NONE"]
+    for d in (d for d in decls if "fields" in d):
+        if "click" in d["fields"] and "description" in d["fields"]:
+            out.append(f"{d['file']}:{d['line']}: a screen reader says the clickDescription of what can be clicked, not its description")
+        for n in re.findall(r"\$\{([^{}]*)\}", d["fields"]["label"]) if isinstance(d["fields"].get("label"), str) else ():
+            if n.replace("_", "") not in names and not re.fullmatch(r"(\\[A-Za-z]+|\w)(_[A-Za-z0-9]+)?", n):  # m_up is a name as Desmos has it
+                out.append(f"{d['file']}:{d['line']}: ${{{n}}} in a label takes the name of a number: this is shown as it is written")
     return out + [f"{d['file']}:{d['line']}: instead of `draw`, write `show: yes` under the name (Tidy up does it)" for d in decls if d.get("old")][:1]
 
 
@@ -418,7 +425,7 @@ class Builder:
         """json from the source: ${name} in its formulas"""
         where = json.loads(json.dumps(where))
         for d, k in spots(where):
-            d[k] = IN_LABEL.sub(lambda m: f(m.group(1)), d[k])
+            d[k] = ESCAPED.sub(r"$\1{", IN_LABEL.sub(lambda m: f(m.group(1)), d[k]))
         return where
 
     def moving(self, x, v, f, at):
@@ -821,7 +828,7 @@ def compile_(project, memory=None):
         for d in every:
             one_with(d)
     b.slow = [] if bad else slow(every)
-    b.notes = [] if bad else overwritten(every) + unseen(b.decls) + lost(b.decls) + once([told(d, m) for d, m, wrong in matrices(b.decls) if not wrong]) + geometry(b.decls) + called_curves(b.decls) + once(
+    b.notes = [] if bad else overwritten(every) + unseen(b.decls, b.names) + lost(b.decls) + once([told(d, m) for d, m, wrong in matrices(b.decls) if not wrong]) + geometry(b.decls) + called_curves(b.decls) + once(
         told(d, f"{d.get('own') or d.get('name') or 'this'} sets {n} in two `if`s after each other. If both hold at once, Desmos refuses the whole action and says nothing: `else if` makes sure that only one does")
         for d, n in both)
     b.notes += [] if bad else parts.notes()

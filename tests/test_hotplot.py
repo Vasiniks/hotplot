@@ -764,6 +764,21 @@ class Language(Folder):
                          self.built("f(m) = s / 2 with s = sum(k = 1, m, k)"))
         self.assertIn("needs a line `upper: 10`", self.refused("abc = sum\n    lower: k = 1"))
 
+    def test_a_label_takes_names(self):
+        text = "num coins = 4\n\npoint p = (1, 2)\n    show: yes\n    label: \"%s\"\n"
+        def notes(label):
+            return [n for n in compile_project(project(self.dir, main_plot=text % label))[3].notes if "in a label" in str(n)]
+        for fine in ("${coins}", "${c_oins} ${m} ${m_up}", "no name", "$5"):
+            self.assertEqual(notes(fine), [], fine)
+        for bad in ("p.x", "coins + 1", "nope"):
+            self.assertEqual(notes("${%s}" % bad), ["main.plot:3: ${%s} in a label takes the name of a number: this is shown as it is written" % bad])
+
+    def test_a_screen_reader_says_the_click_description(self):
+        text = "var coins = 4\n\npoint p = (1, 2)\n    show: yes\n    click: coins -> 1\n    %s: \"buys\"\n"
+        said = lambda word: [n for n in compile_project(project(self.dir, main_plot=text % word))[3].notes if "screen reader" in str(n)]
+        self.assertEqual(len(said("description")), 1)
+        self.assertEqual(said("clickDescription"), [])
+
     def test_a_text_by_itself_is_a_note(self):
         from hotplot.tidy import tidy
         text = '"this is a quote"\nfolder "a"\n    "one\\ntwo"\n    b = 1\n    "three \\\n        four"\n"bar": (1, 1)\n'

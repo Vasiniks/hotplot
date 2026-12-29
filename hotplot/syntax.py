@@ -2099,7 +2099,7 @@ def is_curve(tokens):
 
 def stands_alone(text):
     """can a drawing without a title stand as it is, or would it be read as something else?"""
-    ts = lines_of(text, "")[0].tokens
+    ts = lines_of(text.strip(), "")[0].tokens
     return ts[0][1] not in SIGNS_ON and ts[0][1] not in SYNTAX - {"if", "latex"} and (is_curve([*ts, ("", "", 0)]) or not looks_defined(ts))
 
 

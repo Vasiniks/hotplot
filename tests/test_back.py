@@ -274,7 +274,53 @@ class Back(unittest.TestCase):
     def test_items_apart_from_their_folder(self):
         item, folder = {"type": "expression", "id": "1", "latex": "a=1", "folderId": "9"}, {"type": "folder", "id": "9", "title": "f"}
         for items in ([item], [item, folder]):
-            self.assertIn("stands apart from its folder", call({"do": "import", "graph": {"version": 11, "graph": {}, "expressions": {"list": items}}})["error"])
+            self.taken(items, ["num a = 1"])
+
+    def taken(self, items, says=(), ticker=None):
+        """the import takes these items as they are, and the source has these lines"""
+        graph = {"version": 11, "graph": {}, "expressions": {"list": items, **({"ticker": ticker} if ticker else {})}}
+        r = call({"do": "import", "graph": graph})
+        self.assertIn("built again: the same graph", r.get("said", r))
+        text = "\n".join(t for f, t in r["files"].items() if f.endswith(".plot"))
+        for line in says:
+            self.assertIn(line, text)
+        new = {"version": 11, "graph": {}, "expressions": {**graph["expressions"], "list": [*items, {"type": "expression", "id": "new", "latex": "y=x+5"}]}}
+        back = call({"do": "back", "files": r["files"], "main": "main.plot", "before": graph, "after": new})
+        self.assertIn("y = x + 5", "".join(back["files"].values()))
+        return r
+
+    def test_a_row_that_cannot_be_told(self):
+        """it alone stays as Desmos has it, and what reads it still finds its name"""
+        def row(i, latex, **more):
+            return {"type": "expression", "id": str(i), "latex": latex, **more}
+        good = [row(1, "a=2"), row(3, "c=a+b")]
+        for latex in ("b=\\operatorname{binompdf}\\left(1\\sin1\\right)", "b=\\operatorname{transformPolygon}\\left(1^21\\right)"):
+            self.taken([good[0], row(2, latex), good[1]], ["num a = 2", 'raw "b"(b) = json', "c = a + b"])
+        self.taken([good[0], row(2, "\\left(\\left\\{a=b:1,0\\right\\}\\operatorname{with}a=1\\right)\\operatorname{for}b=\\left[2,3,1\\right]")], ["num a = 2"])
+        self.taken([good[0], row(2, "b=${a}"), row(4, "d=$\\{a}+$\\\\{a}")], ["num a = 2"])      # ${a} is no name here
+        self.taken([good[0], row(2, "b=1", hidden=False), row(4, "d=1", slider=None), row(5, "f=1", slider=3), row(6, "g=1", clickableInfo="x")], ["num a = 2", "num b = 1"])
+
+    def test_bare_brackets(self):
+        """how graphs are written by hand; Desmos reads both"""
+        rows = ["a_1=3", "f(x)=x^2+a_1", "(a_1,2)", "L=[1,2,3]", "L[2]*f(3)", r"P=\{a_1>1:(1,2)\}"]
+        self.taken([{"type": "expression", "id": str(i), "latex": x} for i, x in enumerate(rows)],
+                   ["var a1 = 3", "fcn f(x) = x^2 + a1", "(a1, 2)", "L[2] * f(3)", "point P = if a1 > 1 then (1, 2)", "    a1 -> a1 + 1"], {"handlerLatex": r"a_1\to (a_1+1)"})
+        self.taken([{"type": "expression", "id": "1", "latex": r"a=\left(1,2)"}], [r'latex "\\left(1,2)"'])      # Desmos can't read that
+
+    def test_braces_without_a_condition(self):
+        self.taken([{"type": "expression", "id": "1", "latex": r"a=\left\{5\right\}"}, {"type": "expression", "id": "2", "latex": r"\left\{a\right\}"}])
+
+    def test_a_row_without_a_condition_is_changed(self):
+        graph = lambda second: {"version": 11, "graph": {}, "expressions": {"list": [{"type": "expression", "id": "1", "latex": r"a=\left\{5\right\}"}, {"type": "expression", "id": "2", "latex": second}]}}  # noqa: E731
+        before, after = graph(r"\left\{a\right\}"), graph(r"\left\\right|{a\right\}")
+        files = call({"do": "import", "graph": before})["files"]
+        self.assertEqual(call({"do": "back", "files": files, "main": "main.plot", "before": before, "after": after})["left"], [])
+
+    def test_a_folder_with_a_broken_color(self):
+        self.taken([{"type": "folder", "id": "1", "title": "f", "colorLatex": True}, {"type": "folder", "id": "2", "title": "g", "color": 3}])
+
+    def test_a_ticker_that_cannot_be_told(self):
+        self.taken([{"type": "expression", "id": "1", "latex": "a_{b}=2"}], ["num ab = 2"], {"handlerLatex": "a\\to a+11.2.3", "minStepLatex": "${a}", "open": True})
 
 
 if __name__ == "__main__":

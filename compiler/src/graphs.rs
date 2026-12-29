@@ -1,5 +1,5 @@
 //! What a Desmos graph (its JSON) is made of: which fields hold formulas, and what a definition is.
-use crate::formula::{normal, read, show, split_define};
+use crate::formula::{normal, proper, read, show, split_define};
 use crate::fragile::is_fragile;
 use crate::json::{self, Object, dump};
 use crate::python::{is_space, strip, without_backslashes};
@@ -16,6 +16,11 @@ pub const FORMULAS: [&str; 15] = ["center", "width", "height", "angle", "opacity
 #[rustfmt::skip]
 pub const INSIDE: [(&str, &[&str]); 7] = [("clickableInfo", &["latex"]), ("slider", &["min", "max", "step", "animationPeriod"]), ("domain", &["min", "max"]),
     ("parametricDomain", &["min", "max"]), ("polarDomain", &["min", "max"]), ("cdf", &["min", "max"]), ("vizProps", &["binAlignment", "breadth", "axisOffset"])];
+
+/// has it something no graph of Desmos has: a slider that is a number, a formula that is a list?
+pub fn is_odd(e: &Object) -> bool {
+    INSIDE.iter().any(|(k, _)| e.get(*k).is_some_and(|v| !v.is_object() && (!v.is_null() || *k == "slider"))) || e.get("latex").is_some_and(|v| is_truthy(Some(v)) && !v.is_string())
+}
 
 /// a text of an item; "" if it has none
 pub fn text_of<'a>(e: &'a Object, key: &str) -> &'a str {
@@ -74,6 +79,14 @@ pub fn whole(mut state: Object) -> Object {
             e.entry(key).or_insert_with(|| usual.into());
         }
     }
+    if items(&state).is_empty() {
+        return state;
+    }
+    let mut spell = |s: &mut String| if let Some(new) = proper(s) { *s = new };
+    for e in items_mut(&mut state) {
+        spots(e, &mut |_, s| spell(s));
+    }
+    ticker_spots(&mut state, &mut spell);
     state
 }
 

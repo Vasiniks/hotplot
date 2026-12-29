@@ -678,6 +678,41 @@ def read(text, functions=()):
     return raw(text)
 
 
+BARE = re.compile(r"(\\(?:left|right)(?![A-Za-z]))\s*(?:\\[{}|]|\S)|(\\sqrt\s*\[)|\\[{}]|\\[A-Za-z]+|\\.|[()\[\]*]|_([A-Za-z0-9])|[<>]=", re.S)
+PAIRS = {"(": ")", "[": "]", "\\{": "\\}"}
+
+
+def proper(text):
+    """(1,2), a_1 and 2*3 as Desmos itself writes them, which takes both; what it can't read stays"""
+    waits, bad = [], []
+
+    def f(m):
+        v = m.group()
+        if m.group(1) == "\\left" or m.group(2):
+            waits.append("sqrt" if m.group(2) else "left")
+        elif m.group(1):
+            if not waits or waits.pop() != "left":
+                bad.append(v)
+        elif m.group(3):
+            return "_{" + m.group(3) + "}"
+        elif v in PAIRS:
+            waits.append(PAIRS[v])
+            return "\\left" + v
+        elif v in (")", "]", "\\}"):
+            top = waits.pop() if waits else ""
+            if top == "sqrt" and v == "]":
+                return v
+            if top != v:
+                bad.append(v)
+            return "\\right" + v
+        return {"*": "\\cdot ", "<=": "\\le ", ">=": "\\ge "}.get(v, v)
+    new = BARE.sub(f, text)
+    if new == text or bad or waits:
+        return text
+    name, _, body = split_define(new)
+    return text if read(body)[0] in ("latex", "compare" if name else "") else new    # f(x)=x=2 is half typed
+
+
 def normal(latex, functions):
     name, params, body = split_define(latex)
     head = "" if name is None else name + ("" if params is None else r"\left(" + ",".join(params) + r"\right)") + "="

@@ -38,7 +38,7 @@ Complete programs: `examples/shop` (table, part, sequence), `examples/motion` (t
 3. All changes of one action happen at once, with the values from before. It sets each `var` at most once. Commas stand between them; `open -> 1 - open` switches a yes/no.
 4. Lists count from 1. Make one with `[k^2 for k = list]`, pick with `list[list > 3]`, ask with `3 in list`.
 5. `2 * x`, not `2x`. `==` `!=` `<=`, `and` `or` `not`, `yes` `no`. Angles are in radians.
-6. Names are camelCase without `_`. Not `x`, `y`, `e`, nor a word of the language or a Desmos function (`total`, `count`, `center`, `width`).
+6. Names are camelCase without `_`. Not `x`, `y`, `e`, nor a word of the language or a Desmos function. Taken, among others: `radius` `width` `height` `center` `area` `angle` `distance` `length` `start` `end` `index` `count` `total` `min` `max` `line` `circle` `image` `random`. Say whose it is: `ballRadius`, `startX`, `hitCount`.
 7. There are no text values and no loops that repeat.
 
 ## Values
