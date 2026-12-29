@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Graph, Item } from '../src/shared/graph.ts';
-import { changes, defines, merged, settled, written } from '../src/shared/graph.ts';
+import { changes, defines, merged, own, settled, written } from '../src/shared/graph.ts';
 
 const graph = (list: Partial<Item>[], ticker?: Record<string, unknown>): Graph =>
   ({ version: 11, graph: { zoom: 1 }, expressions: { list: list.map(e => ({ type: 'expression', ...e }) as Item), ...(ticker ? { ticker } : {}) } });
@@ -39,4 +39,12 @@ test('new code leaves the values that run', () => {
   assert.equal(out.expressions.ticker!.handlerLatex, 'm\\to 1');
   assert.deepEqual(merged(running, program, 'all').expressions, program.expressions);
   assert.deepEqual(merged(running, program, 'all').graph, running.graph);
+});
+
+test('what DesModder keeps in a graph is no code, and stays', () => {
+  const pins = { id: 'dsm-metadata', type: 'text', text: '{"version":2}', secret: true };
+  const running = graph([{ id: 'a', latex: 'a=1' }, pins]), program = graph([{ id: 'a', latex: 'a=1' }, { id: 'b', latex: 'b=2' }]);
+  assert.deepEqual(own(running).expressions.list.map(e => e.id), ['a']);
+  assert.deepEqual(merged(running, program, new Set(['b'])).expressions.list.map(e => e.id), ['a', 'b', 'dsm-metadata']);
+  assert.deepEqual(merged(running, program, 'all').expressions.list.at(-1), pins);
 });

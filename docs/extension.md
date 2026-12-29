@@ -28,7 +28,11 @@ Two buttons at the right side of the engine, below the zoom.
 
 **Performance** shows the last five seconds: ticks and frames a second, the time of a tick, of working out and of drawing (median, worst, a line), what was worked out anew, vertices, pictures and their memory, and the definitions that cost the most. Working out happens when a value is asked for, so most of it is asked for by drawing. Closed, nothing is measured.
 
-DesModder works beside it. Use one text mode at a time: either DesModder's or this one.
+## Beside DesModder
+
+- One text mode at a time, since both write the same graph: opening the code closes DesModder's text mode, and the other way round. The program is kept.
+- What DesModder keeps in a graph for itself (pinned items, its settings) stays there when the code changes the graph, and is not shown in the code.
+- What DesModder changes in the graph is followed like any other change made in Desmos.
 
 ## Keys
 

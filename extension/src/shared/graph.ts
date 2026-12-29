@@ -75,12 +75,18 @@ export function settled(before: Graph, now: Graph, selected: string | null): Gra
 /** an item that says nothing: Desmos keeps one in an empty graph */
 export const blank = (e: Item) => e.type === 'expression' && !e.latex?.replace(/\\ /g, '').trim();
 
+/** What another extension keeps in the graph for itself: DesModder's pins and settings, in a hidden note. No line of the program. */
+const foreign = (e: Item) => e.id.startsWith('dsm-');
+/** the graph without that, for the code */
+export const own = (graph: Graph): Graph => graph.expressions.list.some(foreign) ? { ...graph, expressions: { ...graph.expressions, list: graph.expressions.list.filter(e => !foreign(e)) } } : graph;
+
 const without = <T extends object>(o: T, key: string) => Object.fromEntries(Object.entries(o).filter(([k]) => k !== key)) as T;
 const dense = <T extends object>(o: T) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
 
 /** the running graph with the changed items of the program in it; everything else keeps the values it has now */
 export function merged(running: Graph, program: Graph, changed: Set<string> | 'all'): Graph {
-  if (changed === 'all') return { ...running, ...program, graph: running.graph };
+  const others = running.expressions.list.filter(foreign);
+  if (changed === 'all') return { ...running, ...program, graph: running.graph, expressions: { ...program.expressions, list: [...program.expressions.list, ...others] } };
   const now = byId(running);
   const list = program.expressions.list.map(e => {
     const live = now.get(e.id);
@@ -89,5 +95,5 @@ export function merged(running: Graph, program: Graph, changed: Set<string> | 'a
     return (e.folderId ? { ...rest, folderId: e.folderId } : rest) as Item;
   });
   const ticker = changed.has('ticker') ? program.expressions.ticker : running.expressions.ticker;
-  return { ...running, expressions: { ...running.expressions, list, ...(ticker ? { ticker } : { ticker: undefined }) } };
+  return { ...running, expressions: { ...running.expressions, list: [...list, ...others], ...(ticker ? { ticker } : { ticker: undefined }) } };
 }

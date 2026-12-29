@@ -53,6 +53,19 @@ const same = async (kind, count, seconds, from, to, [width, height] = [640, 360]
 const videos = async () => { await until(() => film('kind').locator('option').first().textContent(), /^MP4/, 'the formats'); await sleep(400); return film('kind').locator('option:enabled').evaluateAll(all => all.map(o => o.value).filter(v => v === 'mp4' || v === 'webm')); };
 
 const tests = {
+  async 'another calculator of Desmos is followed'() {
+    await page.evaluate(() => Calc.destroy());
+    await until(() => page.locator('.hotplot-button').count(), 0, 'no buttons without a calculator');
+    await page.evaluate(() => {
+      const d = document.getElementById('graph-container').appendChild(Object.assign(document.createElement('div'), { style: 'position:absolute;inset:0' }));
+      window.Calc = Desmos.GraphingCalculator(d); Calc.setExpression({ id: 'q', latex: 'q=41' });
+    });
+    await until(() => page.locator('.hotplot-button').count(), 2, 'the buttons');
+    await until(() => text().catch(() => ''), /q = 41/, 'the code of its graph');
+    await b.open(); f = await b.editor();
+    // the page of Desmos itself goes on asking the calculator that was thrown away here
+    b.log.splice(0, b.log.length, ...b.log.filter(x => !/hasUnsavedChanges.*at \S*hasUnsavedChanges \(https:\/\/www\.desmos\.com\/assets/.test(x)));
+  },
   async 'code becomes a graph'() {
     await write('num speed = 3\n    slider: 0 to 10\n\npoint ball = (speed, 2)\n    show: yes\n');
     await until(() => latex('src-ball'), 'b_{all}=\\left(s_{peed},2\\right)', 'the point');
