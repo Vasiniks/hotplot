@@ -46,6 +46,7 @@ enum Mark {
     Warning,
     Color(Color, Icon, f32),
     Hidden,
+    Tone,
     Slider,
     Action,
     Fraction(bool),
@@ -152,7 +153,8 @@ impl Row<'_, '_> {
         let (x, y) = (18.5, 29.0);
         let hot = [x - 14.5, y - 14.5, 29.0, 29.0];
         let hidden = self.json()["hidden"] == true;
-        let show = self.named(if self.ui.edit { "Show Options" } else if hidden { "Show" } else { "Hide" });
+        let tone = matches!(mark, Mark::Tone) || hidden && matches!(self.ty(), Some(Ty::Thing(Thing::Tone) | Ty::Things(Thing::Tone)));
+        let show = self.named(if self.ui.edit { "Show Options" } else if tone { if hidden { "Unmute" } else { "Mute" } } else if hidden { "Show" } else { "Hide" });
         let over = self.hover(&Act::Icon(id.clone(), 0));
         match self.doc.kind(self.i) {
             "folder" => {
@@ -202,6 +204,12 @@ impl Row<'_, '_> {
                 }
                 Mark::Color(c, sign, size) => {
                     self.colored(x, y, c, if self.ui.edit { None } else { Some((sign, size)) }, over);
+                    self.pen.hit(hot, Act::Icon(id.clone(), 0), show);
+                }
+                Mark::Tone => {
+                    let c = if sel { faint(WHITE, if self.ui.muted { 0.5 } else { 0.9 }) } else { ink(if self.ui.muted { 0.3 } else if over { 0.8 } else { 0.5 }) };
+                    self.pen.ring(x, y, 14.5, 2.0, c);
+                    self.pen.icon(Icon::Wave, 18.72, x, y, c);
                     self.pen.hit(hot, Act::Icon(id.clone(), 0), show);
                 }
                 Mark::Slider => {
@@ -774,6 +782,7 @@ impl Row<'_, '_> {
             Some(Ty::Points) => Mark::Color(color, if e["lines"] == true { Icon::LinesPoints } else { Icon::Points }, 23.8),
             Some(Ty::Polygon | Ty::Polygons | Ty::Segment | Ty::Segments) if e["lines"] == false => Mark::Color(color, Icon::PolygonFilled, 35.0),
             Some(Ty::Polygon | Ty::Polygons | Ty::Segment | Ty::Segments) => Mark::Color(color, style(Icon::Polygon, Icon::PolygonDashed, Icon::PolygonDotted), 35.0),
+            Some(Ty::Thing(Thing::Tone) | Ty::Things(Thing::Tone)) => if hidden { Mark::Hidden } else { Mark::Tone },
             Some(Ty::Action) => Mark::Action,
             Some(Ty::Num | Ty::Nums) => {
                 let d = self.g.items[i].def.unwrap() as usize;

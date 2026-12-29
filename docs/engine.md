@@ -145,7 +145,7 @@ reports as well ("Cannot add a point and a number") is no such error: the defini
 Not there: simulations, points in space, `numberToString`, `directedAngleMarker`, `polygonInteriorDirectedAngles`,
 `polygonInteriorUndirectedAngles`, `distanceThreeD`. What is known to come out differently is in [values.md](engine/values.md).
 
-What the window doesn't have is named in the four lists above; sound, Braille and the website's own parts (accounts, sharing) are left out on purpose.
+What the window doesn't have is named in the four lists above; tracing a curve by ear, Braille and the website's own parts (accounts, sharing) are left out on purpose.
 
 There, and compared: names in Greek letters, `\sum`, `\prod`, `\int`, `n!`, `rgb`, `hsv`, `okhsv`, `oklab`, `oklch`, 55 of the 60 functions Desmos has but
 doesn't list (`hotplot`'s hidden functions), statistics and chances (`quantile`, `corr`, `normalcdf`, `binompdf` ...).

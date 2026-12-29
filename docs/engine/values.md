@@ -66,7 +66,7 @@ numbers only says how long it is. Nothing stands below a plain number, a colour,
 | Mistakes in definitions nobody uses, "Try defining ..." with its buttons | at once, when it is typed | there |
 | Random numbers | from the graph's seed by a rule that wasn't found | there, but other numbers |
 | Simulations (an old kind of item) | | not there |
-| `tone` | makes a sound | left out |
+| `tone` | makes a sound, once the button at the top of the list is pressed | the same in a page, with the same strengths (`src/sound.rs`); the desktop program is silent |
 
 ### Known to be different
 

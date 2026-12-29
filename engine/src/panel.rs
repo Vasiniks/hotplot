@@ -104,6 +104,9 @@ pub struct Ui {
     pub failed: HashSet<String>,
     /// some formula draws random numbers
     pub random: bool,
+    /// some formula makes a tone; and nobody has allowed them yet, or not any more
+    pub tones: bool,
+    pub muted: bool,
     /// the buttons in the boxes of grey points: their middles in the window, and what they write
     pub exports: Vec<([f32; 2], Rc<str>)>,
     pub errors: HashMap<Id, String>,
@@ -203,7 +206,7 @@ pub const NARROW: f32 = 450.0;
 
 impl Panel {
     pub fn new(doc: &Doc, open: bool) -> Panel {
-        let mut p = Panel { open, tab: open, gone: false, wide: None, ticker: 0.0, ui: Ui { blink: true, ..Default::default() }, glyphs: Glyphs::new(), rows: vec![], first: 0, off: 0.0, heights: vec![], laid: HashMap::new(), part: 0.0, dirty: true,
+        let mut p = Panel { open, tab: open, gone: false, wide: None, ticker: 0.0, ui: Ui { blink: true, muted: true, ..Default::default() }, glyphs: Glyphs::new(), rows: vec![], first: 0, off: 0.0, heights: vec![], laid: HashMap::new(), part: 0.0, dirty: true,
             s: 1.0, window: (0, 0), home: false, hits: vec![], over: 0, side: Side::default(), set: 0 };
         p.renew(doc);
         p
@@ -261,6 +264,7 @@ impl Panel {
         // the empty row behind them
         self.rows.push(doc.list.len());
         let draws = |t: &Json| t.as_str().is_some_and(|t| t.contains("\\operatorname{random}") || t.contains("\\operatorname{shuffle}"));
+        self.ui.tones = doc.list.iter().any(|e| crate::sound::speaks(&e["latex"]));
         self.ui.random = doc.list.iter().any(|e| draws(&e["latex"]) || draws(&e["clickableInfo"]["latex"]) || e["columns"].as_array().into_iter().flatten().any(|c| draws(&c["latex"]))) || draws(&doc.head["expressions"]["ticker"]["handlerLatex"]);
         let s = self.s;
         self.heights = doc.list.iter().map(|e| guess(e) * s).chain([56.0 * s]).collect();
@@ -829,8 +833,22 @@ impl Panel {
             pen.hit([x - 20.0, y0 + 4.0, 40.0, 40.0], Act::Randomize, "Randomize");
             pen.tip("Randomize");
         }
+        if ui.tones && !ui.edit {
+            let x = 66.0 + (below as u8 + ui.random as u8) as f32 * 38.0;
+            let on = over(ui, &Act::Mute);
+            if ui.muted || on { pen.round([x - 20.0, y0 + 4.0, 40.0, 40.0], 5.0, ink(if ui.muted { 0.18 } else { 0.1 })) }
+            pen.icon(Icon::Volume, 22.0, x, y0 + 24.0, ink(if on { 0.8 } else { 0.6 }));
+            if ui.muted {
+                // a bar with a light edge
+                pen.icon(Icon::Struck, 22.0, x, y0 + 24.0, grey(238));
+                pen.icon(Icon::Strike, 22.0, x, y0 + 24.0, grey(if on { 41 } else { 81 }));
+            }
+            let name = if ui.muted { "Unmute all" } else { "Mute all" };
+            pen.hit([x - 20.0, y0 + 4.0, 40.0, 40.0], Act::Mute, name);
+            pen.tip(name);
+        }
         let (undo, redo) = doc.can();
-        let middle = if ui.edit { 106.0 + (w - 184.0) / 2.0 } else { let more = (below as u8 + ui.random as u8) as f32 * 19.0; 47.0 + (w - 129.0) / 2.0 + more };
+        let middle = if ui.edit { 106.0 + (w - 184.0) / 2.0 } else { let more = (below as u8 + ui.random as u8 + ui.tones as u8) as f32 * 19.0; 47.0 + (w - 129.0) / 2.0 + more };
         for (x, icon, act, name, can) in [(middle - 19.0, Icon::Undo, Act::Undo, "Undo", undo), (middle + 19.0, Icon::Redo, Act::Redo, "Redo", redo)] {
             pen.icon(icon, 21.12, x, y0 + 22.2, ink(if !can { 0.18 } else if over(ui, &act) { 0.9 } else { 0.6 }));
             pen.hit([x - 20.0, y0 + 4.0, 40.0, 40.0], act, name);

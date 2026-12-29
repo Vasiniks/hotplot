@@ -57,6 +57,7 @@ mod fold;
 mod fonts;
 mod longer;
 mod slope;
+mod sound;
 mod stage;
 mod versions;
 mod table;

@@ -93,6 +93,8 @@ enum Finger {
 struct Page {
     g: Graph,
     stage: Stage,
+    /// since its button was pressed for the first time
+    sound: Option<crate::sound::Sound>,
     canvas: HtmlCanvasElement,
     /// Takes the keys. A canvas alone would get neither accents nor the keyboard of a phone
     keys: HtmlTextAreaElement,
@@ -205,7 +207,7 @@ pub async fn start(canvas: HtmlCanvasElement, state: String, options: Option<Str
     let shared = Rc::new_cyclic(|me| {
         let version = desk.doc.version;
         let page = Page {
-            g, stage: Stage::new(desk), keys: keys.clone(), began: Instant::now(), buttons, name: o["name"].as_str().unwrap_or("graph").into(), copied: None, cursor: "", visible: true, fingers: vec![], finger: Finger::None, seen: version,
+            g, stage: Stage::new(desk), sound: None, keys: keys.clone(), began: Instant::now(), buttons, name: o["name"].as_str().unwrap_or("graph").into(), copied: None, cursor: "", visible: true, fingers: vec![], finger: Finger::None, seen: version,
             times: Default::default(), next: Clock::new(me, true, frame), later: Clock::new(me, false, |p| with(p, |p| p.next.set(0))), tells: Clock::new(me, false, told), holds: Clock::new(me, false, |p| with(p, Page::hold)), _listeners: listen(me, &canvas, &keys), size: None, canvas,
         };
         Shared { page: RefCell::new(Some(page)), number: COUNT.replace(COUNT.get() + 1), reopens: Cell::new(false), changed: RefCell::default(), failed: RefCell::default() }
@@ -523,6 +525,24 @@ impl Page {
     fn draw(&mut self) {
         if let Some(took) = self.stage.draw(&mut self.g, false, || {}) {
             self.note(0, took.made);
+        }
+        self.sing();
+    }
+    fn sing(&mut self) {
+        let on = self.stage.desk.panel.ui.tones && !self.stage.desk.panel.ui.muted;
+        if !on && self.sound.is_none() {
+            return;
+        }
+        let now = if on { crate::sound::heard(&mut self.g).into_iter().map(|(i, v)| (self.g.items[i].id.clone(), v)).collect() } else { vec![] };
+        let how = (|| {
+            if self.sound.is_none() {
+                self.sound = Some(crate::sound::Sound::new()?);
+            }
+            self.sound.as_mut().unwrap().play(now)
+        })();
+        if let Err(e) = how {
+            self.stage.say(Some(format!("no sound: {}", text_of(&e)).into()));
+            self.stage.desk.panel.ui.muted = true;
         }
     }
     fn note(&mut self, what: usize, ms: f64) {

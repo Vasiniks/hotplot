@@ -145,6 +145,36 @@ const TESTS = {
     }
   },
 
+  /** tones: silent until their button is pressed, then with the strengths Desmos uses (tools/tones.mjs) */
+  async sound(card) {
+    const e = await open(graph([{ latex: 'g=440' }, { latex: 'v=0.5' }, { latex: '\\operatorname{tone}\\left(g,v\\right)' }, { latex: 'T=\\operatorname{tone}\\left(\\left[200,300\\right],1\\right)', hidden: true }]), { card }), { page } = e;
+    await page.evaluate(() => {
+      window.plays = new Set(); window.contexts = 0;
+      const start = OscillatorNode.prototype.start, stop = OscillatorNode.prototype.stop, connect = AudioNode.prototype.connect;
+      OscillatorNode.prototype.start = function (...a) { plays.add(this); return start.apply(this, a); };
+      OscillatorNode.prototype.stop = function (...a) { plays.delete(this); return stop.apply(this, a); };
+      AudioNode.prototype.connect = function (to, ...a) { this.goes = to; return connect.call(this, to, ...a); };
+      window.AudioContext = class extends AudioContext { constructor(...a) { super(...a); contexts++; } };
+      window.sounds = () => [...plays].map(o => [Math.round(o.frequency.value), +o.goes.gain.value.toFixed(3), +o.goes.goes.gain.value.toFixed(3), +o.goes.goes.goes.gain.value.toFixed(3)]);
+    });
+    const press = what => page.evaluate(s => engine.step(s), JSON.stringify([{ press: what }]));
+    const set = l => page.evaluate(l => { const s = JSON.parse(engine.state()); s.expressions.list.forEach(x => { if (l[x.id]) Object.assign(x, l[x.id]); }); engine.load(JSON.stringify(s)); }, l);
+    const sounds = async (theirs, what) => { await e.rest(300); same(await page.evaluate(() => sounds()), theirs, `tones: ${what}`); };
+    const ids = (await e.state()).expressions.list.map(x => x.id);
+    await sounds([], 'silent at first');
+    same(await page.evaluate(() => contexts), 0, 'tones: and no way to the loudspeaker yet');
+    await press('Unmute all');
+    await sounds([[440, 0.125, 0.5, 1]], 'after its button, what is hidden stays silent');
+    await set({ [ids[0]]: { latex: 'g=550' }, [ids[1]]: { latex: 'v=3' } });
+    await sounds([[550, 0.3, 0.5, 1]], 'other values in the same tone');
+    await press('Unmute');
+    await sounds([[550, 0.3, 0.5, 1], [200, 0.25, 0.5, 1], [300, 0.25, 0.5, 1]], 'a definition with two');
+    await page.screenshot({ path: path.join(out, `sound-${card}.png`) });
+    await press('Mute all');
+    await sounds([], 'silent again');
+    await e.close();
+  },
+
   /** what the page around it calls */
   async calls() {
     const e = await open(CASES.ticker.graph, { expected: /powerPreference|broke it off/ }), { page } = e;

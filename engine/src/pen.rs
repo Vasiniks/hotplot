@@ -74,6 +74,8 @@ pub enum Act {
     DeleteAll,
     /// other random numbers
     Randomize,
+    /// all tones, or none
+    Mute,
     /// the button of a narrow window for the keypad
     Keypad,
     FoldAway,

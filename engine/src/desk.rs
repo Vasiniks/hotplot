@@ -1338,6 +1338,10 @@ impl Desk {
                 let p = self.door(0);
                 self.focus(g, p, At::End);
             }
+            Act::Mute => {
+                ui.muted = !ui.muted;
+                self.panel.all_again();
+            }
             Act::Randomize => {
                 use std::hash::{BuildHasher, RandomState};
                 self.begin(g, "");
