@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { sleep, start } from './browser.mjs';
+import { decode, unzip } from './decode.mjs';
 
 const pictures = process.argv[2] ?? '', only = process.env.ONLY ?? '';
 if (pictures) mkdirSync(pictures, { recursive: true });
@@ -21,6 +22,35 @@ const button = name => page.getByRole('button', { name, exact: true });
 const write = async t => { await b.real().evaluate(t => window.hotplot.write(t), t); };
 const put = async (line, column) => { await b.real().evaluate(([l, c]) => window.hotplot.put(l, c), [line, column]); };
 const engine = () => page.frames().find(x => /engine\.html$/.test(x.url()));
+
+// ---- films: a point at (a+s-3, 2), of a graph 20 wide and 11.25 high
+const moving = (playing = false) => ({ version: 11, graph: { viewport: { xmin: -10, xmax: 10, ymin: -5.625, ymax: 5.625 } }, expressions: {
+  list: [['a=0'], ['s=0', { slider: { hardMin: true, hardMax: true, min: '-5', max: '5', step: '1' } }], ['\\left(a+s-3,2\\right)', { color: '#2d70b3', pointSize: '40' }], ['g_{o}=a\\to a+1']].map(([latex, more], k) => ({ type: 'expression', id: `m${k + 1}`, color: '#c74440', latex, ...more })),
+  ticker: { handlerLatex: 'a\\to a+\\frac{\\operatorname{dt}}{100}', minStepLatex: '10', open: true, playing } } });
+const inEngine = async graph => { await page.evaluate(g => Calc.setState(g), graph); await sleep(600); await button('Engine').click(); await page.waitForFunction(() => document.documentElement.classList.contains('hotplot-running')); };
+const outOfEngine = async () => { await button('Engine').click(); await page.waitForFunction(() => !document.querySelector('.hotplot-engine')); };
+const film = id => engine().locator(`#film-${id}`);
+/** the height goes along with the width until it is written itself: first one, then the other */
+const sized = async (w, h) => { await film('width').fill(String(w)); await film('width').press('Tab'); await film('height').fill(String(h)); await film('height').press('Tab'); };
+const taken = (n, what) => until(() => film('sum').textContent(), new RegExp(`^${n} frames?, `), what);
+const TYPES = { mp4: 'video/mp4', webm: 'video/webm', gif: 'image/gif', apng: 'image/png', webp: 'image/webp', png: 'image/png' };
+const saved = async kind => {
+  await film('kind').selectOption(kind);
+  const [file] = await Promise.all([page.waitForEvent('download', { timeout: 60000 }), film('save').click()]);
+  return { name: file.suggestedFilename(), path: await file.path() };
+};
+const near = (a, b, by, what) => assert.ok(Math.abs(a - b) <= by, `${what}: ${a} instead of ${b}`);
+/** the film as it is written and read again: so many frames, seconds, and where the point is at first and at last */
+const same = async (kind, count, seconds, from, to, [width, height] = [640, 360]) => {
+  const got = await decode(page, (await saved(kind)).path, TYPES[kind]), first = got.places[0], last = got.places.at(-1);
+  assert.deepEqual([got.count, got.width, got.height], [count, width, height], kind);
+  // a GIF counts in hundredths of a second: half of one is as near as it gets
+  near(got.seconds, seconds, kind === 'gif' ? 0.00501 : 0.0021, `${kind}: seconds`);
+  for (const [p, x] of [[first, from], [last, to]]) { near(p[0] * 20 - 10, x, 0.05, `${kind}: x`); near(5.625 - p[1] * 11.25, 2, 0.05, `${kind}: y`); }
+  // no frame twice, none left out
+  got.places.forEach((p, k) => near(p[0] * 20 - 10, from + (to - from) * k / (count - 1), 0.05, `${kind}: frame ${k + 1}`));
+};
+const videos = async () => { await until(() => film('kind').locator('option').first().textContent(), /^MP4/, 'the formats'); await sleep(400); return film('kind').locator('option:enabled').evaluateAll(all => all.map(o => o.value).filter(v => v === 'mp4' || v === 'webm')); };
 
 const tests = {
   async 'code becomes a graph'() {
@@ -254,6 +284,102 @@ const tests = {
     assert.ok(Math.abs(raw.width - 12) < 0.3, `Desmos has it too: ${raw.width}`); assert.equal(raw.image_url, png);
     // the browser says what it refused
     b.log.splice(0, b.log.length, ...b.log.filter(l => !/https:\/\/(ours|closed)\.test\//.test(l)));
+  },
+  async 'a film of the running graph'() {
+    await inEngine(moving());
+    await engine().getByRole('button', { name: 'Video' }).click();
+    assert.equal(await film('from').inputValue(), 'ticks');
+    await film('count').fill('31'); await sized(640, 360); await film('fps').fill('30');
+    await film('range').selectOption('own');
+    for (const [id, v] of Object.entries({ left: -10, right: 10, bottom: -5.625, top: 5.625 })) await film(id).fill(String(v));
+    await film('take').click(); await taken(31, 'the frames');
+    await picture('film light');
+    const can = await videos();
+    assert.ok(can.includes('webm'), 'WebM can be written');
+    if (!can.includes('mp4')) assert.match(await film('why').textContent(), /can’t write MP4.*WebM/);
+    console.log(`     videos written here: ${can.join(', ')}`);
+    // 30 steps of 1/30 s: 10 to the right
+    for (const kind of [...can, 'gif', 'apng', 'webp']) await same(kind, 31, 31 / 30, -3, 7);
+    assert.match((await saved('webm')).name, /^[^|\\/]+\.webm$/);
+    // faster than a GIF can be
+    await film('fps').fill('60'); await film('kind').selectOption('gif'); await film('fps').press('Tab');
+    assert.ok(await film('save').isDisabled()); assert.match(await film('why').textContent(), /at most 50/);
+    // the graph itself knows nothing of it
+    await outOfEngine();
+    assert.equal(await latex('m1'), 'a=0');
+    assert.equal(await page.evaluate(() => Calc.getState().expressions.ticker.playing ?? false), false);
+  },
+  async 'films of a slider and of an action'() {
+    await inEngine(moving());
+    await engine().getByRole('button', { name: 'Video' }).click();
+    await film('from').selectOption('slider');
+    assert.deepEqual(await film('slider').locator('option').allTextContents(), ['a', 's']);
+    await film('slider').selectOption({ label: 's' });
+    assert.deepEqual([await film('a').inputValue(), await film('b').inputValue(), await film('step').inputValue()], ['-5', '5', '1'], 'the slider’s own way');
+    await sized(640, 360); await film('fps').fill('10');
+    await film('take').click(); await taken(11, 'the values of the slider');
+    await same('webp', 11, 1.1, -8, 2);
+    await same('webm', 11, 1.1, -8, 2);
+    await film('clear').click(); assert.ok(await film('taken').isHidden(), 'all are deleted');
+    await film('from').selectOption('action');
+    assert.deepEqual(await film('action').locator('option').allTextContents(), ['go']);
+    await film('count').fill('6'); await film('take').click(); await taken(6, 'the action again and again');
+    await same('apng', 6, 0.6, -3, 2);
+    // one deleted with the keys: the last
+    assert.ok(await film('delete').isEnabled() && await film('clear').isEnabled(), 'before anything was saved'); await film('strip').focus(); await page.keyboard.press('End'); await page.keyboard.press('Delete'); await taken(5, 'one less');
+    await same('gif', 5, 0.5, -3, 1);
+    await outOfEngine();
+    assert.deepEqual([await latex('m1'), await latex('m2')], ['a=0', 's=0']);
+  },
+  async 'frames by hand, larger than the window; until stopped; cancelled'() {
+    const called = await page.evaluate(() => { const was = document.title; document.title = 'Ball: 1/2 | Desmos'; return was; });
+    await inEngine(moving(true));
+    await engine().getByRole('button', { name: 'Video' }).click();
+    assert.equal(await film('name').inputValue(), 'Ball 1 2', 'the title of the graph'); await page.evaluate(t => { document.title = t; }, called);
+    await film('from').selectOption('hand'); await sized(2560, 1440);
+    // the point as it is now is on it: the graph runs on between them
+    await film('take').click(); await taken(1, 'the first'); await sleep(300);
+    await film('take').click(); await taken(2, 'the second');
+    assert.ok(await film('width').isDisabled(), 'all frames have one size');
+    const zip = await saved('zip'), { readFileSync } = await import('node:fs'), files = unzip(readFileSync(zip.path)), names = Object.keys(files);
+    assert.match(names.join(), /^(.+)-0001\.png,\1-0002\.png$/);
+    const two = await Promise.all(names.map(n => decode(page, files[n], 'image/png')));
+    assert.deepEqual([two[0].width, two[0].height], [2560, 1440]);
+    const moved = (two[1].places[0][0] - two[0].places[0][0]) * 20; assert.ok(moved > 1, `the graph went on: ${moved}`);
+    const one = await saved('png'); assert.match(one.name, /\.png$/); assert.deepEqual((await decode(page, one.path, 'image/png')).places, two[1].places, 'the chosen frame');
+    await film('clear').click();
+    // too large for H.264: it says so and offers another
+    await sized(9000, 5000); await film('take').click(); await taken(1, 'a very large one');
+    await until(() => film('why').textContent(), /can’t write MP4/, 'no MP4 in this size'); assert.ok(await film('kind').locator('option[value=mp4]').isDisabled()); assert.notEqual(await film('kind').inputValue(), 'mp4');
+    await film('clear').click();
+    // the ticker, until it is stopped
+    await film('from').selectOption('ticks'); await sized(1280, 720);
+    await film('take').click(); await until(() => film('note').textContent(), /^[2-9]\d frames/, 'frames are counted'); await film('take').click();
+    const n = Number((await until(() => film('sum').textContent(), /^\d+ frames, .*1280 × 720/, 'stopped')).split(' ')[0]); assert.ok(n >= 20, `${n} frames`);
+    await film('kind').selectOption('gif'); await film('fps').fill('30'); await film('fps').press('Tab');
+    await film('save').click(); await film('stop').click(); await film('progress').waitFor({ state: 'hidden' });
+    assert.ok(await film('file').isHidden(), 'nothing was written'); assert.ok(await film('save').isEnabled());
+    // the graph is changed while frames are taken: it ends, what is there stays
+    await film('clear').click(); await film('take').click(); await until(() => film('note').textContent(), /frames/, 'frames again');
+    await write('num z = 4\n'); await until(() => film('note').textContent(), /ended.*taken/, 'why it ended');
+    await until(sync, /1 item in the engine/, 'the changed graph');
+    await outOfEngine();
+  },
+  async 'what the graph costs'() {
+    await inEngine(moving(true));
+    const open = engine().getByRole('button', { name: 'Performance' }), row = async name => (await engine().locator('#numbers tr', { hasText: name }).locator('td').first().textContent());
+    await open.focus(); await page.keyboard.press('Enter'); await sleep(1500);
+    assert.ok(Number(await row('Ticks a second')) > 10, 'it ticks'); assert.ok(Number(await row('Frames a second')) > 10, 'it draws');
+    // the point (the action isn't kept)
+    assert.equal(await row('Items'), '4'); assert.equal(await row('Worked out anew'), '2'); assert.ok(Number(await row('Vertices')) > 50);
+    assert.match(await engine().locator('#numbers-cost').textContent(), /ms a frame/);
+    await picture('numbers light');
+    await page.keyboard.press('Escape'); assert.ok(await engine().locator('#numbers').isHidden());
+    assert.equal(await engine().evaluate(() => document.activeElement.id), 'numbers-button', 'the focus goes back');
+    await f.locator('#look').click(); await until(() => engine().locator('html').getAttribute('data-look'), 'dark', 'the look of the panels');
+    await open.click(); await engine().getByRole('button', { name: 'Video' }).click(); await film('from').selectOption('hand'); await film('take').click(); await taken(1, 'a frame'); await sleep(1200); await picture('panels dark');
+    await f.locator('#look').click();
+    await outOfEngine();
   },
 };
 

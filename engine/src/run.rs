@@ -210,13 +210,15 @@ impl Graph {
         let calls = (std::mem::take(&mut self.depth), std::mem::take(&mut self.too_deep), std::mem::take(&mut self.around), self.waits.take());
         self.reader = self.count;
         self.loop_key = 0;
-        let start = self.watch.then(web_time::Instant::now);
+        let start = self.watch.then(|| (web_time::Instant::now(), std::mem::take(&mut self.inside)));
         let v = self.run(&code, &[]);
         let failed = self.failed.take();
         let def = &mut self.defs[k];
-        if let Some(s) = start {
-            def.spent += s.elapsed().as_nanos() as u64;
+        if let Some((s, before)) = start {
+            let all = s.elapsed().as_nanos() as u64;
+            def.spent += all.saturating_sub(self.inside);
             def.runs += 1;
+            self.inside = before + all;
         }
         let v = if failed.is_some() { Val::undefined(def.ty) } else { v };
         if def.val != v || def.failed != failed {

@@ -214,6 +214,8 @@ pub struct Graph {
     /// milliseconds from which a tick is told about (`--slow`), and those spent on compiling in this one
     pub slow: f64,
     pub compiling: f64,
+    /// while one is measured: nanoseconds of those it had worked out for it
+    pub inside: u64,
 }
 
 /// the formulas an item can have besides its own
@@ -243,7 +245,7 @@ impl Graph {
             size, shown: vec![], kept: HashMap::new(), slowly: HashMap::new(), live: false, tasks: HashMap::new(), busy: HashSet::new(), drawn: HashMap::new(), more: 0.0,
             now: 1, count: 0, reader: 0, reading: vec![], failed: None, slots: Vec::with_capacity(1 << 14), base: 0, ix: 0, loop_key: 0, plain: false, seed: 0, draws: 0,
             depth: 0, too_deep: false, step: crate::run::STEP, around: 0, waits: None, known: HashMap::new(), known_for: 0,
-            acting: false, drawn_slots: vec![], watch: false, slow: 0.0, compiling: 0.0 };
+            acting: false, drawn_slots: vec![], watch: false, slow: 0.0, compiling: 0.0, inside: 0 };
         for b in json["randomSeed"].as_str().unwrap_or("").bytes() {
             g.seed = (g.seed ^ b as u64).wrapping_mul(0x100000001B3);
         }

@@ -9,10 +9,11 @@ const parts = new Map();                                       // licence text -
 const add = (name, text) => parts.set(text, [...(parts.get(text) ?? []), name]);
 const files = folder => readdirSync(folder).filter(f => /^(licen[cs]e|copying|unlicense|notice)/i.test(f) && !/\.(html|rtf)$/i.test(f)).sort();
 
-for (const n of ['monaco-editor', '@fontsource/ibm-plex-mono']) {
+for (const n of ['monaco-editor', '@fontsource/ibm-plex-mono', 'mediabunny', 'gifenc']) {
   const folder = join(here, 'node_modules', n), { version } = JSON.parse(read(join(folder, 'package.json')));
   for (const f of [...files(folder), ...(existsSync(join(folder, 'ThirdPartyNotices.txt')) ? ['ThirdPartyNotices.txt'] : [])]) add(`${n} ${version}`, read(join(folder, f)));
 }
+add('mediabunny: where its source is', 'It is used unchanged (MPL-2.0, below or above); its source: https://github.com/Vanilagy/mediabunny and https://www.npmjs.com/package/mediabunny');
 add('Codicons (the signs of the editor)', 'Copyright (c) Microsoft Corporation. Licensed under CC BY 4.0: https://creativecommons.org/licenses/by/4.0/');
 add('Symbola (signs in formulas)', 'By George Douros. "Fonts in this site are free for any use." Cut to the signs of formulas by the MathQuill project.');
 

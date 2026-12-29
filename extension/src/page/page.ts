@@ -122,15 +122,16 @@ class Page {
   private opened() {
     this.key = address();
     const graph = this.engine && this.fresh ? this.desmos.sleep() : this.last ?? this.desmos.state();
-    if (this.engine && this.fresh) this.engine.say({ type: 'load', graph: this.last = graph });
+    if (this.engine && this.fresh) { this.engine.say({ type: 'load', graph: this.last = graph }); this.engine.say({ type: 'title', title: title() }); }
     this.fresh = false;
-    this.editor?.say({ type: 'opened', key: this.key, title: document.title.split(' | ')[0]!, graph, engine: !!this.engine });
+    this.editor?.say({ type: 'opened', key: this.key, title: title(), graph, engine: !!this.engine });
   }
 
   private moved() {
     if (address() === this.key) return;
     this.key = address();
-    this.editor?.say({ type: 'moved', key: this.key, title: document.title.split(' | ')[0]! });
+    this.editor?.say({ type: 'moved', key: this.key, title: title() });
+    this.engine?.say({ type: 'title', title: title() });
   }
 
   /** the values beside the lines, as often as reading them costs little */
@@ -155,7 +156,7 @@ class Page {
     this.engine = new Frame<ToEngine, FromEngine>(this.base, 'engine.html', 'Hotplot engine', m => this.fromEngine(m));
     this.over.replaceChildren(this.engine.element);
     this.room.append(this.over);
-    this.engine.say({ type: 'start', graph, list: !this.editor });
+    this.engine.say({ type: 'start', graph, list: !this.editor, title: title() });
     this.engineButton.setAttribute('aria-pressed', 'true');
     this.editor?.say({ type: 'engine', on: true });
     this.showValues();
@@ -260,6 +261,7 @@ function button(text: string, title: string, press: () => void) {
   return b;
 }
 
+const title = () => document.title.split(' | ')[0]!;
 /** which graph the page shows: the end of its address, or "new" */
 const address = () => location.pathname.split('/')[2] || 'new';
 

@@ -1,6 +1,6 @@
 //! The commands of the program: see docs/engine.md
 use crate::graph::{Graph, Kind};
-use crate::{desk, maths, play, print, value, versions, window};
+use crate::{desk, maths, play, print, reel, value, versions, window};
 use web_time::Instant;
 
 pub fn main() {
@@ -16,6 +16,7 @@ pub fn main() {
 
 fn command() -> Result<(), String> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let film = film(&mut args)?;
     let mut option = |name: &str| -> Option<String> {
         let i = args.iter().position(|a| a == name)?;
         args.remove(i);
@@ -59,7 +60,7 @@ fn command() -> Result<(), String> {
     let each = args.iter().position(|a| a == "--each").map(|i| args.remove(i)).is_some();
     let partly = args.iter().position(|a| a == "--partly").map(|i| args.remove(i)).is_some();
     let [what, file, rest @ ..] = args.as_slice() else {
-        return Err("write: hotplot-engine run|values|frame|time|draws|smooth graph.json, shot graph.json picture.png, or play|bench graph.json script.json (options in docs/engine.md)".into());
+        return Err("write: hotplot-engine run|values|frame|time|draws|smooth graph.json, shot graph.json picture.png, play|bench graph.json script.json, or film graph.json film.mp4 --ticks 100 (options in docs/engine.md)".into());
     };
     let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     let mut json = serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
@@ -118,6 +119,13 @@ fn command() -> Result<(), String> {
             let script = script(clicks)?;
             window::run(&mut g, &json, window::Options { folder, seconds, script, shot: picture, panel: panel.unwrap_or(true), file: Some(file.into()) }, asked)?;
         }
+        "film" => {
+            let what = film.what.ok_or("film wants --ticks 100, --slider a 0 10 0.1 or --action name 100")?;
+            let file = rest.first().ok_or("film wants a file: film graph.json film.mp4")?;
+            let scale = scale.unwrap_or(1.0);
+            let whole = |v: f64| (v * scale).round() as u32;
+            reel::film(&g, &json, file, reel::Options { folder: &folder, size: (whole(size.0), whole(size.1)), scale, fps: film.fps, range: film.range, what })?;
+        }
         "shot" if panel == Some(true) => window::shot_of_window(&mut g, &json, &folder, rest.first().ok_or("shot wants a file: shot graph.json picture.png")?, window, scale.unwrap_or(1.0), &script(clicks)?)?,
         "shot" => window::shot(&mut g, &folder, rest.first().ok_or("shot wants a file: shot graph.json picture.png")?, scale.unwrap_or(1.0), runs.unwrap_or(0), mouse.as_ref().and_then(|m| m.as_array()).map_or(&[][..], |m| m), areas.is_some())?,
         "smooth" => window::smooth(&mut g, &folder, scale.unwrap_or(1.0), runs.unwrap_or(120), seconds)?,
@@ -142,6 +150,34 @@ fn command() -> Result<(), String> {
         _ => return Err(format!("{what} is no command ({rest:?})")),
     }
     Ok(())
+}
+
+struct Film {
+    what: Option<reel::What>,
+    fps: f64,
+    range: Option<[f64; 4]>,
+}
+/// what is said about a film, taken out of the arguments
+fn film(args: &mut Vec<String>) -> Result<Film, String> {
+    let mut take = |name: &str, count: usize, how: &str| -> Result<Option<Vec<String>>, String> {
+        let Some(i) = args.iter().position(|a| a == name) else { return Ok(None) };
+        if i + count >= args.len() {
+            return Err(format!("{name} is written {name} {how}"));
+        }
+        Ok(Some(args.drain(i..=i + count).skip(1).collect()))
+    };
+    let number = |t: &str| t.parse::<f64>().ok().filter(|v| v.is_finite()).ok_or(format!("{t} is no number"));
+    let count = |t: &str| t.parse::<usize>().map_err(|_| format!("{t} is no number of pictures"));
+    let ticks = take("--ticks", 1, "100")?.map(|t| Ok::<_, String>(reel::What::Ticks(count(&t[0])?))).transpose()?;
+    let slider = take("--slider", 4, "a 0 10 0.1")?.map(|t| Ok::<_, String>(reel::What::Slider { name: t[0].clone(), from: number(&t[1])?, to: number(&t[2])?, by: number(&t[3])? })).transpose()?;
+    let action = take("--action", 2, "name 100")?.map(|t| Ok::<_, String>(reel::What::Action(t[0].clone(), count(&t[1])?))).transpose()?;
+    let fps = take("--fps", 1, "30")?.map_or(Ok(30.0), |t| number(&t[0]))?;
+    let range = take("--range", 4, "left right bottom top")?.map(|t| Ok::<_, String>([number(&t[0])?, number(&t[1])?, number(&t[2])?, number(&t[3])?])).transpose()?;
+    let mut all: Vec<reel::What> = [ticks, slider, action].into_iter().flatten().collect();
+    if all.len() > 1 {
+        return Err("a film is made of ticks, of a slider or of an action, not of several".into());
+    }
+    Ok(Film { what: all.pop(), fps, range })
 }
 
 fn script(file: Option<String>) -> Result<Vec<serde_json::Value>, String> {

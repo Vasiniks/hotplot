@@ -2,6 +2,7 @@
 //! What the mouse and the keys do is `Desk`'s, as in the window; here their events come from the browser, and wishes go to it.
 use crate::desk::{Desk, Want};
 use crate::field::{Key, Mods};
+use crate::film::{self, Film};
 use crate::graph::Graph;
 use crate::panel::{Edit, Focus};
 use crate::pen::{Cursor, Id};
@@ -119,6 +120,10 @@ struct Page {
     holds: Clock,
     _listeners: Vec<Listener>,
     size: Option<(web_sys::ResizeObserver, Closure<dyn FnMut(js_sys::Array)>)>,
+    /// how long reading the graph took, in milliseconds
+    loaded: f64,
+    /// while a film is made: the graph that is shown otherwise lies here, `g` and the stage have the film's. And since when
+    film: Option<(Film, Instant)>,
 }
 impl Drop for Page {
     fn drop(&mut self) {
@@ -187,9 +192,11 @@ pub async fn start(canvas: HtmlCanvasElement, state: String, options: Option<Str
     crate::maths::JOINED.store(o["names"] == "joined", std::sync::atomic::Ordering::Relaxed);
     let scale = window().device_pixel_ratio();
     let (w, h) = size_of(&canvas);
+    let from = Instant::now();
     let mut g = Graph::load(&state, ((w as f64 / scale).max(1.0), (h as f64 / scale).max(1.0))).map_err(error)?;
     let (list, buttons) = (o["list"] != false, o["buttons"] != false);
     let mut desk = Desk::new(&state, &mut g, true);
+    let loaded = from.elapsed().as_secs_f64() * 1e3;
     if !list {
         desk.shows(&mut g, false, buttons);
     }
@@ -208,7 +215,7 @@ pub async fn start(canvas: HtmlCanvasElement, state: String, options: Option<Str
         let version = desk.doc.version;
         let page = Page {
             g, stage: Stage::new(desk), sound: None, keys: keys.clone(), began: Instant::now(), buttons, name: o["name"].as_str().unwrap_or("graph").into(), copied: None, cursor: "", visible: true, fingers: vec![], finger: Finger::None, seen: version,
-            times: Default::default(), next: Clock::new(me, true, frame), later: Clock::new(me, false, |p| with(p, |p| p.next.set(0))), tells: Clock::new(me, false, told), holds: Clock::new(me, false, |p| with(p, Page::hold)), _listeners: listen(me, &canvas, &keys), size: None, canvas,
+            times: Default::default(), next: Clock::new(me, true, frame), later: Clock::new(me, false, |p| with(p, |p| p.next.set(0))), tells: Clock::new(me, false, told), holds: Clock::new(me, false, |p| with(p, Page::hold)), _listeners: listen(me, &canvas, &keys), size: None, canvas, loaded, film: None,
         };
         Shared { page: RefCell::new(Some(page)), number: COUNT.replace(COUNT.get() + 1), reopens: Cell::new(false), changed: RefCell::default(), failed: RefCell::default() }
     });
@@ -473,6 +480,10 @@ fn watch(shared: &Rc<Shared>) -> Result<(), JsValue> {
             let near = size_of(&p.canvas);
             let size = exact.map(|s| (s.inline_size() as u32, s.block_size() as u32)).filter(|s| s.0.abs_diff(near.0) < 3 && s.1.abs_diff(near.1) < 3).unwrap_or(near);
             p.visible = size.0 > 0 && size.1 > 0;
+            // a film keeps its own size; afterwards this one is asked for
+            if p.film.is_some() {
+                return;
+            }
             if !p.visible {
                 p.next.clear();
                 p.later.clear();
@@ -498,6 +509,10 @@ impl Page {
 
     /// so many milliseconds until there is something to do: the browser calls then
     fn go_on(&mut self) {
+        // a film goes on when the page says so
+        if self.film.is_some() {
+            return;
+        }
         let version = self.stage.desk.doc.version;
         if version != self.seen {
             self.seen = version;
@@ -551,9 +566,70 @@ impl Page {
         t.push_front(ms);
     }
     fn state(&mut self) -> String {
-        let mut state = self.stage.desk.state(&self.g);
+        // while a film is made: of the graph, not of the film
+        let mut state = match &mut self.film { Some((f, _)) => f.desk.state(&f.g), None => self.stage.desk.state(&self.g) };
         crate::versions::saved(&mut state);
         state.to_string()
+    }
+
+    // ---------------------------------------------------------------- a film
+
+    /// what is shown gives way to a graph like it, on a canvas of another size
+    fn begin(&mut self, how: &Json) -> Result<(), String> {
+        self.end();
+        let Some(s) = &self.stage.screen else { return Err("The graphics card isn't ready.".into()) };
+        let side = |k: &str| how[k].as_u64().and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
+        let (size, most) = ((side("width"), side("height")), s.gpu.device.limits().max_texture_dimension_2d);
+        if size.0 > most || size.1 > most {
+            return Err(format!("This graphics card draws pictures of up to {most} x {most} pixels."));
+        }
+        let range = how["range"].as_array().filter(|r| r.len() == 4).map(|r| [0, 1, 2, 3].map(|k| r[k].as_f64().unwrap_or(f64::NAN)));
+        let state = self.stage.desk.state(&self.g);
+        let mut film = Film::new(&state, &self.g, size, how["scale"].as_f64().unwrap_or(1.0), range)?;
+        // what can't be had isn't asked for again
+        film.desk.panel.ui.failed.clone_from(&self.stage.desk.panel.ui.failed);
+        for c in [&mut self.next, &mut self.later, &mut self.holds] {
+            c.clear();
+        }
+        self.stage.desk.drop_held(&mut self.g);
+        self.fingers.clear();
+        self.finger = Finger::None;
+        self.change(&mut film);
+        self.stage.fit(&mut self.g, size, self.stage.desk.scale);
+        self.film = Some((film, Instant::now()));
+        for e in [self.canvas.unchecked_ref::<web_sys::Element>(), self.keys.unchecked_ref()] {
+            let _ = e.set_attribute("inert", "");
+        }
+        Ok(())
+    }
+    fn change(&mut self, film: &mut Film) {
+        std::mem::swap(&mut self.g, &mut film.g);
+        self.stage.change(&mut film.desk);
+    }
+    /// one step, and its picture is on the canvas until the page gives way to the browser
+    fn film(&mut self, how: &Json) -> Result<Option<String>, String> {
+        let Some((film, _)) = &mut self.film else { return Err("The film was ended.".into()) };
+        let said = film::step(&mut self.g, &mut self.stage.desk, &mut film.time, how)?;
+        for _ in 0..2 {
+            self.stage.refresh();
+            if self.stage.draw(&mut self.g, false, || {}).is_some_and(|t| t.drawn.is_some()) {
+                return Ok(said);
+            }
+        }
+        Err("The graphics card was lost.".into())
+    }
+    /// everything as it was before the film; no time has passed for it
+    fn end(&mut self) {
+        let Some((mut film, since)) = self.film.take() else { return };
+        self.change(&mut film);
+        self.began += since.elapsed();
+        for e in [self.canvas.unchecked_ref::<web_sys::Element>(), self.keys.unchecked_ref()] {
+            let _ = e.remove_attribute("inert");
+        }
+        self.stage.fit(&mut self.g, size_of(&self.canvas), window().device_pixel_ratio());
+        if self.visible {
+            self.draw();
+        }
     }
 
     // ---------------------------------------------------------------- the mouse, and fingers
@@ -786,6 +862,13 @@ impl Engine {
         with(&self.shared, |p| out = f(p));
         out.map_err(error)
     }
+    /// the same for what changes the graph: a film that is being made ends before
+    fn changing<T>(&self, f: impl FnOnce(&mut Page) -> Result<T, String>) -> Result<T, JsValue> {
+        self.page(|p| {
+            p.end();
+            f(p)
+        })
+    }
     /// the graph as it is now, as JSON for `Calc.setState`: with what was typed, dragged and clicked and what the ticker did
     pub fn state(&self) -> Result<String, JsValue> {
         self.page(|p| Ok(p.state()))
@@ -793,8 +876,10 @@ impl Engine {
     /// another graph
     pub fn load(&self, state: &str) -> Result<(), JsValue> {
         let state = read(state)?;
-        self.page(|p| {
+        self.changing(|p| {
+            let from = Instant::now();
             p.stage.desk.open(&mut p.g, &state)?;
+            p.loaded = from.elapsed().as_secs_f64() * 1e3;
             p.seen = p.stage.desk.doc.version;
             Ok(())
         })
@@ -804,7 +889,7 @@ impl Engine {
         let mut state = json!({ "expressions": { "list": serde_json::from_str::<Vec<Json>>(items).map_err(|e| error(format!("the items: {e}")))? } });
         crate::versions::opened(&mut state);
         let Json::Array(items) = state["expressions"]["list"].take() else { return Ok(()) };
-        self.page(|p| {
+        self.changing(|p| {
             p.stage.desk.replace(&mut p.g, items);
             p.seen = p.stage.desk.doc.version;
             Ok(())
@@ -820,14 +905,14 @@ impl Engine {
     }
     /// the ticker runs or rests
     pub fn set_playing(&self, on: bool) -> Result<(), JsValue> {
-        self.page(|p| {
+        self.changing(|p| {
             if p.stage.desk.panel.ui.playing != on { p.stage.desk.pause(&mut p.g) }
             Ok(())
         })
     }
     /// with the list of the items, or without: what stays then is what the option `buttons` says
     pub fn show_list(&self, yes: bool) -> Result<(), JsValue> {
-        self.page(|p| {
+        self.changing(|p| {
             if p.stage.desk.panel.gone == yes { p.stage.desk.shows(&mut p.g, yes, p.buttons) }
             Ok(())
         })
@@ -842,9 +927,53 @@ impl Engine {
         let all = self.page(|p| {
             let [frame, tick] = [0, 1].map(|k| { let mut t: Vec<f64> = p.times[k].iter().copied().collect(); t.sort_by(f64::total_cmp); [t.get(t.len() / 2).copied().unwrap_or(0.0), t.last().copied().unwrap_or(0.0)] });
             let s = p.stage.screen.as_ref();
-            Ok(json!({ "frame": frame[0], "frameWorst": frame[1], "tick": tick[0], "tickWorst": tick[1], "pictures": s.map(|s| s.pictures()), "playing": p.stage.desk.panel.ui.playing && p.g.ticker.is_some(), "drawnWith": s.map(|s| s.gpu.name.clone()) }).to_string())
+            Ok(json!({ "frame": frame[0], "frameWorst": frame[1], "tick": tick[0], "tickWorst": tick[1], "pictures": s.map(|s| s.pictures().len()), "playing": p.stage.desk.panel.ui.playing && p.g.ticker.is_some(), "drawnWith": s.map(|s| s.gpu.name.clone()) }).to_string())
         })?;
         js_sys::JSON::parse(&all)
+    }
+    /// The costs of the running graph are kept from now on, or no longer: `numbers`
+    pub fn measure(&self, on: bool) -> Result<(), JsValue> {
+        self.page(|p| {
+            if on != p.stage.numbers.is_some() {
+                let g = match &mut p.film { Some((f, _)) => &mut f.g, None => &mut p.g };
+                p.stage.numbers = on.then(|| Box::new(crate::numbers::Numbers::new(g)));
+                if !on { crate::numbers::off(g) }
+            }
+            Ok(())
+        })
+    }
+    /// What the last five seconds cost, as JSON; null without `measure`, or while a film is made. docs/engine.md says what is in it
+    pub fn numbers(&self) -> Result<String, JsValue> {
+        self.page(|p| {
+            let (Some(n), Some(s), None) = (&mut p.stage.numbers, &p.stage.screen, &p.film) else { return Ok("null".into()) };
+            Ok(n.tell(&mut p.g, &p.stage.sheet, s.pictures(), p.loaded).to_string())
+        })
+    }
+
+    /// What a film can be made of, as JSON: { ticker, plays, own, sliders, actions, range, size, most, waits }. `own`: pictures a second at which it runs by itself;
+    /// `size`: of the graph in pixels of the page; `most`: pixels a side can have; `waits`: pictures of the graph haven't come yet
+    pub fn film_things(&self) -> Result<String, JsValue> {
+        self.page(|p| {
+            let mut t = match &mut p.film { Some((f, _)) => film::things(&mut f.g, &f.desk), None => film::things(&mut p.g, &p.stage.desk) };
+            t["most"] = p.stage.screen.as_ref().map(|s| s.gpu.device.limits().max_texture_dimension_2d).into();
+            t["waits"] = p.stage.screen.as_ref().is_some_and(|s| s.waits()).into();
+            Ok(t.to_string())
+        })
+    }
+    /// From here to `film_end` the canvas shows only what `film_step` draws. `how`, as JSON: { width, height, scale: pixels of the film for one of the graph,
+    /// range: [left, right, bottom, top] or null for what is seen now }. The graph itself rests, and is what `state` gives
+    pub fn film_begin(&self, how: &str) -> Result<(), JsValue> {
+        let how: Json = serde_json::from_str(how).map_err(|e| error(format!("the film: {e}")))?;
+        self.page(|p| p.begin(&how))
+    }
+    /// One step (film.rs: `step`) and the picture after it, which can be read from the canvas until the page gives way to the browser. Gives back what is wrong with an action
+    pub fn film_step(&self, how: &str) -> Result<Option<String>, JsValue> {
+        let how: Json = serde_json::from_str(how).map_err(|e| error(format!("the step: {e}")))?;
+        self.page(|p| p.film(&how))
+    }
+    /// everything as it was before the film
+    pub fn film_end(&self) -> Result<(), JsValue> {
+        self.page(|p| { p.end(); Ok(()) })
     }
     /// what of the graph this engine doesn't have, one line for each
     pub fn missing(&self) -> Result<Vec<String>, JsValue> {
@@ -856,14 +985,16 @@ impl Engine {
     /// a formula worked out with the values of now, as JSON: {"type": 1, "value": 5}, `type` as in print.rs
     pub fn value(&self, latex: &str) -> Result<String, JsValue> {
         self.page(|p| {
-            let (v, ty) = p.g.eval(latex)?;
+            // of the graph, not of a film that is being made
+            let g = match &mut p.film { Some((f, _)) => &mut f.g, None => &mut p.g };
+            let (v, ty) = g.eval(latex)?;
             Ok(json!({ "type": crate::print::code_of(ty), "value": crate::print::to_json(&v) }).to_string())
         })
     }
     /// steps of a script (docs/engine.md), all of them at once: for tests
     pub fn step(&self, steps: &str) -> Result<(), JsValue> {
         let steps: Vec<Json> = serde_json::from_str(steps).map_err(|e| error(format!("the steps: {e}")))?;
-        self.page(|p| {
+        self.changing(|p| {
             for s in steps {
                 if p.stage.desk.step(&mut p.g, &s)?.is_none() {
                     crate::play::play(&mut p.g, &Json::from(vec![s]), false, None, None)?;

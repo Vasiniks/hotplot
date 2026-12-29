@@ -275,7 +275,7 @@ impl App<'_> {
         // times are only told with everything there
         let pictures = Pictures::new(self.o.folder.clone(), if self.measuring() { None } else { Some(Arc::new(move || again.request_redraw())) });
         let screen = Screen::new(self.g, &mut self.stage.desk, surface, card, pictures, window.scale_factor());
-        eprintln!("drawing with {}; {} pictures ready in {:.0} ms", screen.gpu.name, screen.pictures(), start.elapsed().as_secs_f64() * 1e3);
+        eprintln!("drawing with {}; {} pictures ready in {:.0} ms", screen.gpu.name, screen.pictures().len(), start.elapsed().as_secs_f64() * 1e3);
         window.set_visible(true);
         (self.stage.screen, self.window) = (Some(screen), Some(window));
         Ok(())
