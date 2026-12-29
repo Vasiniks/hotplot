@@ -13,13 +13,28 @@ pub struct Done {
     pub error: Option<Rc<str>>,
 }
 
+impl Done {
+    /// says whose error it is
+    fn of(self, who: impl FnOnce() -> String) -> Done {
+        Done { error: self.error.map(|e| format!("{} is in error: {e}", who()).into()), ..self }
+    }
+}
+impl crate::graph::Item {
+    /// as a message speaks of it: by its place in the list and its first words
+    fn called(&self, i: usize) -> String {
+        let text = ["latex", "name", "title"].iter().find_map(|k| self.json[*k].as_str()).unwrap_or("").replace("\\left", "").replace("\\right", "");
+        let short: String = text.chars().take(40).collect();
+        format!("item {}{}", i + 1, if text.is_empty() { String::new() } else { format!(" ({short}{})", if short.len() < text.len() { "..." } else { "" }) })
+    }
+}
+
 impl Graph {
     /// one step of the ticker, `dt` milliseconds after the last
     pub fn tick(&mut self, dt: f64) -> Done {
         let Some(t) = self.ticker else { return Done { writes: vec![], error: None } };
         self.now += 1;
         self.set_value(self.dt, Val::Num(crate::print::literal_or_float(dt)), Ty::Num);
-        self.carry_out(t)
+        self.carry_out(t).of(|| "the ticker".into())
     }
 
     /// the time to the next tick on a screen that draws 60 times a second, in whole milliseconds: the picture nearest to the least step
@@ -72,13 +87,14 @@ impl Graph {
         self.set_value(self.index, Val::Num(crate::num::int(index as usize)), Ty::Num);
         let done = self.carry_out(d);
         self.set_value(self.index, Val::Num(crate::num::NAN), Ty::Num);
-        done
+        done.of(|| format!("a click on {}", self.items[i].called(i)))
     }
 
     /// the action an item is
     pub fn run_action(&mut self, d: Name) -> Done {
         self.now += 1;
-        self.carry_out(d)
+        let i = self.defs[d as usize].item;
+        self.carry_out(d).of(|| self.items.get(i).map_or("the action".into(), |x| x.called(i)))
     }
 
     /// the graph as it stands: what was written is in its formulas, as Desmos would save it
@@ -188,7 +204,7 @@ impl Check {
             }
         }
         if let Some(e) = &done.error {
-            self.wrong.push(format!("step {at}: the action is in error: {e}"));
+            self.wrong.push(format!("step {at}: {e}"));
         }
         let theirs: Map<String, Json> = step["writes"].as_object().cloned().unwrap_or_default();
         let mut again = vec![];
@@ -463,5 +479,24 @@ pub fn moved(what: &str, [l, r, b, t]: [f64; 4], size: (f64, f64), part: f64) ->
             Some([x - w * 0.6 * by, x + w * 0.4 * by, y - h * 0.45 * by, y + h * 0.55 * by])
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod why {
+    use super::*;
+    #[test]
+    fn errors_of_actions() {
+        let one = |h: &str, l: &[&str]| {
+            let list: Vec<Json> = l.iter().enumerate().map(|(i, l)| json!({ "type": "expression", "id": i.to_string(), "latex": l })).collect();
+            let mut g = Graph::load(&json!({ "graph": {}, "expressions": { "list": list, "ticker": { "handlerLatex": h } } }), (1000.0, 600.0)).unwrap();
+            g.tick(20.0).error.map_or(String::new(), |e| e.to_string())
+        };
+        assert_eq!(one("b", &["b=a\\to a+c", "a=1"]), "the ticker is in error: Too many variables. Try defining 'c'.");
+        assert_eq!(one("f", &["f\\left(x\\right)=a\\to x", "a=1"]), "the ticker is in error: 'f' is a function. Try using parentheses.");
+        assert_eq!(one("a\\to a+1", &["a=1"]), "");
+        let list = json!([{ "type": "expression", "id": "1", "latex": "a=1" }, { "type": "expression", "id": "2", "latex": "\\left(1,2\\right)", "clickableInfo": { "enabled": true, "latex": "a\\to c" } }]);
+        let mut g = Graph::load(&json!({ "graph": {}, "expressions": { "list": list } }), (1000.0, 600.0)).unwrap();
+        assert_eq!(&*g.click_on(1, 1).error.unwrap(), "a click on item 2 ((1,2)) is in error: Too many variables. Try defining 'c'.");
     }
 }

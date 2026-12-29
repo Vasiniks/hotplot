@@ -384,7 +384,7 @@ impl Graph {
         self.ready(d);
         let Some(code) = self.defs[d as usize].code.clone() else {
             let d = &self.defs[d as usize];
-            return Err(d.error.as_ref().map_or("this action is in error".into(), |e| e.text.as_str().into()));
+            return Err(d.error.as_ref().map_or("it can't be worked out".into(), |e| e.text.as_str().into()));
         };
         self.count += 1;
         let before = (self.reader, self.failed.take(), self.reading.len(), std::mem::replace(&mut self.acting, true));

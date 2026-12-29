@@ -174,7 +174,7 @@ impl Stage {
     /// an action in error writes nothing: told once
     pub fn say(&mut self, error: Option<std::rc::Rc<str>>) {
         if let Some(e) = error.filter(|e| **e != *self.told) {
-            crate::tell(&format!("the action is in error: {e}"));
+            crate::tell(&e);
             self.told = e.to_string();
         }
     }
