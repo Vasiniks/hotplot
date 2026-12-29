@@ -1700,6 +1700,12 @@ mod tests {
             let (mut scene, mut sheet, home) = (Scene::new(&g, (vec![[None; 3]; 1], vec![]), 1.0), Sheet::default(), g.viewport);
             scene.live = true;
             let ink = |s: &Sheet| Inked::new(s, 1.0, size, |_| Some(1.0)).all();
+            // what was begun beside a picture is there before the next one, however slow the machine is
+            let ready = |s: &mut Scene| while s.curves.values().any(|c| c.busy()) && !s.arrived() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            };
+            scene.draw(&mut g, &mut sheet);
+            ready(&mut scene);
             let mut again = 0;
             for k in 0..60 {
                 // 20 pixels for one; 12 pixels in every picture
@@ -1716,6 +1722,7 @@ mod tests {
                 let (a, b) = (ink(&sheet), ink(&right));
                 assert!((a - b).abs() <= b.max(100.0) * 0.03, "{latex}, picture {k}: {a} and {b}");
                 std::thread::sleep(std::time::Duration::from_millis(4));
+                ready(&mut scene);
             }
             assert!(again < 30, "{latex}: worked out {again} times");
         }
