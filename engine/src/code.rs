@@ -466,7 +466,7 @@ impl Compiler<'_> {
     fn op(&mut self, op: Op, a: C, b: C) -> R<C> {
         let op = match (op, a.ty.element(), b.ty.element()) {
             (Op::Cross, Ty::Point, Ty::Point) | (Op::Cross, SPACE, Ty::Num) | (Op::Cross, Ty::Num, SPACE) => return wrong(format!("Cannot take the cross product of {} and {}.", a.ty.text(), b.ty.text())),
-            (Op::Cross, Ty::Thing(Thing::Matrix), Ty::Thing(Thing::Matrix)) => return wrong(format!("Cannot multiply {} by {}.", a.ty.text(), b.ty.text())),
+            (Op::Cross, Ty::Thing(Thing::Matrix), _) | (Op::Cross, _, Ty::Thing(Thing::Matrix)) => return wrong(format!("Cannot multiply {} by {}.", a.ty.text(), b.ty.text())),
             (Op::Cross, SPACE, SPACE) => op,
             (Op::Cross, ..) => Op::Mul,
             _ => op,
@@ -553,6 +553,7 @@ impl Compiler<'_> {
             (Op::Div, MATRIX, Num) => s.hidden(" m/n", MATRIX, p),
             (Op::Pow, MATRIX, Num) => s.hidden(" m^n", MATRIX, p),
             (Op::Mul | Op::Beside, MATRIX, Point) => s.hidden(" m*p", Point, p),
+            (Op::Mul | Op::Beside, MATRIX, SPACE) => s.hidden(" m*s", SPACE, p),
             (Op::Mul | Op::Beside, MATRIX, Polygon) => s.hidden(" m*g", Polygon, p),
             (Op::Add | Op::Sub, ANGLE, ANGLE) | (Op::Mul | Op::Beside, ANGLE, Num) | (Op::Mul | Op::Beside, Num, ANGLE) | (Op::Div, ANGLE, Num) => {
                 let sides = p.map(|q| if q.ty == ANGLE { s.hidden(" degrees", Num, &[q]) } else { q });
@@ -1212,7 +1213,16 @@ impl Compiler<'_> {
             parts = self.alike(parts)?;
         }
         if let Some(p) = parts.iter().find(|p| !storable(p.ty)) {
-            if matches!(parts[0].ty, Ty::Num | Ty::Point | Ty::Thing(Thing::Matrix | Thing::Space)) && matches!(p.ty, Ty::Nums | Ty::Points) {
+            fn literal(a: &Ast) -> bool {
+                match a {
+                    Ast::Num(_) => true,
+                    Ast::Neg(a) => literal(a),
+                    Ast::List(l) | Ast::Group(l) => l.iter().all(literal),
+                    Ast::Matrix(rows) => rows.iter().flatten().all(literal),
+                    _ => false,
+                }
+            }
+            if items.iter().all(literal) && matches!(parts[0].ty, Ty::Num | Ty::Point | Ty::Thing(Thing::Matrix | Thing::Space)) && matches!(p.ty, Ty::Nums | Ty::Points) {
                 return wrong("All elements of a list must have the same type.");
             }
             return wrong(format!("Cannot store {} in a list.", p.ty.text()));
@@ -1238,11 +1248,19 @@ impl Compiler<'_> {
         let test = |a: &Ast| matches!(a, Ast::Compare(..) | Ast::Logic(..) | Ast::Foreign(..)) || matches!(a, Ast::Dot(a) if matches!(**a, Ast::Foreign(..)));
         if !l.ty.is_list() && l.ty != Ty::Empty || l.ty == Ty::Conds {
             let by = match index {
-                [Ast::Compare(..) | Ast::Logic(..)] => "a true/false value",
+                [c @ (Ast::Compare(..) | Ast::Logic(..))] => {
+                    self.condition(c)?;
+                    "a true/false value"
+                }
                 [Ast::Range(Some(_), Some(_))] => "a list of numbers",
                 [Ast::Range(..)] => "a number",
                 [one] => self.expr(one)?.ty.text(),
-                _ => "a list of numbers",
+                [] => return wrong("Square brackets cannot be empty."),
+                [.., Ast::Range(_, None)] => "a number",
+                _ => {
+                    self.list(index)?;
+                    "a list of numbers"
+                }
             };
             return wrong(format!("Cannot index {} with {by}.", l.ty.text()));
         }
@@ -1324,22 +1342,36 @@ impl Compiler<'_> {
         Ok(y)
     }
     /// M[rows;columns]
-    fn cell(&mut self, m: &Ast, rows: &[Ast], columns: &[Ast]) -> R<C> {
-        let m = self.expr(m)?;
+    fn cell(&mut self, matrix: &Ast, rows: &[Ast], columns: &[Ast]) -> R<C> {
+        let m = self.expr(matrix)?;
         if m.ty == Ty::Empty {
             return Ok(m);
         }
         if m.ty.element() != Ty::Thing(Thing::Matrix) {
             return wrong(format!("Cannot index {} with ';'.", m.ty.text()));
         }
-        let mut side = |at: &[Ast]| -> R<C> {
+        let mut side = |at: &[Ast], of: &str| -> R<C> {
+            let mut closed = at.to_vec();
+            if let ([.., Ast::Range(Some(_), to @ None)], false, Some(k)) = (&mut closed[..], m.ty.is_list(), crate::extra::find(of)) {
+                // 2...: to the last one
+                *to = Some(Ast::Fn(Fun::Length, vec![Ast::Extra(k, vec![matrix.clone()])], 0).into());
+                let l = self.list(&closed)?;
+                return Ok(l);
+            }
             Ok(match at {
                 [] => self.node(Node::Val(Val::Nums(Row::new(vec![num::float(f64::INFINITY)]))), Ty::Nums, 0, 0),
                 [one] if !matches!(one, Ast::Range(..)) => self.expr(one)?,
+                [Ast::Range(Some(from), None)] => {
+                    let (from, end) = (self.expr(from)?, self.num(num::float(f64::INFINITY)));
+                    if from.ty != Ty::Num {
+                        return wrong("Ranges must be arithmetic sequences.");
+                    }
+                    self.over(Node::MakeList(Box::new([from.id, end.id])), Ty::Nums, &[from, end], 8)
+                }
                 _ => self.list(at)?,
             })
         };
-        let (r, c) = (side(rows)?, side(columns)?);
+        let (r, c) = (side(rows, "rows")?, side(columns, "columns")?);
         let plain = |t: Ty| matches!(t, Ty::Num | Ty::Nums | Ty::Empty);
         if !plain(r.ty) || !plain(c.ty) {
             return wrong(format!("Cannot index {} with {} and {}.", m.ty.text(), r.ty.text(), c.ty.text()));
@@ -1844,7 +1876,13 @@ impl Compiler<'_> {
             Ast::Op(op, a, b) => {
                 let name = if let Ast::Name(n) = **a { Some(n) } else { None };
                 let whole = matches!(&**b, Ast::Num(n) if n.d == 1.0) || matches!(&**b, Ast::Neg(n) if matches!(**n, Ast::Num(n) if n.d == 1.0));
-                let (mut a, b) = (self.expr(a)?, self.expr(b)?);
+                let first = self.expr(a)?;
+                if let (Op::Pow, Ast::Name(n), Ty::Thing(Thing::Matrix)) = (op, &**b, first.ty.element()) {
+                    if self.g.shown_name(*n) == "T" {
+                        return self.transposed(first); // whatever T is
+                    }
+                }
+                let (mut a, b) = (first, self.expr(b)?);
                 // only a whole number written there keeps a power real
                 if *op == Op::Pow && self.g.names.complex && !whole && b.ty.element() == Ty::Num {
                     a = self.widened(a)?;
@@ -1899,9 +1937,9 @@ impl Compiler<'_> {
             }
             Ast::Group(items) => {
                 let parts = items.iter().map(|x| self.expr(x)).collect::<R<Vec<C>>>()?;
-                if let Some(first) = parts.iter().find(|p| p.ty == Ty::Action) {
-                    if let Some(other) = parts.iter().find(|p| p.ty != Ty::Action) {
-                        return wrong(format!("Cannot combine {} and {}.", first.ty.text(), other.ty.text()));
+                if parts.iter().any(|p| p.ty == Ty::Action) {
+                    if let Some(other) = parts.iter().find(|p| (p.ty == Ty::Action) != (parts[0].ty == Ty::Action)) {
+                        return wrong(format!("Cannot combine {} and {}.", parts[0].ty.text(), other.ty.text()));
                     }
                     // writing a name twice is a mistake also where it is never reached, when the two writes always go together
                     let mut all: Vec<Name> = vec![];
@@ -1987,11 +2025,15 @@ impl Compiler<'_> {
                 if m.ty.element() != Ty::Thing(Thing::Matrix) {
                     return wrong(if m.ty.element() == Ty::Num { self.g.free_text(*t) } else { format!("Cannot raise {} to a number.", m.ty.text()) });
                 }
-                match self.overload("transpose", &[m])? {
-                    Some(y) => Ok(y),
-                    None => wrong(complain("transpose", &[m.ty], false)),
-                }
+                self.transposed(m)
             }
+        }
+    }
+    /// M^T: rows become columns
+    fn transposed(&mut self, m: C) -> R<C> {
+        match self.overload("transpose", &[m])? {
+            Some(y) => Ok(y),
+            None => wrong(complain("transpose", &[m.ty], false)),
         }
     }
 

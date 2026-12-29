@@ -1225,7 +1225,8 @@ impl Graph {
                 if count == 0 {
                     // nothing to add, but as many of it as the body has
                     set(self, float(from), 0);
-                    let n = self.val(c, b.body).len();
+                    let like = self.val(c, b.body);
+                    let n = like.len();
                     let one = if product { ONE } else { ZERO };
                     y = Some(match ty {
                         Ty::Nums => Val::Nums(Row::new(vec![one; n])),
@@ -1234,6 +1235,11 @@ impl Graph {
                         Ty::Thing(crate::value::Thing::Space) => Val::of_space([ZERO; 3]),
                         Ty::Things(crate::value::Thing::Space) => Val::collect(ty.element(), (0..n).map(|_| Val::of_space([ZERO; 3]))),
                         Ty::Thing(crate::value::Thing::Complex) => crate::complex::val((one.v(), 0.0)),
+                        Ty::Thing(crate::value::Thing::Matrix) => {
+                            let m = Rows::of(&like);
+                            let wide = m.wide.max(1);
+                            Rows { wide, cells: (0..m.cells.len()).map(|i| if product && i / wide == i % wide { ONE } else { ZERO }).collect() }.val()
+                        }
                         _ => Val::undefined(ty),
                     });
                 }

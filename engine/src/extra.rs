@@ -298,6 +298,7 @@ all! {
     " m/n" "mn" 2 M |v| things::matrices("m/n", v);
     " m^n" "mn" 2 M |v| things::matrices("m^n", v);
     " m*p" "mp" 2 P |v| things::matrices("m*p", v);
+    " m*s" "ms" 2 SP |v| things::matrices("m*s", v);
     " m*g" "mg" 2 G |v| things::matrices("m*g", v);
     " cell" "mnn" 3 N |v| things::matrices("cell", v);
     " part" "mLL" 3 M |v| things::matrices("part", v);

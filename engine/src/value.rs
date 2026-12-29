@@ -250,6 +250,7 @@ impl Val {
             Ty::Colors => Val::Colors(Rc::default()),
             Ty::Thing(Thing::Complex) => crate::complex::val((f64::NAN, f64::NAN)),
             Ty::Thing(Thing::Space) => Val::of_space([NAN; 3]),
+            Ty::Thing(Thing::Matrix) => Val::Thing(Rc::new(Data::Matrix { wide: 1, cells: vec![NAN] })),
             Ty::Thing(Thing::Tone) => Val::Thing(Rc::new(Data::Facts(Thing::Tone, vec![Fact::One(NAN); 2]))),
             Ty::Thing(_) => Val::Thing(Rc::new(Data::None)),
             Ty::Things(_) => Val::Things(Rc::default()),

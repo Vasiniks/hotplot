@@ -536,6 +536,12 @@ mod tests {
         let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/edges.json").to_string();
         std::thread::Builder::new().stack_size(512 << 20).spawn(|| compare_graphs(file)).unwrap().join().unwrap();
     }
+    /// tests/table.json: every operator and function with every kind of value, and matrices; made with tools/cases.mjs
+    #[test]
+    fn table_as_in_desmos() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/table.json").to_string();
+        std::thread::Builder::new().stack_size(512 << 20).spawn(|| compare_graphs(file)).unwrap().join().unwrap();
+    }
     /// tests/exact.json: definitions, and formulas with what the real Desmos said of them, the same to the last bit: where it counts in
     /// fractions and where in floats
     #[test]

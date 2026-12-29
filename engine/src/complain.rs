@@ -56,7 +56,7 @@ pub fn of_geometry(name: &str, kinds: &[Ty]) -> Option<String> {
     let first = kinds.first().map(|k| k.element());
     let fits = match (*wants, kinds.len()) {
         ("", _) => true,
-        _ if !matches!(name, "line" | "circle" | "angle" | "directedangle" | "coterminal" | "glider") && kinds.iter().any(|k| k.element() == Ty::Thing(crate::value::Thing::Space)) => true,
+        _ if !matches!(name, "area" | "perimeter" | "line" | "circle" | "angle" | "directedangle" | "coterminal" | "glider") && kinds.iter().any(|k| k.element() == Ty::Thing(crate::value::Thing::Space)) => true,
         ("a polygon", 1) => first == Some(Ty::Polygon) || first == Some(Ty::Empty) && matches!(name, "area" | "perimeter"),
         ("a circle or arc" | "a vector", 1) => first == Some(Ty::Empty),
         ("3 points", 3) | ("2 points", 2) => kinds.iter().all(|k| k.element() == Ty::Point),
@@ -66,6 +66,9 @@ pub fn of_geometry(name: &str, kinds: &[Ty]) -> Option<String> {
         ("an object, then a point and a number", 3) => kinds[1].element() == Ty::Point && kinds[2].element() == Ty::Num,
         _ => false,
     };
+    if matches!(name, "area" | "perimeter") && first == Some(Ty::Polygon) && kinds.len() > 1 {
+        return Some(format!("Function '{name}' requires only 1 argument. "));
+    }
     Some(if fits { format!("This calculator does not support the '{name}' function.") } else { format!("Function '{name}' requires {wants}.") })
 }
 /// histogram(L), histogram(L,2) ...: right, if nothing else is in the row
@@ -107,7 +110,7 @@ fn wants(name: &str) -> Wants {
 
 /// functions that name a list as a list; the others say what is in it
 fn whole(name: &str) -> bool {
-    matches!(name, "elementsAt" | "chisqIndependenceExpectedValues" | "length" | "count" | "sort" | "shuffle" | "unique" | "join" | "repeat" | "ttest" | "ztest" | "zproptest" | "poissondist" | "chisqdist" | "geodist" | "discretedist" | "chisqgof"
+    matches!(name, "elementsAt" | "chisqIndependenceExpectedValues" | "length" | "sort" | "shuffle" | "unique" | "join" | "repeat" | "ttest" | "ztest" | "zproptest" | "normaldist" | "binomialdist" | "uniformdist" | "poissondist" | "chisqdist" | "geodist" | "discretedist" | "chisqgof"
         | "pdf" | "cdf" | "rows" | "columns" | "score" | "pleft" | "pright" | "dof" | "estimate" | "stderr" | "conf" | "null" | "upper" | "lower" | "stats" | "real" | "imag" | "conj")
 }
 
@@ -216,6 +219,8 @@ pub fn complain(name: &str, kinds: &[Ty], dot: bool) -> String {
         Wants::OneOrTwo if n == 1 && matches!(name, "binomialdist" | "tone") => few(),
         Wants::Two if n != 2 => two(),
         Wants::TwoUp if n < 2 => two(),
+        Wants::Two if matches!(name, "quartile" | "quantile" | "inversecdf") && kinds[0].is_list() && kinds[0].element() != Ty::Num && kinds[1] == Ty::Num =>
+            format!("Function '{name}' cannot be applied to {} and {}.", kinds[0].text(), kinds[1].text()),
         Wants::Two if two_example == "[1,2,3], 1" =>
             format!("The first argument of '{name}' must be a list.{}", example(name, "[1,2,3], 1")),
         Wants::Two if matches!(name, "cov" | "covp" | "corr" | "spearman") =>
@@ -238,7 +243,7 @@ fn cannot(name: &str, kinds: &[Ty]) -> String {
 
 /// 3.total, (1,2).total
 pub fn cannot_have_dots(k: Ty) -> bool {
-    matches!(k, Ty::Point | Ty::Num)
+    matches!(k, Ty::Point | Ty::Num | Ty::Color | Ty::Action | Ty::Thing(Thing::Space))
 }
 fn behind_a_dot(name: &str, kinds: &[Ty]) -> String {
     if name == "p" {
@@ -251,7 +256,8 @@ fn behind_a_dot(name: &str, kinds: &[Ty]) -> String {
     if !goes_with_a_dot(name) {
         if name == "polygon" {
             return match kinds {
-                [_, _, _] => "Cannot make a polygon from two numbers.".into(),
+                [k, ..] if cannot_have_dots(*k) && *k != Ty::Point => format!("Cannot call '.{name}' on {}.", k.text()),
+                [_, Ty::Num, Ty::Num] => "Cannot make a polygon from two numbers.".into(),
                 [k] if k.element() != Ty::Point => complain(name, kinds, false),
                 [k, _] if !k.is_list() => complain(name, kinds, false),
                 _ => format!("Function '{name}' cannot be called with dot notation."),
@@ -260,6 +266,9 @@ fn behind_a_dot(name: &str, kinds: &[Ty]) -> String {
         return if n == 0 && is_plain(name) { format!("Function '{name}' requires an argument.{}", example(name, "x")) } else {
             format!("Function '{name}' cannot be called with dot notation.")
         };
+    }
+    if name == "mad" && kinds[0] == Ty::Num {
+        return format!("Function '{name}' cannot be called with dot notation.");
     }
     if cannot_have_dots(kinds[0]) && (name != "midpoint" || n == 0) {
         return format!("Cannot call '.{name}' on {}.", kinds[0].text());
@@ -291,6 +300,6 @@ fn behind_a_dot(name: &str, kinds: &[Ty]) -> String {
 }
 
 /// ln, sin, cosh ...
-fn is_plain(name: &str) -> bool {
+pub fn is_plain(name: &str) -> bool {
     matches!(name, "ln" | "log" | "sin" | "cos" | "tan" | "csc" | "sec" | "cot") || name.starts_with("arc") || name.starts_with("ar") || matches!(name, "sinh" | "cosh" | "tanh" | "csch" | "sech" | "coth")
 }

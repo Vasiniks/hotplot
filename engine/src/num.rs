@@ -187,8 +187,8 @@ impl Num {
     }
     pub fn pow(self, b: Num) -> Num {
         let (a, x) = (self.v(), b.v());
-        if x.is_infinite() && a.abs() == 1.0 {
-            return NAN; // as in JavaScript, not as in C
+        if x.is_infinite() && a.abs() == 1.0 || a.is_nan() || x.is_nan() {
+            return self.give(b, f64::NAN); // as in JavaScript, not as in C; and an undefined number to the power 0 stays undefined
         }
         if b.d == 1.0 {
             if self.d != 0.0 && x.abs() <= 1100.0 {
