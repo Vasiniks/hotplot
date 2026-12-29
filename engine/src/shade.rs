@@ -14,17 +14,67 @@ pub const MOST_WRONG: f64 = 0.02;
 /// ... and until the processor's picture is there, of places that are off by some pixels
 pub const MOST_OFF: f64 = 0.1;
 
-/// The function `value` of the place, for a program that knows `number` and `area` (area.wgsl). It reads numbers that may change (`numbers`), so that
-/// it stays the same while a slider moves. None: something in it has no counterpart on the card.
-pub fn source(f: &Flat) -> Option<String> {
+/// Where a formula can be cut in two: the one step that everything behind it needs of what is before it, and which steps hang on the number of the
+/// element. Elements that only differ behind it, as in `f(x, y) > [1...50]`, need the first part once for all of them. None: nowhere.
+fn cut(f: &Flat) -> Option<(u32, Vec<bool>)> {
+    let [out] = f.outs[..] else { return None };
+    let mut own = vec![false; f.ops.len()];
+    let (mut before, mut deep, mut many) = (None, 0, 0);
+    for (i, op) in f.ops.iter().enumerate() {
+        match op {
+            Op::Begin(_) => deep += 1,
+            Op::End(_) => deep -= 1,
+            Op::Var(k) => own[i] = *k >= 2,
+            _ => op.parts(&mut |p| own[i] |= own[p as usize]),
+        }
+        if !own[i] {
+            continue;
+        }
+        many += 1;
+        // in a loop it is worked out with the rest
+        if deep > 0 || many > 40 {
+            return None;
+        }
+        let mut two = false;
+        op.parts(&mut |p| if !own[p as usize] && !leaf(&f.ops[p as usize]) && before.replace(p).is_some_and(|b| b != p) { two = true });
+        if two {
+            return None;
+        }
+    }
+    if f.loops.iter().flat_map(|l| &l.held).any(|h| own[h.0 as usize] || own[h.1 as usize]) {
+        return None;
+    }
+    let at = if own[out as usize] { before? } else { out };
+    (!is_test(f, at)).then_some((at, own))
+}
+/// read again wherever it is needed
+fn leaf(op: &Op) -> bool {
+    matches!(op, Op::Const(_) | Op::Given(_) | Op::Row(_, 0))
+}
+fn is_test(f: &Flat, r: u32) -> bool {
+    matches!(f.ops[r as usize], Op::Test(..) | Op::And(..) | Op::Or(..))
+}
+
+/// a formula as functions of the card
+pub struct Source {
+    pub text: String,
+    /// `common_part` gives the same for all elements
+    pub shares: bool,
+}
+/// The functions `common_part` of the place and `own` of what that gives, for a program that knows `number` and `area` (area.wgsl): one after the other
+/// they are the formula. They read numbers that may change (`numbers`), so that they stay the same while a slider moves. None: something in it has
+/// no counterpart on the card.
+pub fn source(f: &Flat) -> Option<Source> {
     if f.ops.len() > LONGEST || f.work() > MOST_WORK {
         return None;
     }
-    let mut s = String::from("fn value(x0: f32, x1: f32) -> f32 {\n");
-    let test = |r: u32| matches!(f.ops[r as usize], Op::Test(..) | Op::And(..) | Op::Or(..));
+    let mut s = String::new();
+    // where the lines of each step begin
+    let mut lines: Vec<usize> = vec![];
     // how many rounds each open loop has gone through in all, outermost first
     let mut open: Vec<u32> = vec![];
     for (i, op) in f.ops.iter().enumerate() {
+        lines.push(s.len());
         let y = match *op {
             Op::Const(b) => literal(f64::from_bits(b)),
             Op::Given(k) => format!("number(area.base + {k})"),
@@ -135,29 +185,39 @@ pub fn source(f: &Flat) -> Option<String> {
     }
     // a complex value counts only if it is real
     let out = match f.outs[..] {
-        [a] if !test(a) => format!("v{a}"),
+        [a] if !is_test(f, a) => format!("v{a}"),
         [a, b] => format!("select(nan(), v{a}, v{b} == 0.0)"),
         _ => return None,
     };
-    let _ = writeln!(s, "return {out};\n}}");
+    lines.push(s.len());
     // where things stand among the numbers: a function reads these once
     let mut head = String::new();
     let at = f.given.len();
     for t in 0..f.tables.len() {
         let _ = writeln!(head, "let b{t} = area.base + i32(number(area.base + {})); let n{t} = number(area.base + {});", at + 2 * t, at + 2 * t + 1);
     }
+    let tables = head.clone();
     let at = at + 2 * f.tables.len();
     for l in 0..f.loops.len() {
         let _ = writeln!(head, "let m{l} = area.base + i32(number(area.base + {})); let w{l} = i32(number(area.base + {}));", at + 2 * l, at + 2 * l + 1);
     }
-    let body = s.split_once('\n').unwrap().1;
-    Some(format!("fn picked(start: i32, long: f32, at: f32) -> f32 {{\n    if (at >= 0.0 && at < long) {{ return number(start + i32(at)); }}\n    return nan();\n}}\nfn value(x0: f32, x1: f32) -> f32 {{\n{head}{body}"))
+    let cut = cut(f);
+    let (shared, own) = match &cut {
+        None => (format!("{s}return {out};\n"), "return x;\n".to_string()),
+        Some((at, own)) => {
+            let of = |keep: &dyn Fn(usize) -> bool| (0..f.ops.len()).filter(|&i| keep(i)).map(|i| &s[lines[i]..lines[i + 1]]).collect::<String>();
+            let behind = if own[f.outs[0] as usize] { of(&|i| own[i] || leaf(&f.ops[i]) && i != *at as usize) } else { String::new() };
+            (format!("{}return v{at};\n", of(&|i| !own[i])), format!("let v{at} = x;\n{tables}{behind}return {out};\n"))
+        }
+    };
+    let text = format!("fn picked(start: i32, long: f32, at: f32) -> f32 {{\n    if (at >= 0.0 && at < long) {{ return number(start + i32(at)); }}\n    return nan();\n}}\nfn common_part(x0: f32, x1: f32) -> f32 {{\n{head}{shared}}}\nfn own(x: f32) -> f32 {{\n{own}}}\n");
+    Some(Source { text, shares: cut.is_some() })
 }
 fn literal(x: f64) -> String {
     let y = x as f32;
     if y.is_nan() { "nan()".into() } else if y.is_infinite() { if y > 0.0 { "area.odd.y".into() } else { "-area.odd.y".into() } } else { format!("f32({y:?})") }
 }
-/// what `value` reads
+/// what they read
 pub fn numbers(f: &Flat, out: &mut Vec<f32>) {
     let from = out.len();
     out.extend(f.given.iter().map(|x| *x as f32));
@@ -244,14 +304,17 @@ mod tests {
     use serde_json::json;
 
     fn area(lines: &[&str], view: [f64; 4]) -> (Plan, Grid) {
+        layers(lines, view, 1)
+    }
+    fn layers(lines: &[&str], view: [f64; 4], many: usize) -> (Plan, Grid) {
         let list: Vec<_> = lines.iter().enumerate().map(|(i, l)| json!({ "type": "expression", "id": i.to_string(), "latex": l })).collect();
         let mut g = Graph::load(&json!({ "expressions": { "list": list }, "graph": { "viewport": {} } }), (1000.0, 600.0)).unwrap();
-        let (n, _) = g.items[lines.len() - 1].curve.clone().unwrap().parts[0];
+        let (n, _) = g.items[lines.len() - 1].curve.clone().unwrap_or_else(|| panic!("{lines:?} is no area: {:?}", g.says(lines.len() - 1).error)).parts[0];
         let params = g.defs[n as usize].params.clone().unwrap();
         let (code, _) = g.instance(n, &params, &[Ty::Num; 2], &[]).unwrap_or_else(|e| panic!("{}", e.text));
         let code = g.codes[code as usize].clone();
         g.begin_reading();
-        let s = g.stretches(&[code], 2, 1).unwrap();
+        let s = g.stretches(&[code], 2, many).unwrap();
         (Plan::new(s.flat), Grid { from: [view[0], view[3]], unit: [1000.0 / (view[1] - view[0]), 600.0 / (view[3] - view[2])], log: [false; 2] })
     }
     /// near by the card is good enough, deep in it is not
@@ -260,7 +323,7 @@ mod tests {
         let sees = |lines: &[&str], v: [f64; 4]| { let (p, g) = area(lines, v); wrong(&p, 0, Some(true), &g, [1000.0, 600.0])[0] };
         let home = [-10.0, 10.0, -6.0, 6.0];
         for l in [&["\\sin(x^2+y^2)<\\cos(xy)"][..], &["\\sin(20x)\\sin(20y)>0"], &["f(x,y)=\\frac{\\cos(x)}{\\sin(y)}+\\frac{\\sin(x)}{\\cos(x)}", "2f(x,y)<\\sin(x)"], &["\\operatorname{mod}(x,3)>\\operatorname{mod}(y,2)"], &["\\sum_{n=1}^{30}\\frac{\\sin(nx)}{n}>y"]] {
-            crate::areas::check(&source(&area(l, home).0.flat).unwrap());
+            crate::areas::check(&source(&area(l, home).0.flat).unwrap().text);
             assert!(sees(l, home) < MOST_WRONG, "{l:?}: {}", sees(l, home));
         }
         let near = |x: f64, y: f64, w: f64| [x - w, x + w, y - 0.6 * w, y + 0.6 * w];
@@ -279,10 +342,53 @@ mod tests {
     /// other numbers, the same program
     #[test]
     fn a_slider_leaves_the_program() {
-        let of = |k: &str| { let (p, _) = area(&[&format!("k={k}"), "\\sum_{n=1}^{k}\\sin(nx+k)>[1...9][k]y"], [0.0, 1.0, 0.0, 1.0]); let mut n = vec![]; numbers(&p.flat, &mut n); (source(&p.flat).unwrap(), n) };
+        let of = |k: &str| { let (p, _) = area(&[&format!("k={k}"), "\\sum_{n=1}^{k}\\sin(nx+k)>[1...9][k]y"], [0.0, 1.0, 0.0, 1.0]); let mut n = vec![]; numbers(&p.flat, &mut n); (source(&p.flat).unwrap().text, n) };
         let (a, b) = (of("3"), of("5"));
         assert_eq!(a.0, b.0);
         assert_ne!(a.1, b.1);
+    }
+    /// layers of one formula need it once
+    #[test]
+    fn layers_share_a_formula() {
+        let of = |l: &[&str]| { let s = source(&layers(l, [-2.0, 2.0, -1.0, 1.0], 4).0.flat).unwrap(); crate::areas::check(&s.text); s };
+        for l in [&["\\sin(x)y>[1...9]"][..], &["x^2+y^2<[1,4,7,8]^2+1"], &["g(u,v,n)=\\{u^2+v^2>4:n,n=0:0,g(u^2-v^2+x,2uv+y,n-1)\\}", "g(0,0,20)>[1...19]"], &["\\sum_{n=1}^{30}\\sin(nx)+y>[1...4]"]] {
+            let s = of(l);
+            assert!(s.shares, "{l:?}: {}", s.text);
+            let (first, own) = s.text.split_once("fn own").unwrap();
+            assert!(!first.contains("area.element") && own.contains("area.element"), "{l:?}: {}", s.text);
+        }
+        for l in [&["x^2+y^2>[1...9]\\cdot x"][..], &["\\cos(x\\cdot[1...9])\\sin(y)>\\cos(y)"]] {
+            let s = of(l);
+            assert!(!s.shares, "{l:?}: {}", s.text);
+        }
+    }
+    #[test]
+    fn places_in_a_row_are_those_of_the_grid() {
+        for log in [[false; 2], [true, false], [true; 2]] {
+            let g = Grid { from: [0.37, 12.9], unit: [173.3, 91.7], log };
+            let (xs, ys) = (g.row(0, -40, 300), g.row(1, -7, 300));
+            assert!((0..300).all(|k| xs[k as usize] == g.at(k - 40, 0)[0] && ys[k as usize] == g.at(0, k - 7)[1]), "{log:?}");
+        }
+    }
+    /// what the card draws is only worked out again when something it hangs on has changed
+    #[test]
+    fn steps_stay_until_something_changes() {
+        let list: Vec<_> = ["a=1", "b=a+1", "f(u)=bu^2", "f(x)+f(y)>[1...3]", "c=5"].iter().enumerate().map(|(i, l)| json!({ "type": "expression", "id": i.to_string(), "latex": l })).collect();
+        let state = json!({ "expressions": { "list": list }, "graph": { "viewport": {} } });
+        let mut g = Graph::load(&state, (1000.0, 600.0)).unwrap();
+        let value = |m: &crate::curves::Steps| { let mut out = vec![]; let p = m.maker.plan(0); p.all(&mut p.desk(), &[&[1.0], &[2.0], &[0.0]], &mut out); out[0] };
+        let set = |g: &mut Graph, i: usize, x: f64| { let d = g.items[i].def.unwrap(); g.now += 1; g.set_value(d, crate::value::Val::Num(crate::num::float(x)), Ty::Num); };
+        let m = g.steps(3, None).unwrap();
+        assert_eq!((m.many, value(&m)), (3, 9.0));
+        set(&mut g, 4, 7.0);
+        let same = g.steps(3, Some(&m)).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&m.maker, &same.maker), "nothing it reads has changed");
+        // through another definition, inside a function
+        set(&mut g, 0, 2.0);
+        let new = g.steps(3, Some(&same)).unwrap();
+        assert_eq!(value(&new), 14.0);
+        let mut other = Graph::load(&state, (1000.0, 600.0)).unwrap();
+        assert_eq!(value(&other.steps(3, Some(&new)).unwrap()), 9.0, "another graph");
     }
     /// FRACTALS=file cargo test where_fractals_go -- --ignored --nocapture: whether the card gets each one, and why not
     #[test]
@@ -302,7 +408,7 @@ mod tests {
                     break;
                 }
                 let begin = std::time::Instant::now();
-                let Some((m, many)) = g.steps(last, None) else {
+                let Some(crate::curves::Steps { maker: m, many, .. }) = g.steps(last, None) else {
                     said += "no steps";
                     break;
                 };

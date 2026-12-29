@@ -1,5 +1,5 @@
 //! From what a graph shows to triangles: everything a frame needs, in the order it is drawn. Places are in pixels from the upper left.
-use crate::areas::{Area, Looks, Part, Programs};
+use crate::areas::{Area, Looks, Numbers, Part, Programs};
 use crate::live::{MORE, STILL};
 use web_time::Instant;
 use crate::curves::{Drawn, Shape};
@@ -261,6 +261,12 @@ pub struct Scene {
     pub programs: Option<Arc<Programs>>,
     /// bytes that are left on it for areas of this picture
     room: u64,
+    /// where the corners of pixels are for areas on the card, the last ones that were worked out
+    corners: Option<(Grid, Part, Vec<f32>)>,
+    /// milliseconds that went into looking whether the card's numbers are good enough, in this picture
+    checked: f64,
+    /// steps of formulas for areas on the card, of this picture and the last one
+    work: [f64; 2],
     pub exported: Vec<([f64; 4], String)>,
 }
 
@@ -383,10 +389,12 @@ fn faint(c: [f32; 4], opacity: f64) -> [f32; 4] {
     [c[0] * a, c[1] * a, c[2] * a, a]
 }
 
+/// milliseconds in a picture after which no more is looked at of what the card draws well enough, as far as is known
+const CHECKS: f64 = 1.0;
 impl Scene {
     /// `pictures`: for each item the numbers of its pictures
     pub fn new(g: &Graph, (pictures, sizes): (Vec<[Option<usize>; 3]>, Vec<(u32, u32)>), scale: f64) -> Scene {
-        Scene { pictures, sizes, order: g.order(), words: Words::new(), known: vec![], dark: HashMap::new(), look: Look::of(&g.options), sheet: None, placed: HashMap::new(), fill: FillTessellator::new(), stroke: StrokeTessellator::new(), count: 0, scale, marks: Marks::default(), noted: vec![], exports: false, live: false, card: None, programs: None, room: 0, curves: HashMap::new(), exported: vec![] }
+        Scene { pictures, sizes, order: g.order(), words: Words::new(), known: vec![], dark: HashMap::new(), look: Look::of(&g.options), sheet: None, placed: HashMap::new(), fill: FillTessellator::new(), stroke: StrokeTessellator::new(), count: 0, scale, marks: Marks::default(), noted: vec![], exports: false, live: false, card: None, programs: None, room: 0, corners: None, checked: 0.0, work: [0.0; 2], curves: HashMap::new(), exported: vec![] }
     }
 
     /// pictures for a window: they don't wait for curves, and the card draws areas itself
@@ -409,6 +417,8 @@ impl Scene {
         sheet.forms.clear();
         sheet.scale = self.scale;
         self.room = crate::areas::ROOM;
+        self.work = [0.0, self.work[0]];
+        self.checked = 0.0;
         g.live = self.live;
         // milliseconds for curves in this picture
         let mut left = 8.0;
@@ -924,7 +934,7 @@ impl Scene {
         let id = g.items[i].id.clone();
         let mut item = self.curves.remove(&id).unwrap_or_default();
         item.seen = self.count;
-        let on_card = self.on_card(g, i, view, &mut item);
+        let on_card = self.on_card(g, i, view, sheet, &mut item);
         if let Some((areas, wrong)) = on_card.as_ref().filter(|(_, wrong)| wrong[1] <= shade::MOST_OFF) {
             // not quite right: until the processor's picture of this view is whole
             let rough = wrong[0] > shade::MOST_WRONG;
@@ -963,19 +973,20 @@ impl Scene {
         }
     }
     /// What the card has to draw for an area or an equation, and how much of that would be wrong (`shade::wrong`). None: it can't draw it, or not yet.
-    fn on_card(&mut self, g: &mut Graph, i: usize, view: &View, item: &mut crate::live::Item) -> Option<(Vec<Arc<Area>>, [f64; 2])> {
+    fn on_card(&mut self, g: &mut Graph, i: usize, view: &View, sheet: &Sheet, item: &mut crate::live::Item) -> Option<(Vec<Arc<Area>>, [f64; 2])> {
         let programs = self.programs.clone()?;
         let mut card = item.card.take().unwrap_or_default();
-        card.waits = false;
-        let out = self.card_areas(g, i, view, &mut card, &programs);
+        (card.waits, card.unsure) = (false, false);
+        let out = self.card_areas(g, i, view, sheet, &mut card, &programs);
         item.card = Some(card);
         out
     }
-    fn card_areas(&mut self, g: &mut Graph, i: usize, view: &View, card: &mut crate::live::Card, programs: &Arc<Programs>) -> Option<(Vec<Arc<Area>>, [f64; 2])> {
+    fn card_areas(&mut self, g: &mut Graph, i: usize, view: &View, sheet: &Sheet, card: &mut crate::live::Card, programs: &Arc<Programs>) -> Option<(Vec<Arc<Area>>, [f64; 2])> {
         if self.marks.over.is_some_and(|o| o.0 == i) || programs.ready() == Some(false) {
             return None;
         }
-        let (steps, many) = g.steps(i, card.steps.as_ref())?;
+        let made = g.steps(i, card.steps.as_ref())?;
+        let (steps, many) = (made.maker.clone(), made.many);
         if many > crate::areas::MOST {
             return None;
         }
@@ -997,7 +1008,7 @@ impl Scene {
         }
         card.waits |= programs.ready().is_none();
         if card.waits {
-            card.steps = Some(steps);
+            card.steps = Some(made);
             return None;
         }
         let unit = [view.unit / self.scale, view.unit_y / self.scale];
@@ -1008,9 +1019,11 @@ impl Scene {
         }
         // while the paper is dragged more than can be seen is worked out, and only moved then
         card.loose = (moved || card.loose) && card.at.unwrap().1.elapsed() < STILL;
+        let heavy = card.grid != Grid::default() && self.work[1] > programs.budget();
         let away = card.grid.away(under, unit, view.log).unwrap_or_else(|| {
             card.grid = Grid { from: under, unit, log: view.log };
-            (card.part, card.loose) = (None, false);
+            // what takes the card more than one picture is moved until it is done: then more than can be seen has to be there
+            (card.part, card.loose) = (None, heavy);
             [0.0; 2]
         });
         let part = match card.part {
@@ -1021,7 +1034,7 @@ impl Scene {
         if part.cells.iter().any(|&c| c as f64 * self.scale.max(1.0) > programs.widest() as f64) {
             return None;
         }
-        let mut areas = vec![];
+        let (mut areas, mut numbers): (Vec<Arc<Area>>, Vec<Numbers>) = (vec![], vec![]);
         for k in 0..many {
             let (fill, line, wide) = style.each[k];
             let d = Drawn { open: matches!(how, crate::parse::Cmp::Lt | crate::parse::Cmp::Gt), ..Drawn::default() };
@@ -1046,10 +1059,19 @@ impl Scene {
             };
             let mut id = std::hash::DefaultHasher::new();
             (&g.items[i].id, k).hash(&mut id);
-            let a = Area::new(id.finish(), program(k)?, &steps.plan(k).flat, k, matches!(how, crate::parse::Cmp::Lt | crate::parse::Cmp::Le), &card.grid, away, part, card.loose, looks);
-            self.room = self.room.checked_sub(a.room(self.scale))?;
+            let plan = steps.plan(k);
+            if !numbers.last().is_some_and(|n| n.are_of(plan, &card.grid, part)) {
+                numbers.push(card.numbers.iter().find(|n| n.are_of(plan, &card.grid, part)).cloned().unwrap_or_else(|| Numbers::new(plan, &card.grid, part, &mut self.corners)));
+            }
+            let a = Area::new(id.finish(), program(k)?, numbers.last().unwrap(), k, matches!(how, crate::parse::Cmp::Lt | crate::parse::Cmp::Le), away, looks);
+            self.work[0] += a.cost(self.scale);
+            // those that lie on each other are one picture
+            if areas.is_empty() && !matches!(sheet.parts.last(), Some((Paint::Area(_), _))) {
+                self.room = self.room.checked_sub(a.room(self.scale))?;
+            }
             areas.push(Arc::new(a));
         }
+        card.numbers = numbers;
         let size = g.size;
         let here = Grid { from: under, unit, log: view.log };
         let below = (how != crate::parse::Cmp::Eq).then_some(matches!(how, crate::parse::Cmp::Lt | crate::parse::Cmp::Le));
@@ -1059,26 +1081,32 @@ impl Scene {
             let by = v.unit / view.unit;
             moves && v.log == view.log && (0.67..1.5).contains(&by) && ((v.left - view.left) * view.unit).abs() < view.width / 2.0 && ((v.top - view.top) * view.unit_y).abs() < view.height / 2.0
         };
+        // Many of them at the same time would be felt: some of them keep for a few pictures what is known of them.
+        let start = Instant::now();
+        let unsure = std::sync::atomic::AtomicBool::new(false);
+        let late = || { let late = self.checked + start.elapsed().as_secs_f64() * 1e3 > CHECKS; if late { unsure.store(true, std::sync::atomic::Ordering::Relaxed) } late };
         let wrong = crate::crew::all(many, |k| match card.wrong.get(k) {
-            Some((p, v, w)) if Arc::ptr_eq(p, steps.plan(k)) && (v == view || near(v)) => (*v, *w),
+            Some((p, v, w)) if Arc::ptr_eq(p, steps.plan(k)) && (v == view || near(v) || late()) => (*v, *w),
             _ => (*view, shade::wrong(steps.plan(k), k, below, &here, [size.0, size.1])),
         });
+        card.unsure = unsure.into_inner();
+        self.checked += start.elapsed().as_secs_f64() * 1e3;
         card.wrong = wrong.iter().enumerate().map(|(k, (v, w))| (steps.plan(k).clone(), *v, *w)).collect();
-        card.steps = Some(steps);
+        card.steps = Some(made);
         Some((areas, wrong.iter().fold([0.0; 2], |a, (_, w)| [a[0].max(w[0]), a[1].max(w[1])])))
     }
     /// a picture of something that is still being worked out
     pub fn behind(&self) -> bool {
-        self.curves.values().any(|c| c.behind())
+        self.curves.values().any(|c| c.behind() || c.card.as_ref().is_some_and(|c| c.unsure))
     }
     /// milliseconds until a curve has to be looked at again, if any
     pub fn due(&self) -> Option<f64> {
-        self.curves.values().filter_map(|c| if c.busy() || c.card.as_ref().is_some_and(|c| c.waits) { Some(1.0) } else { c.rough().map(|d| d.as_secs_f64() * 1e3) }).min_by(f64::total_cmp)
+        self.curves.values().filter_map(|c| if c.busy() || c.card.as_ref().is_some_and(|c| c.waits || c.unsure) { Some(1.0) } else { c.rough().map(|d| d.as_secs_f64() * 1e3) }).min_by(f64::total_cmp)
     }
     /// something that was worked out beside the pictures is there, or has to be begun
     pub fn arrived(&mut self) -> bool {
         // all of them are asked
-        self.curves.values_mut().fold(false, |any, c| c.arrived() | c.card.as_ref().is_some_and(|c| c.waits) | c.rough().is_some_and(|d| d.is_zero()) | any)
+        self.curves.values_mut().fold(false, |any, c| c.arrived() | c.card.as_ref().is_some_and(|c| c.waits || c.unsure) | c.rough().is_some_and(|d| d.is_zero()) | any)
     }
 
     fn curves(&mut self, g: &mut Graph, i: usize, v: &View, sheet: &mut Sheet, all: &[Drawn]) {

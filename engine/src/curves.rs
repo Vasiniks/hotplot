@@ -260,17 +260,23 @@ impl Graph {
         count.unwrap_or(1)
     }
     /// The steps of an area or an equation in x and y with one condition, and how many elements it has. `before`: what this gave the last time.
-    pub fn steps(&mut self, i: usize, before: Option<&Maker>) -> Option<(Maker, usize)> {
+    pub fn steps(&mut self, i: usize, before: Option<&Steps>) -> Option<Steps> {
         let c = self.items[i].curve.clone()?;
         if c.shape != Shape::Plane || c.parts.len() != 1 {
             return None;
         }
         let fs = self.functions(&c)?;
-        let state = self.begin_reading();
+        // the same functions, and everything they read is as it was: a graph that was opened anew has others
+        if let Some(s) = before {
+            if s.degrees == self.degrees && s.codes.len() == fs.len() && s.codes.iter().zip(&fs).all(|(a, b)| Rc::ptr_eq(a, &b.0)) && !self.changed(&s.used, s.built) {
+                return Some(s.clone());
+            }
+        }
+        let (state, mut used) = (self.begin_reading(), vec![]);
         let many = self.how_many(&fs, 2);
-        let maker = self.maker(&fs, 2, many, before.map_or(&[][..], |m| &m.plans));
-        self.end_reading(state, &mut vec![]);
-        Some((maker?, many))
+        let maker = self.maker(&fs, 2, many, before.map_or(&[][..], |s| &s.maker.plans));
+        self.end_reading(state, &mut used);
+        Some(Steps { maker: Arc::new(maker?), many, codes: fs.into_iter().map(|f| f.0).collect(), used: used.into(), built: self.now, degrees: self.degrees })
     }
     /// what has to be done for the curves of an item, everything that hangs on other items worked out; `more`: also so many pixels out of sight
     fn to_trace(&mut self, i: usize, used: &mut Vec<u32>, more: f64) -> Option<Task> {
@@ -443,6 +449,16 @@ pub struct Maker {
     plans: Vec<Arc<Plan>>,
     /// the first element of each
     from: Vec<usize>,
+}
+/// the steps of an item for so many elements, and what they were made of
+#[derive(Clone)]
+pub struct Steps {
+    pub maker: Arc<Maker>,
+    pub many: usize,
+    codes: Rc<[Rc<Code>]>,
+    used: Rc<[u32]>,
+    built: u64,
+    degrees: bool,
 }
 impl Maker {
     pub fn plan(&self, k: usize) -> &Arc<Plan> {

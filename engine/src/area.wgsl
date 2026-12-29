@@ -298,11 +298,21 @@ fn inside(p: vec2f) -> bool {
     return select(!above, above, side * same > 0.0);
 }
 
-// a finished picture, moved by whole pixels
+// A finished picture once more: moved by whole pixels (mode 0), or, until the next one is ready, to wherever the paper is now. `offset` is where the
+// graph begins on it, and `dash` how many of its pixels one of the screen is.
 @group(0) @binding(5) var finished: texture_2d<f32>;
+fn there(p: vec2i) -> vec4f {
+    // a little beyond its edge that goes on, until there is more
+    return textureLoad(finished, clamp(p, vec2i(0), vec2i(textureDimensions(finished)) - 1), 0);
+}
 @fragment
 fn again(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    return textureLoad(finished, vec2i(position.xy - vec2f(area.odd.w, 0.0) + area.offset), 0);
+    let p = (position.xy - vec2f(area.odd.w, 0.0)) * area.dash + area.offset;
+    if (area.mode == 0) { return there(vec2i(floor(p))); }
+    let corner = floor(p - 0.5);
+    let part = p - 0.5 - corner;
+    let c = vec2i(corner);
+    return mix(mix(there(c), there(c + vec2i(1, 0)), part.x), mix(there(c + vec2i(0, 1)), there(c + vec2i(1, 1)), part.x), part.y);
 }
 
 @fragment

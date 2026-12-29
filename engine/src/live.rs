@@ -1,7 +1,7 @@
 //! Curves and areas in a window: a picture never waits for them. What they look like is worked out beside it, by other threads or (in a web page)
 //! a few milliseconds in every picture, and until that is done the last one is drawn moved and scaled as the paper is.
-use crate::areas::{Area, Part, Program};
-use crate::curves::{Drawn, Kept, Maker, Task};
+use crate::areas::{Area, Numbers, Part, Program};
+use crate::curves::{Drawn, Kept, Steps, Task};
 use crate::flat::Plan;
 use crate::frame::{Shown, What};
 use crate::graph::Graph;
@@ -91,7 +91,7 @@ pub struct Item {
 
 /// an item that the card draws: here its form is only worked out for the mouse, once nothing about it changes anymore
 pub struct Card {
-    pub steps: Option<Maker>,
+    pub steps: Option<Steps>,
     /// for each program the steps it was made of; None: they have no such form
     pub programs: Vec<(Arc<Plan>, Option<Arc<Program>>)>,
     pub grid: Grid,
@@ -100,12 +100,15 @@ pub struct Card {
     pub wrong: Vec<(Arc<Plan>, View, [f64; 2])>,
     /// the part of the grid that is worked out, for each element where its dashes begin, and whether that is for a paper that moves
     pub part: Option<Part>,
+    pub numbers: Vec<Numbers>,
     pub sights: Vec<[f64; 4]>,
     pub loose: bool,
     /// the paper as it was in the last picture, and when it moved
     pub at: Option<(View, Instant)>,
     /// a program is still being made
     pub waits: bool,
+    /// whether its numbers are good enough here still has to be looked at
+    pub unsure: bool,
     /// it is drawn by the card now, and since when it looks like this
     pub draws: bool,
     /// ... but not quite right: the processor's picture will take its place
@@ -115,7 +118,7 @@ pub struct Card {
 }
 impl Default for Card {
     fn default() -> Card {
-        Card { steps: None, programs: vec![], grid: Grid::default(), areas: vec![], wrong: vec![], part: None, sights: vec![], loose: false, at: None, waits: false, draws: false, rough: false, since: Instant::now(), known: false }
+        Card { steps: None, programs: vec![], grid: Grid::default(), areas: vec![], wrong: vec![], part: None, numbers: vec![], sights: vec![], loose: false, at: None, waits: false, unsure: false, draws: false, rough: false, since: Instant::now(), known: false }
     }
 }
 

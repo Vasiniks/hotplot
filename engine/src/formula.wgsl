@@ -1,4 +1,5 @@
-// The value of a formula at the corners of pixels (mode 0), then the crossings of each pixel from them (mode 1). Behind it stands `value`.
+// The value of a formula at the corners of pixels (mode 0), then the crossings of each pixel from them (mode 1). Behind it stand `common_part` and
+// `own`: mode 0 keeps what the first gives, which may be the same for several layers.
 
 // Whether a comparison or a function may see undefined numbers as something else is up to the card: here they are looked at first.
 fn less(a: f32, b: f32) -> bool { return !undefined(a) && !undefined(b) && a < b; }
@@ -97,7 +98,7 @@ fn state(x: f32) -> u32 {
 }
 fn corner(p: vec2i) -> f32 {
     if (any(p >= area.cells)) { return nan(); }
-    return bitcast<f32>(textureLoad(first, p, 0).x);
+    return own(bitcast<f32>(textureLoad(first, p, 0).x)) * area.turn;
 }
 fn guess(s: vec2f, v: vec2f) -> f32 {
     let m = s.x + (s.y - s.x) * (v.x / (v.x - v.y));
@@ -130,7 +131,7 @@ fn formula(@builtin(position) position: vec4f) -> @location(0) u32 {
         out |= ((right | below | across) & 2u) | ((right & 1u) << 29u) | ((below & 1u) << 30u) | ((across & 1u) << 31u);
         b = vec2f(number(min(c.x + 1, area.cells.x - 1)), number(area.cells.x + min(c.y + 1, area.cells.y - 1)));
     }
-    // `value` stands only once in here: a long formula takes long to be made ready for the card
+    // `common_part` stands only once in here: a long formula takes long to be made ready for the card
     for (var n = 0; n < 22; n++) {
         var at = a;
         var t = 0.0;
@@ -153,8 +154,9 @@ fn formula(@builtin(position) position: vec4f) -> @location(0) u32 {
             t = select((s.x + s.y) / 2.0, guess(s, v), step < 2);
             at = mix(a, b, t * vec2f(f32(way != 1), f32(way != 0)));
         }
-        let x = value(at.x, at.y) * area.turn;
-        if (area.mode == 0) { return bitcast<u32>(x); }
+        let raw = common_part(at.x, at.y);
+        if (area.mode == 0) { return bitcast<u32>(raw); }
+        let x = own(raw) * area.turn;
         var jump = undefined(x);
         if (!jump) {
             if ((x >= 0.0) == (v0 >= 0.0)) { s.x = t; v.x = x; } else { s.y = t; v.y = x; }
