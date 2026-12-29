@@ -47,7 +47,7 @@ impl Place {
     }
     /// text as it is, not a formula
     pub fn plain(&self) -> bool {
-        matches!(&*self.path, "text" | "title" | "name" | "label" | "clickableInfo/description" | "graph/xAxisLabel" | "graph/yAxisLabel" | "randomSeed")
+        matches!(&*self.path, "text" | "title" | "name" | "label" | "description" | "clickableInfo/description" | "graph/xAxisLabel" | "graph/yAxisLabel" | "randomSeed")
     }
 }
 
@@ -112,6 +112,8 @@ pub enum Act {
     PutAll(Id, Vec<(&'static str, Json)>),
     ZoomFit(Id),
     Regression(Id),
+    /// a picture that can be moved, or no longer
+    Draggable(Id),
     PlotResiduals(Id),
     /// the paper shows what is left over
     FitResiduals(Id),
@@ -147,6 +149,10 @@ pub enum Act {
     Found(Id),
     CloseSearch,
     Keys,
+    /// the word "index" goes into what a click does
+    Index(Id),
+    /// another picture for a state of this one: "hoveredImage"
+    State(Id, &'static str),
 }
 
 impl Act {
@@ -155,7 +161,7 @@ impl Act {
         use Act::*;
         match self {
             Warning(i) | Wrong(i, _) | Diagram(i) | Row(i) | Grip(i) | Icon(i, _) | Caret(i) | Delete(i) | Duplicate(i) | MakeTable(i) | Picture(i) | Track(i, ..) | Knob(i, ..) | Play(i) | Modes(i) | Faster(i, _) | Limits(i) | AddSlider(i, _) | Run(i) | Put(i, ..)
-            | PutAll(i, _) | ZoomFit(i) | Regression(i) | PlotResiduals(i) | FitResiduals(i) | Export(i, _) | Numbers(i, _) | Edit(i) | Fitting(i, _) | Fitted(i, _) | Column(i, _) | MoreValues(i) | Found(i) => Some(i),
+            | PutAll(i, _) | ZoomFit(i) | Regression(i) | Draggable(i) | PlotResiduals(i) | FitResiduals(i) | Export(i, _) | Numbers(i, _) | Edit(i) | Fitting(i, _) | Fitted(i, _) | Column(i, _) | MoreValues(i) | Found(i) | Index(i) | State(i, _) => Some(i),
             _ => None,
         }
     }
@@ -186,6 +192,8 @@ pub struct Hit {
     pub cursor: Cursor,
     /// shown when the mouse rests here
     pub tip: &'static str,
+    /// of buttons of which one is chosen: how many they are, how many stand in a line, and whether it is this one
+    pub one: Option<(usize, usize, bool)>,
 }
 impl Hit {
     pub fn has(&self, x: f32, y: f32) -> bool {
@@ -203,9 +211,24 @@ pub struct Pen<'a> {
     pub frames: Vec<(usize, Option<Rect>)>,
 }
 
+/// how high a line of plain letters is where nothing else is said: as high as the letters, in whole pixels of the screen
+pub fn lines(size: f32) -> f32 {
+    let s = maths::SCREEN.get();
+    [0.90527, 0.21191, 0.03271].map(|k: f32| (k * size * s).round()).iter().sum::<f32>() / s
+}
+
+/// how much higher than its foot the middle of a sign is
+pub fn half_sign(size: f32) -> f32 {
+    let s = maths::SCREEN.get();
+    ((0.9375 * size * s).round() - (0.0625 * size * s).round()) / 2.0 / s
+}
+
 /// where the foot of plain letters stands in a line so high
 pub fn foot(high: f32, size: f32) -> f32 {
-    (high - 1.1175 * size) / 2.0 + 0.9053 * size
+    // as a browser does it: how far letters go up and down is whole pixels of the screen, and so is the room above
+    let s = maths::SCREEN.get();
+    let (up, down) = ((0.9053 * size * s).round(), (0.2119 * size * s).round());
+    (((high * s - up - down) / 2.0).floor() + up) / s
 }
 
 impl<'a> Pen<'a> {
@@ -217,13 +240,17 @@ impl<'a> Pen<'a> {
     }
     /// as triangles; `s`: pixels of the screen for one of ours
     pub fn draw(self, s: f32, out: &mut Vec<Vertex>) -> Vec<Hit> {
+        self.draw_at(s, 0.0, out)
+    }
+    /// the same, so many pixels of the screen lower
+    pub fn draw_at(self, s: f32, lower: f32, out: &mut Vec<Vertex>) -> Vec<Hit> {
         let mut from = 0;
         let mut frame: Option<Rect> = None;
         for (to, next) in self.frames.iter().copied().chain([(self.marks.len(), None)]) {
             let start = out.len();
-            self.g.put(&self.marks[from..to], s, 0.0, 0.0, out);
+            self.g.put(&self.marks[from..to], s, 0.0, lower, out);
             if let Some([x, y, w, h]) = frame {
-                boxes::clip(out, start, [x * s, y * s, (x + w) * s, (y + h) * s].map(f32::round));
+                boxes::clip(out, start, [x * s, y * s + lower, (x + w) * s, (y + h) * s + lower].map(f32::round));
             }
             (from, frame) = (to, next);
         }
@@ -274,6 +301,12 @@ impl<'a> Pen<'a> {
     }
     pub fn disc(&mut self, x: f32, y: f32, r: f32, color: Color) {
         self.round([x - r, y - r, 2.0 * r, 2.0 * r], r, color);
+    }
+    /// the shadow inside the edge of a round picture
+    pub fn dent(&mut self, x: f32, y: f32) {
+        for (k, dark) in [0.297, 0.174, 0.081, 0.031].into_iter().enumerate() {
+            self.ring(x, y, 14.5 - k as f32, 1.0, ink(dark));
+        }
     }
     pub fn ring(&mut self, x: f32, y: f32, r: f32, line: f32, color: Color) {
         self.rim([x - r, y - r, 2.0 * r, 2.0 * r], [r; 4], line, color);
@@ -348,6 +381,11 @@ impl<'a> Pen<'a> {
         maths::PLAIN.set(false);
         l
     }
+    /// how high a formula will be, and how far below its top it stands
+    pub fn stands(&mut self, latex: &str, size: f32) -> (f32, f32) {
+        let set = Field::new(latex).lay(self.g, size, BLACK, f32::MAX, false).set;
+        (set.height, set.foot)
+    }
     /// how wide and high a formula will be
     pub fn measure(&mut self, latex: &str, size: f32) -> (f32, f32) {
         let set = self.still(latex, size, BLACK, f32::MAX);
@@ -365,7 +403,10 @@ impl<'a> Pen<'a> {
             Act::Matrix(..) => Cursor::Move,
             _ => Cursor::Hand,
         };
-        self.hits.push(Hit { at, act, name: name.into(), cursor, tip: "" });
+        self.hits.push(Hit { at, act, name: name.into(), cursor, tip: "", one: None });
+    }
+    pub fn one_of(&mut self, all: usize, line: usize, chosen: bool) {
+        if let Some(h) = self.hits.last_mut() { h.one = Some((all, line, chosen)) }
     }
     pub fn tip(&mut self, tip: &'static str) {
         if let Some(h) = self.hits.last_mut() {
@@ -387,18 +428,18 @@ impl<'a> Pen<'a> {
         self.round(at, 3.0, if hover { rgb(36, 90, 176) } else { BLUE });
     }
     /// the switch at the right of a menu's title: 40 x 24
-    pub fn switch(&mut self, x: f32, y: f32, on: bool) {
+    pub fn switch(&mut self, x: f32, y: f32, on: bool, over: bool) {
         self.round([x + 5.0, y + 7.0, 30.0, 10.0], 5.0, grey(221));
         let knob = x + if on { 17.0 } else { 5.0 };
         self.shadow([knob, y + 5.0, 18.0, 18.0], 9.0, 2.0, ink(0.2));
         self.shadow([knob, y + 3.0, 18.0, 18.0], 9.0, 3.0, ink(0.2));
-        self.disc(knob + 9.0, y + 12.0, 9.0, grey(if on { 102 } else { 245 }));
+        self.disc(knob + 9.0, y + 12.0, 9.0, grey(match (on, over) { (true, false) => 102, (true, true) => 85, (false, false) => 245, _ => 238 }));
     }
     /// a box to tick, so wide
     pub fn check(&mut self, x: f32, y: f32, w: f32, on: bool) {
         self.rim([x, y, w, w], [3.0; 4], 1.0, grey(187));
         if on {
-            self.icon(crate::glyphs::Icon::Check, w * 1.046, x + w * 0.105 + w * 0.523, y - w * 0.157 + w * 0.523, BLUE);
+            self.icon(crate::glyphs::Icon::Check, w * 1.046, x + w * 0.105 + w * 0.523 + 0.9, y - w * 0.157 + w * 0.523 + 0.9, BLUE);
         }
     }
     /// the box a menu lies in, with its arrow pointing left at `arrow` (below its top), or up at `arrow` (from its left)
@@ -417,11 +458,11 @@ impl<'a> Pen<'a> {
                 }
             }
             Some((false, t)) => {
-                for k in 0..12 {
+                for k in 0..8 {
                     let k = k as f32;
-                    self.rect([x + t - 12.0 + k, y - k, 24.0 - 2.0 * k, 1.0], WHITE);
-                    self.rect([x + t - 12.0 + k, y - k - 1.0, 1.0, 1.0], grey(187));
-                    self.rect([x + t + 11.0 - k, y - k - 1.0, 1.0, 1.0], grey(187));
+                    self.rect([x + t - 8.0 + k, y - k, 16.0 - 2.0 * k, 1.0], WHITE);
+                    self.rect([x + t - 8.0 + k, y - k - 1.0, 1.0, 1.0], grey(187));
+                    self.rect([x + t + 7.0 - k, y - k - 1.0, 1.0, 1.0], grey(187));
                 }
             }
             None => {}

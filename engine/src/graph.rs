@@ -597,9 +597,8 @@ impl Graph {
                 None => Ok(Some(Ast::Num(crate::num::float(or)))),
             }
         };
-        let least = read("min", s["hardMin"] == true, -10.0)?;
-        let most = read("max", s["hardMax"] == true, 10.0)?;
-        let step = read("step", s["step"].as_str().is_some_and(|x| !x.trim().is_empty()), 0.0)?; // (-1 is as good as 1)
+        // (with a limit nobody can read the number is what is written)
+        let (Ok(least), Ok(most), Ok(step)) = (read("min", s["hardMin"] == true, -10.0), read("max", s["hardMax"] == true, 10.0), read("step", s["step"].as_str().is_some_and(|x| !x.trim().is_empty()), 0.0)) else { return Ok(ast) };
         if least.is_none() && most.is_none() && step.is_none() {
             return Ok(ast);
         }

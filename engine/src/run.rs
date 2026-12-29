@@ -648,6 +648,9 @@ impl Graph {
             Node::Fitted(d, k, name) => self.fitted_value(*d, *k, *name).num(),
             Node::Slider(p) => {
                 let [Some(v), least, most, step] = p.map(|x| x.map(|x| self.num(c, x))) else { return NAN };
+                if [least, most, step].iter().flatten().any(|x| x.v().is_nan()) {
+                    return v;
+                }
                 let [least, most, step] = [least, most, step].map(|x| x.filter(|x| x.v().is_finite()));
                 Self::slide(v, least, most, step)
             }
@@ -665,6 +668,7 @@ impl Graph {
             v = v.sub(from).div(s).round().mul(s).add(from);
         }
         match (least, most) {
+            // (the wrong way round: the least counts; the list says what is wrong)
             (Some(a), Some(b)) if a.v() > b.v() => a,
             (Some(a), _) if v.v() < a.v() => a,
             (_, Some(b)) if v.v() > b.v() => b,

@@ -62,14 +62,14 @@ export async function turn() {
   }
 }
 
-/** `scale`: as on a screen that is enlarged so much */
-export async function start({ width = 1000, height = 600, scale = 1, options = {} } = {}) {
+/** `scale`: as on a screen that is enlarged so much; `real`: the browser itself is, as with its zoom (else that is emulated, and boxes lie on whole pixels of the page and not of the screen) */
+export async function start({ width = 1000, height = 600, scale = 1, real = false, options = {} } = {}) {
   mayRun();
   const free = await turn();
   const file = await api();
   const { chromium } = playwright();
-  const browser = await chromium.launch({ headless: true });
-  const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: scale });
+  const browser = await chromium.launch({ headless: true, args: real ? [`--force-device-scale-factor=${scale}`, `--window-size=${width},${height}`] : [] });
+  const page = await browser.newPage(real ? { viewport: null } : { viewport: { width, height }, deviceScaleFactor: scale });
   const log = [];
   page.on('pageerror', e => log.push(e.message));
   await page.route('**/api/v1.13/calculator.js*', r => r.fulfill({ path: file, contentType: 'application/javascript' }));

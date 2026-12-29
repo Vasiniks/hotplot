@@ -117,8 +117,8 @@ impl Row<'_, '_> {
     /// the title of a part that can be opened
     fn fold(&mut self, title: &str, x: f32, y: f32, open: bool, act: Act) {
         let c = if self.over(&act) { ink(0.75) } else { TITLE };
-        if open { self.pen.icon(Icon::CaretDown, 12.8, x + 6.4, y + 7.7, TITLE) } else { self.pen.icon(Icon::CaretRight, 12.8, x + 6.4, y + 7.7, grey(187)) }
-        let to = self.pen.line(title, 16.0, c, x + 15.0, y - 0.7, 18.0);
+        if open { self.pen.icon(Icon::CaretDown, 12.8, x + 6.4, y + 7.7, TITLE) } else { self.pen.icon(Icon::CaretRight, 12.8, x + 5.4, y + 9.2, grey(187)) }
+        let to = self.pen.line(title, 16.0, c, x + 15.0, y - 0.2, 18.0);
         self.pen.hit([x, y, to - x, 18.0], act, title);
     }
     fn capitals(&mut self, text: &str, size: f32, x: f32, y: f32) {
@@ -132,7 +132,7 @@ impl Row<'_, '_> {
         let place = Place { id: self.id.clone(), path: path.into() };
         let w = small(&mut self.pen, self.ui, place, &latex, or, SMALL, x, y, 37.0, 24.2, name);
         if bad {
-            self.pen.rect([x, y + 22.2, w, 2.0], rgb(224, 61, 56));
+            self.pen.rect([x + 1.0, y + 22.2, w - 2.0, 2.0], crate::rows::WRONG);
         }
         w
     }
@@ -186,10 +186,10 @@ impl Row<'_, '_> {
         for (k, (name, usual)) in all.iter().enumerate() {
             x = self.pen.line(name, 12.8, TITLE, x, b - 9.0, 15.0);
             if let Some(v) = usual {
-                x = self.pen.line(&format!(" = {v}"), 12.8, ink(SOFT), x, b - 9.0, 15.0);
+                x = self.pen.line(&format!(" = {v}"), 12.8, ink(SOFT), x + 0.27, b - 9.0, 15.0);
             }
             if k + 1 < all.len() {
-                x = self.pen.line(", ", 12.8, TITLE, x, b - 9.0, 15.0) + 3.0 - 3.5;
+                x = self.pen.line(", ", 12.8, TITLE, x, b - 9.0, 15.0) + 1.44;
             }
         }
         !all.is_empty()
@@ -250,7 +250,7 @@ impl Row<'_, '_> {
                 let on = open(self, "confidence");
                 let act = self.put_part("inference/confidence/show", if on { Json::Null } else { json!(true) });
                 self.fold("Confidence Interval", left, y, on, act);
-                y += 18.0;
+                y += crate::pen::lines(16.0);
                 if on {
                     let from = y;
                     self.pen.line("Confidence level:", 14.4, ink(SOFT), left + 17.0, y + 4.0, 16.0);
@@ -269,7 +269,7 @@ impl Row<'_, '_> {
                 let on = open(self, "significance");
                 let act = self.put_part("inference/significance/show", if on { Json::Null } else { json!(true) });
                 self.fold("Hypothesis Test", left, y, on, act);
-                y += 18.0;
+                y += crate::pen::lines(16.0);
                 if on {
                     let from = y;
                     let to = self.pen.line("Null hypothesis:", 14.4, ink(SOFT), left + 17.0, y + 5.0, 16.0);
@@ -291,7 +291,7 @@ impl Row<'_, '_> {
                 let on = self.json()["inference"]["chiSquare"]["showTable"] == true;
                 let act = Act::PutAll(self.id.clone(), if on { vec![("inference/chiSquare/showTable", Json::Null)] } else { vec![("inference/chiSquare/showTable", json!(true)), ("inference/chiSquare/showExpected", json!(true))] });
                 self.fold("Observed (Expected)", left, y, on, act);
-                y += 18.0;
+                y += crate::pen::lines(16.0);
                 if on {
                     let to = self.counts(left + 17.0, right, y + 2.0, &table);
                     self.pen.rect([left + 6.0, y - 3.0, 1.0, to - y + 3.0], grey(187));
@@ -301,7 +301,7 @@ impl Row<'_, '_> {
                 let on = open(self, "significance");
                 let act = if on { self.put_part("inference/significance/show", Json::Null) } else { Act::PutAll(self.id.clone(), vec![("inference/significance", json!({ "tails": "outer", "hypothesis": "", "show": true }))]) };
                 self.fold("Hypothesis Test", left, y, on, act);
-                y += 18.0;
+                y += crate::pen::lines(16.0);
                 if on {
                     let from = y;
                     if let Some(t) = test {
@@ -324,7 +324,7 @@ impl Row<'_, '_> {
                 let on = self.json()["showSummary"] == true;
                 let act = self.put_part("showSummary", if on { Json::Null } else { json!(true) });
                 self.fold("Five Number Summary", left, y, on, act);
-                y += 18.0;
+                y += crate::pen::lines(16.0);
                 if on {
                     let from = y;
                     self.little_box(left + 17.0, y + 5.0, &five, &marks);
@@ -343,7 +343,7 @@ impl Row<'_, '_> {
                 let on = range.is_some();
                 let act = self.put_part("cdf/show", if on { Json::Null } else { json!(true) });
                 self.fold("Cumulative Probability", left, y, on, act);
-                y += 18.0;
+                y += crate::pen::lines(16.0);
                 if let Some(r) = range {
                     let to = self.range(left + 17.0, y, &r);
                     self.pen.rect([left + 6.0, y - 3.0, 1.0, to - y + 3.0], grey(187));
@@ -353,7 +353,7 @@ impl Row<'_, '_> {
                 let on = self.json()["showSummary"] == true;
                 let act = self.put_part("showSummary", if on { Json::Null } else { json!(true) });
                 self.fold("Summary", left, y, on, act);
-                y += 18.0;
+                y += crate::pen::lines(16.0);
                 if on {
                     let from = y;
                     let mut all: Vec<[String; 3]> = summary.iter().zip(["mean", "median", "stdev", "var"]).map(|(l, f)| [l.0.clone(), l.1.clone(), format!("\\operatorname{{{f}}}\\left(@\\right)")]).collect();
@@ -361,8 +361,9 @@ impl Row<'_, '_> {
                     let data = self.arguments_text();
                     all.extend(sample.iter().zip(["count", "stdev"]).map(|(l, f)| [l.0.clone(), l.1.clone(), format!("\\operatorname{{{f}}}{data}")]));
                     let id = self.id.clone();
-                    y += values_table(&mut self.pen, self.ui, &id, left + 17.0, y, &all)[1] + 5.0;
+                    y += 1.0 + values_table(&mut self.pen, self.ui, &id, left + 17.0, y + 1.0, &all)[1];
                     self.pen.rect([left + 6.0, from - 3.0, 1.0, y - from + 3.0], grey(187));
+                    y += 9.0;
                 }
                 y
             }
@@ -388,20 +389,25 @@ impl Row<'_, '_> {
         let how = self.json()["vizProps"].clone();
         Some(match &name[..] {
             "histogram" => {
-                self.capitals("BAR HEIGHTS", 10.88, x, y);
+                // (their letters and edges are whole pixels of the screen)
+                let more = crate::pen::lines(10.88) - 12.0;
+                let under = 2.0 * crate::maths::thin() - 2.0;
+                self.capitals("BAR HEIGHTS", 10.88, x, y + 0.5);
+                self.pen.icon(Icon::Question, 10.88, x + 82.21, y + 5.5, ink(0.6));
+                self.pen.hit([x + 75.0, y - 1.5, 14.5, 14.5], Act::Link("https://help.desmos.com/hc/en-us/articles/360022405991".into()), "Help");
                 let mode = how["histogramMode"].as_str().unwrap_or("count");
                 let one = |n: &'static str, v: &str| (n, 65.0, self.put_part("vizProps/histogramMode", if v == "count" { Json::Null } else { json!(v) }), mode == v);
                 let all = vec![one("Count", "count"), one("Relative", "relative"), one("Density", "density")];
-                choice(&mut self.pen, self.ui, x, y + 16.0, 25.0, all);
-                self.capitals("BIN ALIGNMENT", 10.88, x, y + 46.0);
+                choice(&mut self.pen, self.ui, x, y + 16.0 + more, 25.0, all);
+                self.capitals("BIN ALIGNMENT", 10.88, x, y + 46.5 + more + under);
                 let at = how["binAlignment"] == "left";
                 let one = |n: &'static str, v: bool| (n, 65.0, self.put_part("vizProps/binAlignment", if v { json!("left") } else { Json::Null }), at == v);
                 let all = vec![one("Center", false), one("Left", true)];
-                choice(&mut self.pen, self.ui, x, y + 62.0, 25.0, all);
-                y + 97.0
+                choice(&mut self.pen, self.ui, x, y + 62.0 + 2.0 * more + under, 25.0, all);
+                y + 97.0 + 2.0 * more + 2.0 * under
             }
             "boxplot" => {
-                self.capitals("DISPLAY PROPERTIES", 10.88, x, y);
+                self.capitals("DISPLAY PROPERTIES", 10.88, x, y + 1.0);
                 self.pen.line("Offset:", 14.28, BLACK, x, y + 18.4, 16.0);
                 let bad = self.wrong("offset");
                 self.part("vizProps/axisOffset", "1", x + 51.8, y + 16.0, bad, "Offset");
@@ -683,13 +689,13 @@ impl Row<'_, '_> {
 
     /// which part is meant, its ends and how likely it is; where it ends
     fn range(&mut self, x: f32, y: f32, r: &Range) -> f32 {
-        self.capitals("REGION", 10.88, x, y);
+        self.capitals("REGION", 10.88, x, y + 1.0);
         let sets = |s: &Self, v: &str| s.put_part("cdf/tails", if v.is_empty() { Json::Null } else { json!(v) });
         let all = vec![("Inner", 45.0, sets(self, ""), r.tails == Tails::Inner), ("Outer", 48.02, sets(self, "outer"), r.tails == Tails::Outer), ("Left", 36.69, sets(self, "left"), r.tails == Tails::Left), ("Right", 45.75, sets(self, "right"), r.tails == Tails::Right)];
         choice(&mut self.pen, self.ui, x, y + 17.0, 25.0, all);
         let single = self.g.items[self.i].def.and_then(|d| crate::things::spread_in(&self.g.defs[d as usize].val).map(|s| s.single())).unwrap_or(true);
         if !single {
-            self.capitals("COMPUTE", 10.88, x + 182.45, y);
+            self.capitals("COMPUTE", 10.88, x + 182.45, y + 1.0);
             // the chance as it is goes over into the field
             let own = !self.json()["cdf"]["min"].is_null() || !self.json()["cdf"]["max"].is_null();
             let chance = if own && self.json()["cdf"]["p"].is_null() { self.g.numbers(self.i, 2).first().and_then(|n| n[1].parse::<f64>().ok()) } else { None };

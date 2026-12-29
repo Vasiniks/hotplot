@@ -11,14 +11,14 @@ use crate::panel::{Edit, Focus, Menu, Panel, Side};
 use crate::pen::{Act, Cursor, Id, Place};
 use crate::play::Done;
 use crate::plots::Fit;
-use crate::rows::{cell, table_of};
+use crate::rows::{cell, table_of, Tabled};
 use crate::value::Val;
 use serde_json::{json, Value as Json};
 use std::collections::HashMap;
 use web_time::Instant;
 
 /// a sign held down so long opens its menu, a mouse that rests so long gets a word; the cursor goes on and off (milliseconds)
-const LONG: f64 = 1000.0;
+const LONG: f64 = 500.0;
 const REST: f64 = 500.0;
 const BLINK: f64 = 500.0;
 
@@ -101,8 +101,12 @@ pub struct Desk {
     /// sliders on their way: where they are, before their steps round it
     plays: HashMap<Id, f64>,
     ran: f64,
+    /// when the metronome began to swing
+    swings: Option<f64>,
     /// the slider that is held was moved: a step to take back
     slid: bool,
+    /// the picture that is chosen is for this state of an item: "hoveredImage"
+    state_of_picture: Option<&'static str>,
 }
 
 /// where the cursor goes
@@ -126,11 +130,12 @@ impl Desk {
     pub fn new(state: &Json, g: &mut Graph, panel: bool) -> Desk {
         let doc = Doc::new(state);
         let mut d = Desk { panel: Panel::new(&doc, panel), doc, scale: 1.0, window: (0, 0), first: [0.0; 4], view: [0.0; 4], mouse: (-1.0, -1.0), from: (0.0, 0.0), held: Held::Nothing, again: true, other: false, clicks: vec![], wants: vec![], then: None, hand: Hand::default(), shift: false, viewed: f64::NEG_INFINITY, dragged: false, ready: false, glides: false,
-            pulled: None, time: 0.0, blinked: 0.0, rests: 0.0, plays: HashMap::new(), ran: 0.0, slid: false };
+            pulled: None, time: 0.0, blinked: 0.0, rests: 0.0, plays: HashMap::new(), ran: 0.0, swings: None, slid: false, state_of_picture: None };
         d.first = d.saved_view();
         d.view = d.first;
         d.around(g);
         d.panel.ui.playing = state["expressions"]["ticker"]["playing"] == true;
+        d.panel.ui.swing = crate::menus::LEANS;
         d.doc.loaded(g);
         d
     }
@@ -148,6 +153,7 @@ impl Desk {
         (ui.focus, ui.chosen, ui.menu, ui.edit, ui.search, ui.limits) = (None, None, None, false, None, None);
         (ui.whole, ui.sideways, ui.errors, ui.failed) = Default::default();
         ui.playing = state["expressions"]["ticker"]["playing"] == true;
+        (ui.idle, ui.ticker_at) = (None, None);
         self.first = self.saved_view();
         self.view = self.first;
         self.hand.clear();
@@ -406,6 +412,15 @@ impl Desk {
             at = k.parse::<usize>().ok().and_then(|n| at.get(n)).unwrap_or(&at[k]);
         }
         if let Some(n) = at.as_f64() { return crate::rows::evaluated(n, 8) }
+        // what a picture doesn't say is there to be changed
+        if at.is_null() && self.doc.find(&p.id).is_some_and(|i| self.doc.list[i]["type"] == "image") {
+            match &*p.path {
+                "center" => return "\\left(0,0\\right)".into(),
+                "angle" => return "0".into(),
+                "opacity" => return "1".into(),
+                _ => {}
+            }
+        }
         at.as_str().unwrap_or("").to_string()
     }
     /// what is typed goes where it belongs
@@ -681,20 +696,49 @@ impl Desk {
         }
     }
     fn make_table(&mut self, g: &mut Graph, i: usize) {
-        let Some((x, y)) = table_of(g, i) else { return };
+        let Some(what) = table_of(g, i) else { return };
         self.begin(g, "");
         let mut e = self.made("table");
-        e["columns"][0]["latex"] = json!(x);
-        e["columns"][0]["values"] = json!(["-2", "-1", "0", "1", "2"]);
-        e["columns"][1]["latex"] = json!(y);
         e["columns"][1]["color"] = self.doc.list[i]["color"].clone();
+        let mut at = i + 1;
+        let (x, y) = match what {
+            Tabled::Curve(y) => {
+                e["columns"][0]["values"] = json!(["-2", "-1", "0", "1", "2"]);
+                ("x".to_string(), y)
+            }
+            Tabled::Named(name) => (format!("{name}.x"), format!("{name}.y")),
+            // the table stands in the place of the points
+            Tabled::Points(all) => {
+                for k in 0..2 {
+                    e["columns"][k]["values"] = all.iter().map(|p| json!(p[k])).collect();
+                }
+                if self.doc.list[i]["lines"] == true {
+                    e["columns"][1]["lines"] = json!(true);
+                }
+                at = i;
+                ("x".into(), "y".into())
+            }
+        };
+        (e["columns"][0]["latex"], e["columns"][1]["latex"]) = (json!(x), json!(y));
+        let named = x.ends_with(".x");
         if let Some(f) = self.doc.list[i]["folderId"].as_str() {
             e["folderId"] = json!(f);
         }
-        self.doc.insert(i + 1, e);
+        // it is there to be written in: the list is no longer edited
+        self.panel.ui.edit = false;
+        self.doc.insert(at, e);
+        if at == i {
+            self.doc.remove(i + 1, i + 2);
+        }
         self.load(g);
-        let p = self.door(i + 1);
-        self.focus(g, p, At::End);
+        self.panel.all_again();
+        if named {
+            let id: Id = self.doc.id(at).as_str().into();
+            self.choose(Some(id));
+        } else {
+            let p = self.door(at);
+            self.focus(g, p, At::End);
+        }
     }
     fn add_sliders(&mut self, g: &mut Graph, i: usize, names: Vec<String>) {
         self.begin(g, "");
@@ -729,6 +773,14 @@ impl Desk {
                 continue;
             }
             self.doc.put(i, &parts, if v == "SOLID" { Json::Null } else { v.clone() });
+            // points of a table that aren't there can't be dragged
+            if parts.len() > 1 && parts[0] == "columns" && parts.last() == Some(&"points") && v == false {
+                self.doc.put(i, &[parts[0], parts[1], "dragMode"], Json::Null);
+            }
+            // without an end there are none in it
+            if *path == "slider/loopMode" && v == "PLAY_INDEFINITELY" {
+                for (k, v) in [("min", json!("")), ("max", json!("")), ("hardMin", Json::Null), ("hardMax", Json::Null)] { self.doc.put(i, &["slider", k], v) }
+            }
             // an item none of whose parts is drawn is hidden
             if matches!(*parts.last().unwrap(), "lines" | "points" | "fill") && v.is_boolean() {
                 self.settle_parts(g, i, &parts, v == true);
@@ -737,7 +789,7 @@ impl Desk {
         for (path, _) in &all {
             self.learn(g, id, path);
         }
-        if all.iter().any(|p| p.0.ends_with("lines") || p.0.ends_with("points") || p.0.ends_with("fill")) {
+        if all.iter().any(|p| p.0.ends_with("lines") || p.0.ends_with("points") || p.0.ends_with("fill") || p.0 == "hidden") {
             self.load(g);
         }
     }
@@ -763,8 +815,15 @@ impl Desk {
             self.doc.put(i, &["columns", &c, "hidden"], to(self.doc.list[i]["columns"][column]["hidden"] == true));
             return self.load(g);
         }
-        let hidden = self.doc.list[i]["hidden"] == true;
+        // an item none of whose parts is drawn gets them back
+        let parts = crate::menus::parts(g, &self.doc, i);
+        let none = !parts.is_empty() && !parts.iter().any(|&(p, usual)| self.doc.list[i][p].as_bool().unwrap_or(usual));
+        let hidden = self.doc.list[i]["hidden"] == true || none;
         self.doc.put(i, &["hidden"], to(hidden));
+        if none {
+            for (p, _) in parts { self.doc.put(i, &[p], Json::Null) }
+            return self.load(g);
+        }
         g.items[i].json = (*self.doc.list[i]).clone();
         g.hide(i, !hidden);
         g.items[i].json = (*self.doc.list[i]).clone();
@@ -778,6 +837,7 @@ impl Desk {
         let part = (self.mouse.0 / self.scale - from as f64) / (to - from) as f64;
         let Some(i) = self.doc.find(id) else { return };
         self.slide_to(g, i, part, (to - from) as f64);
+        self.doc.open = self.slid;
     }
     fn slide_to(&mut self, g: &mut Graph, i: usize, part: f64, pixels: f64) {
         let Some(s) = g.slider(i) else { return };
@@ -907,12 +967,17 @@ impl Desk {
         let floats = matches!(self.panel.ui.menu, Some(Menu::Keys | Menu::Ask));
         if let (Some(m), false) = (self.panel.ui.menu.clone(), floats) {
             if !self.panel.in_menu(x, y) {
-                let own = match &m { Menu::Plus => h.act == Act::Plus, Menu::Settings => h.act == Act::Wrench, Menu::Modes(id) => h.act == Act::Modes(id.clone()), Menu::Numbers(id, n) => h.act == Act::Numbers(id.clone(), *n), Menu::Fitting(id, n) => h.act == Act::Fitting(id.clone(), *n), _ => false };
+                let own = match &m { Menu::Plus => h.act == Act::Plus, Menu::Settings => h.act == Act::Wrench, Menu::Modes(id) => h.act == Act::Modes(id.clone()) || h.act == Act::Play(id.clone()), Menu::Style(id, c) => h.act == Act::Icon(id.clone(), *c), Menu::Numbers(id, n) => h.act == Act::Numbers(id.clone(), *n), Menu::Fitting(id, n) => h.act == Act::Fitting(id.clone(), *n), _ => false };
                 if !own {
                     self.panel.ui.menu = None;
                     self.panel.touch();
                 }
             }
+        }
+        if self.panel.in_menu(x, y) {
+            self.panel.ui.stop = (h.act != Act::Nothing).then(|| (h.name.clone(), false));
+            // a field is left for whatever is pressed
+            if self.sign_of().is_some() && !matches!(h.act, Act::Nothing | Act::Field(..) | Act::Index(_)) { self.leave(g) }
         }
         let knob = matches!(h.act, Act::Knob(..));
         self.held = match h.act {
@@ -922,7 +987,8 @@ impl Desk {
             }
             Act::Track(id, from, to) | Act::Knob(id, from, to) => {
                 self.leave(g);
-                self.choose(Some(id.clone()));
+                // (its row is chosen when the mouse lets go)
+                self.choose(None);
                 self.slid = false;
                 if let Some(i) = self.doc.find(&id).filter(|&i| self.plays(i)) {
                     self.begin(g, "");
@@ -1047,6 +1113,8 @@ impl Desk {
                 self.follow(g, did).1
             }
             Held::Track(id, ..) => {
+                self.doc.open = false;
+                self.choose(Some(id.clone()));
                 self.panel.ui.thumb = Some((id.clone(), false));
                 if let Some(i) = self.doc.find(&id) {
                     self.panel.again(i);
@@ -1161,8 +1229,8 @@ impl Desk {
     }
     fn drop_item(&mut self, g: &mut Graph, id: &Id) {
         let Some((_, _, _, before, folder)) = self.panel.ui.moving.take() else {
-            // it wasn't moved: a press on the edge chooses the item
-            return self.choose(Some(id.clone()));
+            // it wasn't moved: a press on the edge ends the typing and leaves the choice as it was
+            return self.leave(g);
         };
         self.choose(None);
         self.panel.touch();
@@ -1181,6 +1249,10 @@ impl Desk {
     fn act(&mut self, g: &mut Graph, act: Act) -> Option<Done> {
         let toggle = |m: &mut Option<Menu>, to: Menu| *m = if *m == Some(to.clone()) { None } else { Some(to) };
         self.panel.touch();
+        // Shift, or the list being arranged: a sign shows its menu (a second press closes it, and nothing more)
+        if matches!(act, Act::Icon(..) | Act::Play(_)) && (self.shift || self.panel.ui.edit) && self.sign_of().as_ref() != Some(&act) && self.open_menu(g, &act) {
+            return None;
+        }
         let ui = &mut self.panel.ui;
         let of = |d: &Doc, id: &Id| d.find(id);
         match act {
@@ -1189,7 +1261,19 @@ impl Desk {
                 toggle(&mut ui.menu, Menu::Plus);
             }
             Act::Wrench => toggle(&mut ui.menu, Menu::Settings),
-            Act::Modes(id) => toggle(&mut ui.menu, Menu::Modes(id)),
+            Act::Modes(id) => {
+                ui.stop = Some((crate::panel::FIRST.into(), false));
+                toggle(&mut ui.menu, Menu::Modes(id));
+            }
+            Act::Index(id) => {
+                let p = Place::new(&id, "clickableInfo/latex");
+                if ui.focus.as_ref().is_none_or(|f| f.place != p) { self.focus(g, p, At::End) }
+                for c in "index".chars() { self.key(g, Key::Text(c.into()), Mods::default()) }
+            }
+            Act::State(id, key) => {
+                self.state_of_picture = Some(key);
+                self.wants.push(Want::Picture(id));
+            }
             Act::Numbers(id, which) => toggle(&mut ui.menu, Menu::Numbers(id, which)),
             Act::Fitting(id, which) => {
                 toggle(&mut ui.menu, Menu::Fitting(id.clone(), which));
@@ -1296,16 +1380,17 @@ impl Desk {
                     self.choose(Some(id));
                 }
             }
+            Act::Icon(id, c) if ui.menu == Some(Menu::Style(id.clone(), c)) => ui.menu = None,
+            Act::Play(id) if ui.menu == Some(Menu::Modes(id.clone())) => ui.menu = None,
             Act::Icon(id, c) => {
                 let i = of(&self.doc, &id)?;
                 if c == crate::below::FITTED && !self.panel.ui.edit {
                     let hidden = self.doc.list[i]["regression"]["hidden"] == true;
                     self.put(g, &id, vec![("regression/hidden", json!(!hidden))]);
                     self.choose(Some(id));
-                } else if self.panel.ui.edit && self.doc.kind(i) != "folder" {
-                    self.style(g, i, c);
                 } else {
                     self.hide(g, i, c);
+                    if self.doc.kind(i) == "image" { self.choose(Some(id)) }
                 }
             }
             Act::Caret(id) => {
@@ -1327,7 +1412,10 @@ impl Desk {
                 let i = of(&self.doc, &id)?;
                 self.make_table(g, i);
             }
-            Act::Picture(id) => self.wants.push(Want::Picture(id)),
+            Act::Picture(id) => {
+                self.state_of_picture = None;
+                self.wants.push(Want::Picture(id));
+            }
             Act::Retry(id) => {
                 let i = of(&self.doc, &id)?;
                 if let Some(url) = self.doc.list[i]["image_url"].as_str() { self.panel.ui.failed.remove(url); }
@@ -1351,6 +1439,20 @@ impl Desk {
                 self.panel.again(i);
                 let maximum = self.mouse.0 / self.scale > self.panel.pixels(self.window.0, self.scale) as f64 / self.scale / 2.0;
                 self.focus(g, Place::new(&id, if maximum { "slider/max" } else { "slider/min" }), At::All);
+            }
+            Act::AddSlider(id, name) if id.is_empty() => {
+                // for the ticker: at the top of the list. What only its time needs begins at 0 and doesn't go below
+                let says = self.panel.ui.ticker.clone();
+                self.begin(g, "");
+                let mut k = 0;
+                for (n, name_) in says.names.iter().enumerate().filter(|n| name.as_ref().is_none_or(|w| **w == **n.1)) {
+                    let mut e = self.made("expression");
+                    (e["latex"], e["hidden"]) = (json!(format!("{name_}={}", (n < says.first) as u8)), json!(true));
+                    if n >= says.first { e["slider"] = json!({ "hardMin": true, "min": "0" }) }
+                    self.doc.insert(k, e);
+                    k += 1;
+                }
+                self.load(g);
             }
             Act::AddSlider(id, name) => {
                 let i = of(&self.doc, &id)?;
@@ -1438,6 +1540,10 @@ impl Desk {
                 ui.menu = None;
                 self.then = None;
             }
+            Act::Draggable(id) => {
+                let i = of(&self.doc, &id)?;
+                self.draggable(g, i);
+            }
             Act::Regression(id) => {
                 let i = of(&self.doc, &id)?;
                 self.regression(g, i);
@@ -1466,6 +1572,28 @@ impl Desk {
             }
         }
         None
+    }
+    /// A picture is dragged by a point that its middle is called after; one is made if there is none.
+    fn draggable(&mut self, g: &mut Graph, i: usize) {
+        let middle = crate::menus::middle_of(g, i);
+        self.begin(g, "");
+        match middle {
+            Some(_) if self.doc.list[i]["draggable"] == true => self.doc.put(i, &["draggable"], Json::Null),
+            Some(name) => {
+                self.doc.put(i, &["draggable"], json!(true));
+                let at = g.items[..].iter().position(|t| t.def == Some(name));
+                if let Some(p) = at { self.doc.put(p, &["dragMode"], json!("XY")) }
+            }
+            None => {
+                let name = format!("C_{{{}}}", self.free_number("C"));
+                let at = self.doc.list[i]["center"].as_str().filter(|c| !c.is_empty()).unwrap_or("\\left(0,0\\right)").to_string();
+                for (k, v) in [("center", json!(name)), ("draggable", json!(true)), ("foreground", json!(true))] { self.doc.put(i, &[k], v) }
+                let mut e = json!({ "type": "expression", "id": self.doc.new_id(), "color": self.doc.next_color(), "latex": format!("{name}={at}"), "hidden": true, "dragMode": "XY" });
+                if let Some(f) = self.doc.list[i]["folderId"].as_str() { e["folderId"] = json!(f) }
+                self.doc.insert(i + 1, e);
+            }
+        }
+        self.load(g);
     }
     fn regression(&mut self, g: &mut Graph, i: usize) {
         if self.columns(i) < 2 || self.doc.list[i]["regression"].is_object() {
@@ -1634,12 +1762,14 @@ impl Desk {
     /// one step back, or forth again
     fn back(&mut self, g: &mut Graph, forth: bool) {
         self.doc.sync(g);
-        let Some(chosen) = self.doc.back(forth) else { return };
+        if self.doc.back(forth).is_none() { return }
+        let began = !self.doc.can().0;
         // what is typed into stays open; at the beginning nothing was chosen
         let doc = &self.doc;
-        let there = |c: &Id| chosen.is_some() && doc.find(c).is_some();
+        let there = |c: &Id| !began && doc.find(c).is_some();
         let ui = &mut self.panel.ui;
         ui.chosen = ui.chosen.take().filter(there);
+        if began { (ui.menu, ui.stop) = (None, None) }
         let open = ui.focus.take().map(|f| f.place).filter(|p| if p.id.is_empty() { p.path != "search".into() } else { there(&p.id) });
         ui.thumb = ui.thumb.take().filter(|t| there(&t.0));
         self.panel.ui.playing &= self.doc.head["expressions"]["ticker"].is_object();
@@ -1650,22 +1780,127 @@ impl Desk {
             self.focus(g, p, At::End);
         }
     }
+    /// is this the round sign at the left of an item (or of a column)? Held down it opens a menu, or does nothing
+    fn is_sign(&self, act: &Act) -> bool {
+        matches!(act, Act::Icon(..) | Act::Play(_) | Act::Run(_) | Act::Put(_, "displayEvaluationAsFraction", _)) && self.panel.ui.menu.as_ref().is_none_or(|_| !self.panel.in_menu(self.panel.ui.mouse.0, self.panel.ui.mouse.1))
+    }
+    /// the menu behind a sign, if it has one
+    fn open_menu(&mut self, g: &mut Graph, act: &Act) -> bool {
+        match act {
+            Act::Icon(id, c) => {
+                let Some(i) = self.doc.find(id) else { return false };
+                self.doc.kind(i) != "folder" && self.style(g, i, *c)
+            }
+            Act::Play(id) => {
+                self.leave(g);
+                self.menu(Menu::Modes(id.clone()));
+                true
+            }
+            _ => false,
+        }
+    }
     /// the menu of an item's style
-    fn style(&mut self, g: &mut Graph, i: usize, column: usize) {
+    fn style(&mut self, g: &mut Graph, i: usize, column: usize) -> bool {
         if column == crate::below::FITTED {
             self.leave(g);
-            self.panel.ui.menu = Some(Menu::Fitting(self.doc.id(i).as_str().into(), 3));
-            self.panel.touch();
-            self.again = true;
-            return;
+            self.menu(Menu::Fitting(self.doc.id(i).as_str().into(), 3));
+            return true;
         }
-        if crate::menus::has_style(g, &self.doc, i) {
-            let id: Id = self.doc.id(i).as_str().into();
+        if !crate::menus::has_style(g, &self.doc, i) {
+            return false;
+        }
+        let id: Id = self.doc.id(i).as_str().into();
+        self.leave(g);
+        self.menu(Menu::Style(id, column));
+        true
+    }
+    fn menu(&mut self, menu: Menu) {
+        let ui = &mut self.panel.ui;
+        (ui.menu, ui.menu_off, ui.stop) = (Some(menu), 0.0, Some((crate::panel::FIRST.into(), false)));
+        self.panel.touch();
+        self.again = true;
+    }
+    /// the sign a menu belongs to
+    fn sign_of(&self) -> Option<Act> {
+        match self.panel.ui.menu.clone()? {
+            Menu::Style(id, c) => Some(Act::Icon(id, c)),
+            Menu::Modes(id) => Some(Act::Play(id)),
+            _ => None,
+        }
+    }
+    /// A key while the menu of an item is open: Tab goes round in it, over its sign; of buttons of which one is chosen it meets that one, the arrows go
+    /// to the others. True if that was all.
+    fn key_in_menu(&mut self, g: &mut Graph, key: &Key, m: Mods) -> bool {
+        let Some(sign) = self.sign_of().filter(|_| !m.ctrl && !m.alt) else { return false };
+        self.update(g);
+        let Some(id) = sign.item().cloned() else { return false };
+        let all: Vec<crate::pen::Hit> = self.panel.menu_hits().iter().filter(|h| h.act != Act::Nothing).cloned().collect();
+        let place = self.panel.ui.focus.as_ref().map(|f| f.place.clone());
+        let now = match &place {
+            Some(p) => all.iter().position(|h| matches!(&h.act, Act::Field(q, ..) if q == p)),
+            None => self.panel.ui.stop.as_ref().and_then(|s| if &*s.0 == crate::panel::FIRST { Some(0) } else { all.iter().position(|h| h.name == s.0) }),
+        };
+        let on_sign = place.is_none() && self.panel.ui.stop.as_ref().is_some_and(|s| s.0.is_empty());
+        if *key == Key::Tab {
+            // one of each group, and the sign behind all
+            let (mut stops, mut k) = (vec![], 0);
+            while k < all.len() {
+                let n = all[k].one.map_or(1, |o| o.0).min(all.len() - k);
+                stops.push((k..k + n).find(|&i| all[i].one.is_some_and(|o| o.2)).unwrap_or(k));
+                k += n;
+            }
+            let count = stops.len() as isize + 1;
+            let from = if on_sign { count - 1 } else { now.and_then(|n| stops.iter().rposition(|&s| s <= n)).map_or(-1, |s| s as isize) };
+            let to = if m.shift { (from.max(0) + count - 1) % count } else { (from + 1) % count };
             self.leave(g);
-            self.panel.ui.menu = Some(Menu::Style(id, column));
-            self.panel.touch();
-            self.again = true;
+            match stops.get(to as usize).map(|&k| all[k].clone()) {
+                Some(h) => {
+                    let field = if let Act::Field(p, ..) = &h.act { Some(p.clone()) } else { None };
+                    self.panel.ui.stop = Some((h.name, field.is_none()));
+                    if let Some(p) = field { self.focus(g, p, At::All) }
+                }
+                None => {
+                    self.choose(Some(id));
+                    self.panel.ui.stop = Some(("".into(), false));
+                    self.panel.ui.ring = Some(sign);
+                }
+            }
+            return true;
         }
+        if let Some(p) = place {
+            // a line more only where there are several
+            if *key == Key::Enter && !m.shift && &*p.path == "description" {
+                self.key(g, Key::Enter, Mods { shift: true, ..m });
+                return true;
+            }
+            return *key == Key::Enter && !m.shift;
+        }
+        let enter = *key == Key::Enter || matches!(key, Key::Text(t) if t == " ");
+        if on_sign {
+            if enter { (self.panel.ui.menu, self.panel.ui.stop) = (None, None) }
+            return true;
+        }
+        let Some(k) = now else { return true };
+        let mut to = k;
+        if let Some((n, line, _)) = all[k].one {
+            // the first of these buttons
+            let mut first = k;
+            let same = |h: &crate::pen::Hit| h.one.is_some_and(|o| (o.0, o.1) == (n, line));
+            while first > 0 && same(&all[first - 1]) { first -= 1 }
+            let at = (k - first) as isize;
+            let n = n as isize;
+            let colors = matches!(&all[k].act, Act::PutAll(..) | Act::Put(_, _, _)) && line == crate::menus::PALETTE.len();
+            let by = match key { Key::Left => -1, Key::Right => 1, Key::Up | Key::Down if colors && n == line as isize => 0, Key::Up if line as isize == n => -1, Key::Down if line as isize == n => 1, Key::Up => -(line as isize), Key::Down => line as isize, _ => 0 };
+            let there = at + by;
+            let there = if (0..n).contains(&there) { there } else if colors || by.abs() > 1 { at } else { there.rem_euclid(n) };
+            to = first + there as usize;
+        }
+        let h = all[to].clone();
+        self.panel.ui.stop = Some((h.name.clone(), true));
+        if enter || to != k {
+            self.act(g, h.act);
+        }
+        true
     }
     /// the ticker begins or stops
     pub fn pause(&mut self, g: &mut Graph) {
@@ -1674,6 +1909,8 @@ impl Desk {
         }
         let on = !self.panel.ui.playing;
         self.panel.ui.playing = on;
+        self.panel.ui.idle = None;
+        self.panel.ui.ticker_at = None;
         self.doc.put_head(&["expressions", "ticker", "playing"], if on { json!(true) } else { Json::Null });
         self.panel.touch();
         self.again = true;
@@ -1827,6 +2064,13 @@ impl Desk {
                 return;
             }
         }
+        // a menu that is higher than the window
+        if self.panel.ui.menu_room > 0.0 && matches!(self.panel.ui.menu, Some(Menu::Style(..))) && self.panel.in_menu(self.panel.ui.mouse.0, self.panel.ui.mouse.1) {
+            self.panel.ui.menu_off = (self.panel.ui.menu_off - steps as f32 * 100.0).clamp(0.0, self.panel.ui.menu_room);
+            self.panel.touch();
+            self.again = true;
+            return;
+        }
         let left = self.panel.paper(self.window, self.scale);
         let graph = self.mouse.0 >= left.0 as f64 && self.mouse.1 < left.2 as f64;
         if !graph || self.panel.ui.menu.is_some() && self.panel.hit(self.mouse.0, self.mouse.1).is_some() {
@@ -1882,13 +2126,12 @@ impl Desk {
             self.panel.ui.blink = !self.panel.ui.blink;
             self.see_focus();
         }
-        if let Held::List(Act::Icon(id, c), since) = &self.held {
-            if time - since >= LONG {
-                let (id, c) = (id.clone(), *c);
+        if let Held::List(act, since) = &self.held {
+            if self.is_sign(act) && time - since >= LONG {
+                let act = act.clone();
+                // (a sign without a menu does nothing after that time)
                 self.held = Held::Nothing;
-                if let Some(i) = self.doc.find(&id) {
-                    self.style(g, i, c);
-                }
+                self.open_menu(g, &act);
             }
         }
         if self.held == Held::Nothing && self.panel.ui.tip.is_none() && self.rests > 0.0 && time - self.rests >= REST {
@@ -1922,10 +2165,54 @@ impl Desk {
             self.panel.touch();
             self.again = true;
         }
+        if !self.panel.ui.swell.is_empty() || self.on_knob().is_some() {
+            self.swell_knobs((dt.max(0.0) / 200.0) as f32);
+        }
         if self.moves() && dt > 0.0 {
             self.run_sliders(g, dt.min(250.0));
         }
         self.ran = time;
+        // the metronome
+        let by = if self.ticks(g) { crate::menus::swing(time - *self.swings.get_or_insert(time)).round() } else { self.swings = None; crate::menus::LEANS };
+        if self.panel.ui.swing != by {
+            self.panel.ui.swing = by;
+            self.panel.touch();
+            self.again = true;
+        }
+    }
+    /// the slider whose knob the mouse is on or holds
+    fn on_knob(&self) -> Option<Id> {
+        match (&self.held, &self.panel.ui.hover) {
+            (Held::Track(id, ..), _) => Some(id.clone()),
+            (_, Some(Act::Knob(id, ..))) => Some(id.clone()),
+            _ => None,
+        }
+    }
+    /// the middle of that knob grows, the others' shrink
+    fn swell_knobs(&mut self, by: f32) {
+        let on = self.on_knob();
+        let mut all = std::mem::take(&mut self.panel.ui.swell);
+        if let Some(id) = on.clone().filter(|id| all.iter().all(|k| k.0 != *id)) { all.push((id, 0.0)) }
+        for (id, grown) in &mut all {
+            let to = if on.as_ref() == Some(id) { (*grown + by).min(1.0) } else { (*grown - by).max(0.0) };
+            if to != *grown {
+                *grown = to;
+                if let Some(i) = self.doc.find(id) { self.panel.again(i) }
+                self.panel.touch();
+                self.again = true;
+            }
+        }
+        all.retain(|(id, grown)| *grown > 0.0 || on.as_ref() == Some(id));
+        self.panel.ui.swell = all;
+    }
+    /// is some knob on its way to another size?
+    fn swells(&self) -> bool {
+        let (on, all) = (self.on_knob(), &self.panel.ui.swell);
+        all.iter().any(|(id, grown)| *grown < 1.0 || on.as_ref() != Some(id)) || on.is_some_and(|id| all.iter().all(|k| k.0 != id))
+    }
+    /// a metronome is seen that swings
+    fn ticks(&self, g: &Graph) -> bool {
+        self.panel.open && self.panel.ui.playing && g.ticker.is_some() && !self.panel.ui.ticker.off()
     }
     /// is there a slider that plays?
     pub fn moves(&self) -> bool {
@@ -1935,10 +2222,10 @@ impl Desk {
     pub fn due(&self) -> f64 {
         let mut t = f64::INFINITY;
         if self.panel.ui.focus.is_some() { t = t.min(self.blinked + BLINK - self.time) }
-        if let Held::List(Act::Icon(..), since) = &self.held { t = t.min(since + LONG - self.time) }
+        if let Held::List(act, since) = &self.held { if self.is_sign(act) { t = t.min(since + LONG - self.time) } }
         if self.rests > 0.0 && self.panel.tab { t = t.min(self.rests + REST - self.time) }
         if let Some(b) = &self.panel.ui.toast { t = t.min(b.1 - self.time) }
-        if self.glides || self.moves() || self.panel.ui.risen != if self.panel.ui.keys() { 1.0 } else { 0.0 } { t = 0.0 }
+        if self.glides || self.moves() || self.swells() || self.swings.is_some() || self.panel.ui.risen != if self.panel.ui.keys() { 1.0 } else { 0.0 } { t = 0.0 }
         t.max(0.0)
     }
     /// the row (or the menu) with what is typed is written again
@@ -2016,10 +2303,12 @@ impl Desk {
             return;
         }
         if key == Key::Escape {
-            if let Some(Menu::Modes(id) | Menu::Style(id, _)) = self.panel.ui.menu.clone() {
-                self.choose(Some(id));
-            }
-            else if self.panel.ui.focus.is_none() && self.panel.ui.menu.is_none() { self.choose(None) }
+            let sign = self.sign_of();
+            // (a sign or a button that the keys are on keeps them, the knob of a slider only lets go of them)
+            let quiet = self.panel.ui.menu.is_none() && self.panel.ui.search.is_none() && !self.panel.ui.edit;
+            if quiet && self.panel.ui.ring.is_some() { return }
+            if self.panel.ui.edit && self.panel.ui.menu.is_none() { self.act(g, Act::Done); }
+            else if self.panel.ui.focus.is_none() && self.panel.ui.menu.is_none() && self.panel.ui.thumb.is_none() { self.choose(None) }
             if self.panel.ui.menu.is_some() {
                 if self.panel.ui.menu == Some(Menu::Ask) { self.then = None }
                 self.panel.ui.menu = None;
@@ -2028,12 +2317,19 @@ impl Desk {
                 self.act(g, Act::CloseSearch);
             }
             self.ready = false;
-            return self.leave(g);
+            self.panel.ui.stop = None;
+            self.leave(g);
+            if let Some(id) = sign.as_ref().and_then(|s| s.item()) { self.choose(Some(id.clone())) }
+            self.panel.ui.ring = sign;
+            return;
         }
         if self.panel.ui.menu == Some(Menu::Ask) {
             if key == Key::Enter {
                 self.act(g, Act::Save);
             }
+            return;
+        }
+        if self.key_in_menu(g, &key, m) {
             return;
         }
         if let Some((id, _)) = self.panel.ui.thumb.clone() {
@@ -2042,6 +2338,14 @@ impl Desk {
         if let Some(act) = self.panel.ui.ring.clone() {
             match key {
                 Key::Tab => self.tab(g, m.shift),
+                Key::Enter | Key::Text(_) if m.shift && (key == Key::Enter || matches!(&key, Key::Text(t) if t == " ")) && matches!(act, Act::Icon(..) | Act::Play(_)) => {
+                    let id = self.panel.ui.chosen.clone();
+                    if self.open_menu(g, &act) {
+                        self.choose(id);
+                        if let Some(s) = &mut self.panel.ui.stop { s.1 = true }
+                    }
+                }
+                Key::Enter if matches!(act, Act::Icon(..) | Act::Play(_)) => { self.act(g, act.clone()); self.panel.ui.ring = Some(act); }
                 Key::Enter => { self.panel.ui.ring = None; self.act(g, act); }
                 Key::Text(t) if t == " " => { self.act(g, act); }
                 _ => {}
@@ -2497,6 +2801,10 @@ impl Desk {
     /// a picture was chosen, for a new item or in place of an old one
     pub fn picture(&mut self, g: &mut Graph, id: &Id, name: &str, url: String, (w, h): (u32, u32)) {
         self.begin(g, "");
+        if let (Some(i), Some(key)) = (self.doc.find(id), self.state_of_picture.take()) {
+            self.doc.put(i, &["clickableInfo", key], json!(url));
+            return self.load(g);
+        }
         if let Some(i) = self.doc.find(id) {
             self.doc.put(i, &["image_url"], json!(url));
             self.doc.put(i, &["name"], json!(name));
@@ -2592,8 +2900,10 @@ impl Desk {
             // Desmos has a line more above it
             let y = y - step["less"].as_f64().unwrap_or(0.0) * s;
             self.move_to(g, x, y);
+            self.shift(g, step["shift"] == true);
             self.press(g);
             done = self.release(g);
+            self.shift(g, false);
         } else if !step["hold"].is_null() {
             let (x, y) = spot(self, &step["hold"])?;
             self.move_to(g, x, y);
@@ -3235,6 +3545,42 @@ mod tests {
     }
 
     /// tests/window.json: the same steps in the real Desmos (tools/window-cases.mjs) and here, and the state after them
+    /// the open menu of an item: its box, what can be pressed in it, what the keys work
+    fn menu_of(d: &mut Desk, g: &mut Graph) -> Json {
+        d.update(g);
+        if d.sign_of().is_none() {
+            return json!({ "menu": null });
+        }
+        let all = d.panel.menu_hits();
+        let field = d.panel.ui.focus.as_ref().map(|f| if &*f.place.path == "description" { "text" } else { "field" }.to_string());
+        let stop = d.panel.ui.stop.as_ref().map(|s| match &*s.0 { "" => "sign", crate::panel::FIRST => &all.iter().find(|h| h.act != Act::Nothing).unwrap().name, n => n }.to_string());
+        json!({ "menu": all[0].at, "holds": all.iter().filter(|h| !matches!(h.act, Act::Nothing | Act::Field(..) | Act::Index(_))).map(|h| h.name.to_string()).collect::<Vec<_>>(), "works": field.or(stop) })
+    }
+    /// the row of the ticker, as tools/window-cases.mjs says it
+    fn ticker_of(d: &mut Desk, g: &mut Graph) -> Json {
+        d.update(g);
+        d.at(g, d.time);
+        let s = d.panel.ui.ticker.clone();
+        let row = crate::panel::ticker(&d.doc);
+        let text = d.doc.head["expressions"]["ticker"]["handlerLatex"].as_str().unwrap_or("").to_string();
+        let mut names: Vec<_> = s.names.iter().take(4).map(|n| crate::parse::shown_name(n).replace('_', "")).collect();
+        if s.names.len() > 1 { names.push("all".into()) }
+        if row { json!({ "ticker": s.wrong, "step": s.step, "off": s.off() || text.is_empty(), "swings": d.swings.is_some(), "names": names }) } else { json!({ "ticker": null }) }
+    }
+    fn other_ticker(a: &Json, b: &Json) -> Option<String> {
+        // Desmos reads the formula out before it says what is wrong with it
+        let same = match (a["ticker"].as_str(), b["ticker"].as_str()) { (Some(a), Some(b)) => b.ends_with(a), (a, b) => a == b };
+        (!same || ["step", "off", "swings", "names"].iter().any(|k| a[k] != b[k])).then(|| format!("the ticker says\n    {a}\n  and not\n    {b}"))
+    }
+    fn other_menu(a: &Json, b: &Json) -> Option<String> {
+        if a["menu"].is_null() || b["menu"].is_null() {
+            return (a["menu"] != b["menu"]).then(|| format!("the menu is {} and not {}", a["menu"], b["menu"]));
+        }
+        if a["holds"] != b["holds"] || a["works"] != b["works"] {
+            return Some(format!("in the menu, ours\n    {} works {}\n  theirs\n    {} works {}", a["holds"], a["works"], b["holds"], b["works"]));
+        }
+        (0..4).any(|k| (a["menu"][k].as_f64().unwrap() - b["menu"][k].as_f64().unwrap()).abs() > 0.6).then(|| format!("the menu lies at {} and not {}", a["menu"], b["menu"]))
+    }
     #[test]
     fn the_window_as_in_desmos() {
         let all: Json = serde_json::from_str(include_str!("../tests/window.json")).unwrap();
@@ -3247,11 +3593,21 @@ mod tests {
             }
             let mut state = crate::doc::Doc::blank();
             if !case["list"].as_array().unwrap().is_empty() { state["expressions"]["list"] = case["list"].clone() }
+            if case["ticker"].is_object() { state["expressions"]["ticker"] = case["ticker"].clone() }
             let mut g = Graph::load(&state, (800.0, 800.0)).unwrap();
             let mut d = Desk::new(&state, &mut g, true);
             d.resize(&mut g, (1200, 800), 1.0);
             let mut seen = case["seen"].as_array().unwrap().iter();
             for (k, step) in case["steps"].as_array().unwrap().iter().enumerate() {
+                if step == "menu" || step == "ticker" {
+                    let Some(want) = seen.next() else { break };
+                    count += 1;
+                    if let Some(t) = if step == "menu" { other_menu(&menu_of(&mut d, &mut g), want) } else { other_ticker(&ticker_of(&mut d, &mut g), want) } {
+                        bad.push(format!("{name}, after step {k}: {t}"));
+                        break;
+                    }
+                    continue;
+                }
                 if step != "report" {
                     if let Err(e) = d.step(&mut g, step) {
                         bad.push(format!("{name}, step {k} {step}: {e}"));

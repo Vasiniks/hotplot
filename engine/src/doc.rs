@@ -24,6 +24,8 @@ pub struct Doc {
     values: Rc<Values>,
     undo: Vec<Step>,
     redo: Vec<Step>,
+    /// the last step is still being made: the knob of a slider is held. Until it is let go there is nothing to take back
+    pub open: bool,
     /// changes with the same mark, one right after another, are one step
     mark: String,
     at: HashMap<String, usize>,
@@ -61,7 +63,7 @@ impl Doc {
                 Rc::make_mut(e)["id"] = json!(last_id.to_string());
             }
         }
-        let mut d = Doc { head: Rc::new(head), list: Rc::new(list), values: Rc::default(), undo: vec![], redo: vec![], mark: String::new(), at: HashMap::new(), last_id, color: (*state == Doc::blank()) as usize, next: HashMap::new(), synced: 0, version: 0, kept: 0, then: None, told: 0 };
+        let mut d = Doc { head: Rc::new(head), list: Rc::new(list), values: Rc::default(), undo: vec![], redo: vec![], open: false, mark: String::new(), at: HashMap::new(), last_id, color: (*state == Doc::blank()) as usize, next: HashMap::new(), synced: 0, version: 0, kept: 0, then: None, told: 0 };
         d.count();
         for i in 0..d.list.len() {
             d.column_color(i, false);
@@ -142,7 +144,7 @@ impl Doc {
         self.mark.clear();
     }
     pub fn can(&self) -> (bool, bool) {
-        (!self.undo.is_empty(), !self.redo.is_empty())
+        (self.undo.len() > self.open as usize, !self.redo.is_empty())
     }
     /// one step back, or forth again; what was selected there
     pub fn back(&mut self, forth: bool) -> Option<Option<String>> {

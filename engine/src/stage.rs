@@ -202,6 +202,7 @@ impl Stage {
         // the first one only starts the clock
         let last = self.last_tick.replace(now)?;
         let done = g.tick(((now - last).as_secs_f64() * 1e3).round());
+        self.desk.panel.ui.idle = Some(done.writes.is_empty() && done.error.is_none());
         Some((done, now.elapsed().as_secs_f64() * 1e3))
     }
 

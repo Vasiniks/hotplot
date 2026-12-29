@@ -438,10 +438,84 @@ impl Graph {
         };
         let hard = |g: &Graph, key: &str| g.items[i].json["slider"][key] == true;
         let hard = [hard(self, "hardMin"), hard(self, "hardMax")];
-        let from = if hard[0] { read(self, "min").unwrap_or(-10.0) } else { now.min(-10.0) };
-        let to = if hard[1] { read(self, "max").unwrap_or(10.0) } else { now.max(10.0) };
         let step = read(self, "step").filter(|s| *s > 0.0);
+        let least = if hard[0] { read(self, "min") } else { None };
+        // an end that isn't set is a whole number of steps away: counted from the least value, or from 0
+        let end = |from: f64, by: f64| step.map_or(by * 10.0, |s| { let y = from + by * ((10.0 - by * from) / s - 1e-9).ceil() * s; (y * 1e10).round() / 1e10 });
+        let to = if hard[1] { read(self, "max").unwrap_or(10.0) } else { now.max(end(least.unwrap_or(0.0), 1.0)).max(least.unwrap_or(f64::MIN)) };
+        let from = if hard[0] { least.unwrap_or(-10.0) } else { now.min(end(0.0, -1.0)).min(if hard[1] { to } else { f64::MAX }) };
         Some(Slider { def: d, now, from, to, hard, step, used })
+    }
+}
+
+/// limits of a slider that can't be: `min`, `max`, `step`
+#[derive(Default)]
+pub struct Wrong {
+    pub which: Vec<&'static str>,
+    pub text: Option<String>,
+    /// names in them that nobody defines
+    pub names: Vec<String>,
+    /// what this hangs on
+    pub used: Vec<u32>,
+}
+impl Graph {
+    fn itself_reads(&self, n: u32, name: u32) -> bool {
+        let mut yes = false;
+        if let Some(a) = &self.defs[n as usize].ast {
+            crate::graph::names_in_order(a, &mut vec![], &mut |x| yes |= x == name);
+        }
+        yes
+    }
+    pub fn wrong_limits(&mut self, i: usize) -> Wrong {
+        let mut out = Wrong::default();
+        let s = self.items[i].json["slider"].clone();
+        let own = self.items[i].def;
+        let mut ends = [None; 2];
+        for (k, (key, on)) in [("min", s["hardMin"] == true), ("max", s["hardMax"] == true), ("step", true)].into_iter().enumerate() {
+            let l = s[key].as_str().unwrap_or("").trim().to_string();
+            if l.is_empty() || !on {
+                continue;
+            }
+            let mut v = l.parse::<f64>().ok();
+            if v.is_none() {
+                let n = self.beside(&format!("slider {i} {key} {l}"), &l);
+                out.used.push(n);
+                if own.is_some_and(|d| self.itself_reads(n, d)) {
+                    out.which.push(key);
+                    let name = &self.names.list[own.unwrap() as usize];
+                    out.text.get_or_insert(format!("Slider limits cannot depend on the slider variable '{name}'."));
+                    continue;
+                }
+                self.fresh(n);
+                let d = &self.defs[n as usize];
+                v = match &d.val {
+                    _ if d.error.is_some() => None,
+                    Val::Num(x) => Some(x.v()),
+                    Val::Nums(l) if l.len() == 1 => Some(l[0].v()),
+                    _ => None,
+                }.filter(|v| !v.is_nan());
+                if v.is_none() {
+                    for name in crate::rows::names_unknown(self, n, &l) {
+                        if !out.names.contains(&name) { out.names.push(name) }
+                    }
+                }
+            }
+            match v {
+                None => {
+                    out.which.push(key);
+                    out.text.get_or_insert(format!("Invalid slider {key}. Try using any number."));
+                }
+                Some(_) if k < 2 => ends[k] = v,
+                _ => {}
+            }
+        }
+        if let [Some(a), Some(b)] = ends {
+            if a > b {
+                out.which.extend(["min", "max"]);
+                out.text.get_or_insert("Invalid slider limits. Min should be less than max.".into());
+            }
+        }
+        out
     }
 }
 
