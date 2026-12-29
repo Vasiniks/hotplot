@@ -1,6 +1,9 @@
 //! The words of the language, and those of other languages with what to write instead.
 use crate::fragile::is_fragile;
 
+/// options that go from here to there: `parametricDomain: 0 to 2pi`
+pub const RANGES: [&str; 3] = ["domain", "parametricDomain", "polarDomain"];
+
 /// the functions of Desmos (sorted, as all of these)
 #[rustfmt::skip]
 pub const BUILTINS: [&str; 110] = [

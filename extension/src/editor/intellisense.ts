@@ -7,6 +7,7 @@ import type { Shown } from '../shared/protocol.ts';
 import { ID } from './language.ts';
 import type { Block, Kind, Place } from './outline.ts';
 import { callAt, context, opening, uses } from './outline.ts';
+import { allowed, kindOf, OPTIONS, optionsOf, values } from './options.ts';
 import type { Project } from './project.ts';
 
 type Model = editor.ITextModel;
@@ -49,14 +50,6 @@ const FORMULAS: [string, string, string][] = [
   ['product', 'product(${1:k} = ${2:1}, ${3:10}, ${0:k})', 'Multiplies'],
   ['integral', 'integral(${1:t} = ${2:0}, ${3:1}, ${0:t})', 'The area under a curve'],
 ];
-/** what an option can be */
-const OPTION_VALUES: Record<string, string[]> = {
-  show: ['yes', 'no'], open: ['yes', 'no'], hidden: ['yes', 'no'], showInFront: ['yes', 'no'], hideFromStudents: ['yes', 'no'], repeat: ['yes'], fill: ['yes', 'no'], lines: ['yes', 'no'], points: ['yes', 'no'],
-  foreground: ['yes', 'no'], draggable: ['yes', 'no'],
-  dragMode: ['"NONE"', '"X"', '"Y"', '"XY"', '"AUTO"'], lineStyle: ['"SOLID"', '"DASHED"', '"DOTTED"'], pointStyle: ['"POINT"', '"OPEN"', '"CROSS"', '"SQUARE"', '"PLUS"', '"TRIANGLE"', '"DIAMOND"', '"STAR"'],
-  labelOrientation: ['"default"', '"center"', '"above"', '"below"', '"left"', '"right"', '"above_left"', '"above_right"', '"below_left"', '"below_right"'],
-};
-
 const fence = (text: string) => '```hotplot\n' + text + '\n```';
 const at = (p: Place, name: string): IRange => new Range(p.line, p.column, p.line, p.column + name.length);
 
@@ -87,6 +80,7 @@ export function registerIntellisense(project: Project, words: Words, live: Live)
     const [what, many, params] = t, said = what === 'color' ? 'colour' : what;
     return params ? `function that gives ${many ? 'a list' : said === 'equation' ? 'an equation' : `a ${said}`}` : many ? `list of ${said}s` : said;
   };
+  const kindText = ([what, many, params]: [string, boolean, ...unknown[]]) => params ? 'function' : many ? 'list' : what === 'color' ? 'colour' : what;
   const signature = (b: Block) => project.card(b.name!)?.text.replace(/^part /, '') ?? b.title;
 
   // ---- include "file.plot"
@@ -128,13 +122,15 @@ export function registerIntellisense(project: Project, words: Words, live: Live)
       }
       const option = before.match(/^\s+([A-Za-z]+)\s*:\s*[^\s:]*$/)?.[1];
       if (option) {
-        for (const v of OPTION_VALUES[option] ?? []) add(v, Icon.EnumMember, option, '0');
+        for (const [v, says] of Object.entries(OPTIONS[option]?.values ?? {})) add(v, Icon.EnumMember, says || option, '0', v[0] === '"' ? { filterText: v + v.slice(1), range: new Range(p.lineNumber, before.search(/[^\s:]*$/) + 1, p.lineNumber, p.column) } : {});
         if (/color/i.test(option)) for (const [name, hex] of Object.entries(words.colors)) add(name, Icon.Color, hex, '0', { documentation: hex });
       }
       const block = project.blockAt(model, p.lineNumber), starts = /^\s*$/.test(lead);
       if (starts) {
+        const word = block ? model.getLineContent(block.from).match(/^\s*([a-z]+)\b/)?.[1] ?? '' : '';
+        const fitting = new Set(block ? optionsOf(kindOf(word) ? word : 'var', block.name ? project.type(block.name) : null) : []);
         if (/^\s/.test(lead) && block && block.from < p.lineNumber || block?.from === p.lineNumber && /^\s/.test(lead))
-          for (const o of words.options) if (words.cards[o]?.kind !== 'function') add(o, Icon.Property, 'option', '3', { ...card(o), insertText: `${o}: `, command: { id: 'editor.action.triggerSuggest', title: '' } });
+          for (const o of words.options) if (words.cards[o]?.kind !== 'function') add(o, Icon.Property, 'option', fitting.has(o) ? '0' : '3', { ...card(o), insertText: `${o}: `, command: { id: 'editor.action.triggerSuggest', title: '' } });
         for (const [name, text, says] of BLOCKS) add(name, Icon.Snippet, says, '4', { insertText: text, insertTextRules: Snippet });
       } else for (const [name, text, says] of FORMULAS) add(name, Icon.Snippet, says, '5', { insertText: text, insertTextRules: Snippet });
 
@@ -185,10 +181,24 @@ export function registerIntellisense(project: Project, words: Words, live: Live)
     provideHover(model, p) {
       const w = wordAt(model, p);
       if (!w) return null;
-      const contents: IMarkdownString[] = [], c = words.cards[w.name];
-      const isOption = /^\s+$/.test(w.before) && /^\s*:(?!:)/.test(model.getLineContent(p.lineNumber).slice(w.range.endColumn - 1));
+      const contents: IMarkdownString[] = [], c = words.cards[w.name], after = model.getLineContent(p.lineNumber).slice(w.range.endColumn - 1);
+      // `var a = 1`, not `var(list)`: a kind of thing, with the options it can have
+      const kind = /^\s*$/.test(w.before) && /^ +[A-Za-z\u0370-\u03ff"]|^\s*$/.test(after) ? kindOf(w.name) : undefined;
+      if (kind) {
+        const name = after.match(/^ +((?:[A-Za-z]|[\u0370-\u03ff])\w*)/)?.[1], type = name ? project.type(name) : null, all = optionsOf(w.name, type);
+        const now = w.name === 'var' && name && type ? ` \`${name}\` is ${/^[aeiou]/.test(kindText(type)) ? 'an' : 'a'} ${kindText(type)} now.` : '';
+        contents.push({ value: `**${w.name}**: ${kind.says}${now}` });
+        if (all.length) contents.push({ value: `Options, on lines of their own underneath:\n\n${all.map(o => `- \`${o}\`: ${allowed(o)}`).join('\n')}` });
+        else if (w.name === 'var') contents.push({ value: 'Its options are those of its value: a number can have a `slider`, a point a `pointSize`.' });
+        return { range: w.range, contents };
+      }
+      const isOption = /^\s+$/.test(w.before) && /^\s*:(?!:)/.test(after);
       const owner = w.before.match(/((?:[A-Za-z]|[\u0370-\u03ff])\w*)\.$/)?.[1], of = owner ? project.card(owner) : null;
       if (of?.holds?.includes(w.name)) contents.push({ value: `**${w.name}** of ${owner}` }, { value: of.about?.[w.name] ?? '' });
+      if (isOption && OPTIONS[w.name]) {
+        contents.push({ value: `**${w.name}**: ${OPTIONS[w.name]!.says ?? c?.text ?? ''}` }, { value: values(w.name) });
+        return { range: w.range, contents };
+      }
       const found = contents.length || isOption ? null : definition(model, p.lineNumber, w.name);
       if (found?.local) contents.push({ value: `**${w.name}**, ${found.local.what} of ${found.block.title}` });
       else if (found) {

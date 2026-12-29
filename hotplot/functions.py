@@ -145,7 +145,10 @@ show | show: yes | Is it seen in the graph?
 color | color: red | Its colour: a name, "#c74440", or a formula such as rgb(...).
 slider | slider: 0 to 10 | Makes the value a slider with these ends.
 step | step: 1 | The steps of the slider.
-period | period: 20 | The ticker runs at most once in this many milliseconds.
+playing | playing: yes | The slider moves by itself as soon as the graph is opened.
+reversed | reversed: yes | The slider moves from the high end to the low one.
+loopMode | loopMode: "LOOP_FORWARD" | How a slider moves: "LOOP_FORWARD_REVERSE" (back and forth, as it does anyway), "LOOP_FORWARD", "PLAY_ONCE" or "PLAY_INDEFINITELY".
+period | period: 20 | The ticker runs at most once in this many milliseconds. Under a slider: so many milliseconds from one end to the other, 4000 if nothing is said.
 label | label: "${money} coins" | A text beside the point, with values in it.
 click | click: money -> money + 1 | What a click on it does.
 lineWidth | lineWidth: 2.5 | How thick the line is, in pixels.
@@ -154,6 +157,9 @@ lineStyle | lineStyle: "DASHED" | "SOLID", "DASHED" or "DOTTED".
 fillOpacity | fillOpacity: 0.4 | How solid the filling is: 0 not seen, 1 solid.
 pointSize | pointSize: 9 | How large the points are, in pixels.
 pointOpacity | pointOpacity: 0.5 | How solid the points are: 0 not seen, 1 solid.
+parametricDomain | parametricDomain: 0 to 2 * pi | From where to where t goes in a curve like (cos(t), sin(t)). Without it from 0 to 1.
+polarDomain | polarDomain: 0 to 6 * pi | From where to where theta goes in a curve like r = theta.
+clickDescription | clickDescription: "throws the ball" | What a screen reader says of something that can be clicked.
 dragMode | dragMode: "XY" | How it can be dragged: "NONE", "X", "Y", "XY" or "AUTO". A point with a click is not dragged: Desmos would ignore the click.
 """
 

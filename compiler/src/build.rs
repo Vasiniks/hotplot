@@ -8,7 +8,7 @@ use crate::declaration::{Decl, Field, Kind};
 use crate::formula::{normal, read, show};
 use crate::functions::of_geometry;
 use crate::fragile::is_fragile;
-use crate::graphs::{FORMULAS, is_truthy, items, items_mut, labels, spots, text_of};
+use crate::graphs::{FORMULAS, MOVES, is_truthy, items, items_mut, labels, spots, text_of};
 use crate::groups::joined;
 use crate::json::{Object, equal};
 use crate::load::load;
@@ -21,13 +21,15 @@ use crate::room;
 use crate::short::expand_all;
 use crate::signs::{for_desmos, write_greek};
 use crate::steps::{Cannot, Defs, late, merged, nested};
-use crate::syntax::{Mistake, write_one};
+use crate::syntax::{Mistake, RANGES, write_one};
 use crate::texts::{in_braces, in_note};
 use crate::tree::{self, Names, Node, Str, Tree, bound_in, each, names_in, num};
 use Node::*;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
+
+const LOOPS: [&str; 4] = ["LOOP_FORWARD_REVERSE", "LOOP_FORWARD", "PLAY_ONCE", "PLAY_INDEFINITELY"];
 
 /// why there is no graph
 #[derive(Clone, Debug)]
@@ -241,7 +243,8 @@ impl Builder {
                     Some(Field::Json(v)) if [true, false].iter().any(|yes| equal(&v, &(*yes).into())) => Some(v),
                     Some(_) => return refuse("inert is yes or no".into()),
                 };
-                if let Some(v) = inert {
+                let was_said = was_there("order").and_then(Value::as_str).is_some_and(|order| order.split(',').any(|x| x == "disableGraphInteractions"));
+                if let Some(v) = inert.filter(|v| is_truthy(Some(v)) || was_said) {
                     put(&mut e, "disableGraphInteractions", v);
                 }
             }
@@ -260,6 +263,19 @@ impl Builder {
                 if !d.slider.is_empty() {
                     put(&mut e, "slider", self.slider(key, &d.slider));
                 }
+                if d.is(Kind::Define) {
+                    let mut s = was_there("slider").and_then(Value::as_object).cloned().unwrap_or_default();
+                    let mut is_said = was_there("slider").is_some();
+                    s.extend(e.get("slider").and_then(Value::as_object).cloned().unwrap_or_default());
+                    for (word, field) in MOVES {
+                        let Some(v) = fields.shift_remove(word) else { continue };
+                        is_said = true;
+                        s.extend(self.moving(key, word, &v).map_err(|why| Refused(format!("{}: {why}", d.at)))?.map(|v| (field.to_string(), v)));
+                    }
+                    if is_said {
+                        put(&mut e, "slider", s.into());
+                    }
+                }
                 let hidden = was_there("hidden");
                 if d.is_named() && !d.shown && hidden.is_none() || is_truthy(hidden) {
                     put(&mut e, "hidden", true.into());
@@ -277,6 +293,12 @@ impl Builder {
             }
             put(&mut e, "clickableInfo", json!({"enabled": true, "latex": self.formula(key, &click)}));
         }
+        if let Some(Field::Text(says)) = fields.get("clickDescription") {
+            let says = says.to_string();
+            fields.shift_remove("clickDescription");
+            let clickable = e.entry("clickableInfo").or_insert_with(|| json!({"enabled": true}));
+            clickable["description"] = says.into();
+        }
         for (x, into) in [("clickOptions", "clickableInfo"), ("sliderOptions", "slider")] {
             let Some(more) = fields.shift_remove(x) else { continue };
             let Field::Json(more @ Value::Object(_)) = more else { return refuse(format!("{x} needs what Desmos has there, like `{x}: json \"{{...}}\"`")) };
@@ -292,6 +314,11 @@ impl Builder {
                 Field::Json(v) => {
                     let v = self.inside_one(key, field, v);
                     put(&mut e, field, v);
+                }
+                Field::Tree(v) if RANGES.contains(&&*x) && matches!(&*v, List(ends) if ends.len() == 2) => {
+                    let List(ends) = &*v else { unreachable!("it is a list") };
+                    let ends = json!({"min": self.formula(key, &ends[0]), "max": self.formula(key, &ends[1])});
+                    put(&mut e, field, ends);
                 }
                 Field::Tree(v) if FORMULAS.contains(&field) => put(&mut e, field, self.formula(key, &v).into()),
                 Field::Tree(_) => return refuse(format!("Desmos has no formula for '{field}' (put the value in quotes, or yes / no)")),
@@ -316,6 +343,26 @@ impl Builder {
         let order = order_of(was.as_ref());
         let usual = ["type", "id", "folderId", "title", "color", "latex", "name", "text", "image_url"];
         Ok(if same_keys(&order, &e) { with_order(e, &order) } else { with_order(e, &usual) })
+    }
+
+    /// how a slider moves, as Desmos has it; None: as it is in the beginning
+    fn moving(&mut self, key: &Str, word: &str, v: &Field) -> std::result::Result<Option<Value>, String> {
+        Ok(match (word, v) {
+            ("playing", v) if v.is_yes() => Some(true.into()),
+            ("reversed", v) if v.is_yes() => Some((-1).into()),
+            ("playing" | "reversed", v) if v.is_no() => None,
+            ("playing" | "reversed", _) => return Err(format!("{word} is yes or no")),
+            ("loopMode", Field::Text(mode)) if LOOPS.contains(&&**mode) => Some((&**mode).into()),
+            ("loopMode", _) => return Err(format!("loopMode is one of {}, in quotes", LOOPS.join(", "))),
+            (_, Field::Tree(v)) => {
+                let text = self.formula(key, v);
+                let is_number = text.starts_with(|c: char| c.is_ascii_digit() || c == '.') && text.ends_with(|c: char| c.is_ascii_digit()) && text.parse::<f64>().is_ok();
+                let whole = text.parse::<u64>().ok().filter(|_| is_number).map(Value::from);
+                let number = whole.or_else(|| text.parse::<f64>().ok().filter(|_| is_number).map(Value::from));
+                Some(number.unwrap_or_else(|| text.into()))
+            }
+            _ => return Err("period is a number: so many milliseconds from one end to the other".into()),
+        })
     }
 
     fn slider(&mut self, key: &Str, given: &[Tree]) -> Value {
@@ -426,8 +473,12 @@ impl Builder {
         let mut out = Object::new();
         for (field, x) in d.body.iter().map(|x| ("handlerLatex", x)).chain([("minStepLatex", &every)]) {
             let new = self.formula(&key, x);
-            let old = self.memory.spelling.get(&key).and_then(|old| old.get(field));
-            let old = old.filter(|old| show(&read(old, &self.fns)) == new).map(|old| old.to_string());
+            let spelled = self.memory.spelling.get(&key);
+            if field == "minStepLatex" && new == "0" && spelled.is_some_and(|s| !s.contains_key(field)) {
+                continue; // Desmos leaves it out, too
+            }
+            let old = spelled.and_then(|old| old.get(field));
+            let old = old.filter(|old| show(&read(if old.is_empty() { "0" } else { old }, &self.fns)) == new).map(|old| old.to_string());
             out.insert(field.into(), old.unwrap_or(new).into());
         }
         if rest.is_none() {

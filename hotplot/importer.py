@@ -17,7 +17,7 @@ from . import syntax
 from .build import FIELD_OF, FREE, IN_LABEL, WORD, Builder, compile_project, load as load_source
 from .differ import differences
 from .formula import raw, read, show, split_define
-from .graphs import FORMULAS, INSIDE, PICTURE, Kinds, functions, labels, load, spots
+from .graphs import FORMULAS, INSIDE, MOVES, PICTURE, Kinds, functions, labels, load, spots
 from .check import endless, late, rings, sets_of
 from .groups import arrange, dot, inner
 from .names import desmos, guess, guess_local
@@ -27,6 +27,7 @@ from .tree import bound_in, children, is_action, is_constant, names_in, rename
 
 SOURCE_OF = {v: k for k, v in FIELD_OF.items()}
 MENTION = re.compile(r"(?<![A-Za-z0-9_\\])([A-Za-z])_(?:\{([A-Za-z0-9]+)\}|([A-Za-z0-9]+))")
+ENDLESS = [("neg", ("word", "infinity")), ("word", "infinity")]
 SMALL = 60                                                    # so many items fit in main.plot
 
 
@@ -123,6 +124,7 @@ class Taker:
                 break
             self.actions |= more
         self.kinds = Kinds(self.trees, self.params)
+        self.complex = bool(self.state.get("graph", {}).get("complex"))
         self.assigned = set()
         for e in self.items:
             for d, k in spots(e):
@@ -291,7 +293,7 @@ class Taker:
             d["fields"]["picture"] = pic or (url[len(web):] if web and url.startswith(web) else url)
             inert = rest.pop("disableGraphInteractions", None)
             if inert != (None if "clickableInfo" in e else True):
-                d["fields"]["inert"] = ("json", inert)
+                d["fields"]["inert"] = ("json", bool(inert))
             keep["name"] = e.get("name", "")
         else:
             n, params, tree = self.body[i]
@@ -322,17 +324,19 @@ class Taker:
                     own = {v: k for k, v in self.memory["locals"].get(key, {}).items()}
                     d["params"] = [own.get(p, p) for p in params]
                 labelled = bool(e.get("showLabel") and e.get("label")) and not act
-                shown = labelled or not hidden and not act and self.kinds.draws(tree, params)
+                shown = labelled or not hidden and not act and self.kinds.draws(tree, params, self.complex)
                 if shown and hidden:
                     d["fields"]["hidden"] = ("json", True)    # only its label is seen
                 if shown:
                     d["shown"] = True
                 elif not hidden:
                     keep["hidden"] = False
+                elif not act and params is not None and self.kinds.draws(tree, params, self.complex):
+                    d["fields"]["hidden"] = ("json", True)    # said of a function that would be a curve
             if d["kind"] == "draw" and hidden:
                 d["fields"]["hidden"] = ("json", True)
             if "slider" in rest:
-                self.slider(d, key, rest.pop("slider"))
+                self.slider(d, key, rest.pop("slider"), keep)
             if "color" in rest and "colorLatex" in rest or act:
                 keep.setdefault("also", {})["color"] = rest.pop("color", None)
             if not shown and not e.get("showLabel") and "clickableInfo" not in e:      # nothing of it is seen
@@ -348,6 +352,8 @@ class Taker:
             more = {k: v for k, v in click.items() if k != "latex" and (k, v) != ("enabled", True)}
             more.update({"enabled": None} if "enabled" not in click else {})
             more.update({"latex": click.get("latex")} if "click" not in d["fields"] else {})
+            if isinstance(more.get("description"), str):
+                d["fields"]["clickDescription"] = more.pop("description")
             if more:
                 d["fields"]["clickOptions"] = ("json", self.hide({"clickableInfo": more})["clickableInfo"])
         if d["kind"] == "action" and d["fields"]:             # an action with colours, clicks ...: they have no effect
@@ -377,6 +383,8 @@ class Taker:
                 out[SOURCE_OF.get(k, k)] = self.told(key, read(v, self.fns))
             elif k == "label":
                 out[k] = self.label(v)
+            elif k in syntax.RANGES and key and isinstance(v, dict) and set(v) == {"min", "max"} and all(isinstance(x, str) and x for x in v.values()):
+                out[k] = ("list", [self.told(key, read(v[x], self.fns)) for x in ("min", "max")])
             elif isinstance(v, str) and k not in FORMULAS:
                 word = next((w for w, c in syntax.COLORS.items() if c == v and w not in self.memory["names"]), None)
                 out[k] = ("name", word) if k == "color" and word else v
@@ -384,7 +392,7 @@ class Taker:
                 out[SOURCE_OF.get(k, k)] = ("json", self.hide({k: v})[k])
         return out
 
-    def slider(self, d, key, s):
+    def slider(self, d, key, s, keep):
         def end(k, endless):
             return self.told(key, read(s[k], self.fns)) if s.get("hard" + k.capitalize()) is True and s.get(k) else endless
         d["slider"] = [end("min", ("neg", ("word", "infinity"))), end("max", ("word", "infinity"))]
@@ -393,6 +401,22 @@ class Taker:
         made = {k for k in ("min", "max") if s.get("hard" + k.capitalize()) is True and s.get(k)}
         made |= {"hard" + k.capitalize() for k in made} | ({"step"} if s.get("step") else set())
         more = {k: v for k, v in s.items() if k not in made}
+        idle = [k for k in more if k in ("min", "max") or k in ("hardMin", "hardMax", "isPlaying", "step") and not more[k]]
+        if idle:                                              # an end the slider doesn't keep to means nothing
+            keep["slider"] = {k: more.pop(k) for k in idle}
+        for word, field in MOVES.items():
+            v = more.get(field)
+            if field == "isPlaying" and v is True or field == "playDirection" and v == -1:
+                d["fields"][word] = ("json", True)
+            elif field == "loopMode" and isinstance(v, str):
+                d["fields"][word] = v
+            elif field == "animationPeriod" and type(v) in (int, float) and 1 <= v < 1e15:
+                d["fields"][word] = ("num", str(int(v)) if v == int(v) else repr(v))
+            else:
+                continue
+            more.pop(field)
+        if d["slider"] == ENDLESS and (keep.get("slider") is not None or d["fields"].keys() & MOVES.keys() or not s):
+            d.pop("slider")
         if more:
             d["fields"]["sliderOptions"] = ("json", self.hide({"slider": more})["slider"])
 
@@ -417,7 +441,7 @@ class Taker:
         t = self.state["expressions"].get("ticker")
         run = []
         if t and t.get("handlerLatex"):
-            step = self.told("ticker", read(t.get("minStepLatex", "0"), self.fns))
+            step = self.told("ticker", read(t.get("minStepLatex") or "0", self.fns))
             run = [{"kind": "every", "fields": {} if step == ("num", "0") else {"minStep": step}, "body": self.doing("ticker", read(t["handlerLatex"], self.fns))}]
         try:
             files = self.files(run)
@@ -430,7 +454,6 @@ class Taker:
         return files, dict(self.pictures.values()), self.memory
 
     def files(self, run):
-        head = "# `hotplot build` makes the graph from this folder.\n\n"
         real = [e for e in self.items if e["id"] in self.decls]
         if self.table:
             files = self.files_by_table(real)
@@ -450,9 +473,9 @@ class Taker:
                     into.append(d)
         self.shorter(files, run)
         if not self.table and len(real) <= SMALL:
-            return {"main.plot": head + syntax.write([d for ds in files.values() for d in ds] + run)}
+            return {"main.plot": syntax.write([d for ds in files.values() for d in ds] + run)}
         out = {f: syntax.write(ds) for f, ds in files.items()}
-        out["main.plot"] = head + syntax.write([{"kind": "include", "name": f} for f in files] + run)
+        out["main.plot"] = syntax.write([{"kind": "include", "name": f} for f in files] + run)
         return out
 
     def shorter(self, files, run):

@@ -4,13 +4,17 @@
 //! program is compiled again. If that doesn't give the graph that was asked for, the change is taken back and told instead.
 use crate::build::{Compiled, Refused, compile, roomy};
 use crate::declaration::{Decl, Kind};
-use crate::graphs::{is_truthy, items, items_mut, normal_state, text_of};
+use crate::formula::{Kind as Token, scan, split_define, with_braces};
+use crate::graphs::{is_truthy, items, items_mut, normal_state, say_ends, text_of};
 use crate::importer::Taker;
 use crate::json::{self, Object};
+use crate::fragile::is_fragile;
+use crate::names::desmos;
 use crate::project::{Project, Texts};
 use crate::python::strip;
 use crate::shorten::shorten_all;
-use crate::syntax::{Line, Mistake, is_syntax, lines_and_groups, lines_of, rows_in_texts, write_one};
+use crate::signs::{is_formula, read_greek, write_greek};
+use crate::syntax::{Line, Mistake, is_reserved, is_syntax, lines_and_groups, lines_of, rows_in_texts, write_one};
 use crate::tree::Str;
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Value, json};
@@ -230,19 +234,16 @@ fn head_parts(row: &str) -> (&str, &str, &str) {
     }
 }
 
-/// the graph with what Desmos leaves out of a slider with hard ends
+/// the graph with what Desmos leaves out of a slider
 fn filled(mut state: Object) -> Object {
-    items_mut(&mut state).for_each(fill);
-    state
-}
-
-fn fill(e: &mut Object) {
-    let Some(Value::Object(s)) = e.get_mut("slider") else { return };
-    for (end, hard, usual) in [("min", "hardMin", "-10"), ("max", "hardMax", "10")] {
-        if is_truthy(s.get(hard)) && !is_truthy(s.get(end)) {
-            s.insert(end.into(), usual.into());
-        }
+    items_mut(&mut state).for_each(say_ends);
+    if let Some(Value::Object(ticker)) = state.get_mut("expressions").and_then(|x| x.get_mut("ticker"))
+        && !text_of(ticker, "handlerLatex").is_empty()
+        && text_of(ticker, "minStepLatex").is_empty()
+    {
+        ticker.insert("minStepLatex".into(), "0".into());
     }
+    state
 }
 
 /// the same, where nothing, no and an empty text are one
@@ -279,6 +280,21 @@ fn declarations(taker: &mut Taker) -> Result<HashMap<Str, Decl>, Refused> {
     Ok(ids.into_iter().zip(decls).collect())
 }
 
+/// {name in the graph: name in the source}, also for what is new there: a whole graph taken over may get nicer names, a line written
+/// back has to make just the name it has
+fn exact_names(state: &Object, names: &HashMap<Str, Str>) -> HashMap<Str, Str> {
+    let mut out = names.clone();
+    let mut taken: HashSet<Str> = names.values().cloned().collect();
+    for e in items(state).iter().filter_map(Value::as_object) {
+        let Some(n) = split_define(text_of(e, "latex")).name.filter(|n| !out.contains_key(n)) else { continue };
+        let own = Str::from(n.replace("_{", "").replace('}', ""));
+        if desmos(&own) == n && !is_reserved(&own) && !is_fragile(&own) && taken.insert(own.clone()) {
+            out.insert(n, own);
+        }
+    }
+    out
+}
+
 /// {address: (file, data)}
 type Pictures = IndexMap<String, (String, String)>;
 
@@ -313,7 +329,7 @@ impl<'a> Back<'a> {
         let none = Texts::new();
         let project = Project::new(&none)?;
         let mut told = |state: &Object| {
-            let mut taker = Taker::new(&project, state.clone(), source.names.clone())?;
+            let mut taker = Taker::new(&project, state.clone(), exact_names(state, &source.names))?;
             taker.pictures = std::mem::take(&mut pictures); // a new picture gets a name that is still free
             let told = declarations(&mut taker)?;
             pictures = taker.pictures;
@@ -433,7 +449,7 @@ impl<'a> Back<'a> {
         let Some(now) = self.now.get(id) else { return Ok(None) };
         let Some(mine) = mine.filter(|mine| new.items.contains_key(mine)) else { return Err(CANNOT.into()) };
         let mut made = by_id(&normal_state(&new.graph, None)).shift_remove(&mine).unwrap_or_default();
-        fill(&mut made);
+        say_ends(&mut made);
         let (want, was) = (&self.normal[id], self.was.get(id));
         let fields: IndexSet<&String> = want.keys().chain(was.into_iter().flat_map(|was| was.keys())).collect();
         let is_asked = |k: &str| !matches!(k, "id" | "folderId") && match was {
@@ -512,6 +528,8 @@ impl<'a> Back<'a> {
                     let new = with_note(block.options.get(k).map_or(&[], |rows| rows), new.clone());
                     block.options.insert(k.clone(), new);
                 }
+                // what is hidden now keeps its color for later
+                None if old.shown && new.is(Kind::Define) && !new.shown => {}
                 None => _ = block.options.shift_remove(k),
             }
         }
@@ -628,12 +646,214 @@ impl<'a> Back<'a> {
     }
 }
 
+/// the names of a formula, one after the other, each with what it becomes
+fn names_through(latex: &str, new: &mut dyn FnMut(&str) -> Option<String>) -> String {
+    let (latex, mut out, mut at) = (read_greek(latex), String::new(), 0);
+    while at < latex.len() {
+        let found = scan(&latex, at);
+        let end = found.map_or_else(|| at + latex[at..].chars().next().map_or(1, char::len_utf8), |(_, end)| end);
+        let text = &latex[at..end];
+        let name = found.filter(|(kind, _)| matches!(kind, Token::Name | Token::Letter)).and_then(|_| new(&with_braces(text)));
+        out.push_str(name.as_deref().unwrap_or(text));
+        at = end;
+    }
+    write_greek(&out)
+}
+
+/// {name: name}, as Desmos writes them
+type Renames = IndexMap<String, String>;
+
+/// a graph, or a part of one, with other names in its formulas
+fn with_names(x: &Value, new: &Renames, key: &str) -> Value {
+    match x {
+        Value::Object(o) => o.iter().map(|(k, v)| (k.clone(), with_names(v, new, k))).collect::<Object>().into(),
+        Value::Array(a) => a.iter().map(|v| with_names(v, new, key)).collect(),
+        Value::String(s) if key == "label" => {
+            let mut s = s.clone();
+            for (a, b) in new {
+                let (a, b) = (write_greek(a), write_greek(b));
+                let plain = |n: &str| n.replace(['{', '}'], ""); // ${s_ize} there
+                s = s.replace(&format!("${{{a}}}"), &format!("${{{b}}}")).replace(&format!("${{{}}}", plain(&a)), &format!("${{{}}}", plain(&b)));
+            }
+            s.into()
+        }
+        Value::String(s) if is_formula(key) => names_through(s, &mut |n| new.get(n).cloned()).into(),
+        x => x.clone(),
+    }
+}
+
+/// the names in the formulas of a graph
+fn names_of(x: &Value, key: &str, found: &mut HashSet<String>) {
+    match x {
+        Value::Object(o) => o.iter().for_each(|(k, v)| names_of(v, k, found)),
+        Value::Array(a) => a.iter().for_each(|v| names_of(v, key, found)),
+        Value::String(s) if is_formula(key) => _ = names_through(s, &mut |n| {
+            found.insert(n.into());
+            None
+        }),
+        _ => {}
+    }
+}
+
+/// a program with other names in it; comments stay
+fn renamed_text(text: &str, own: &HashMap<Str, Str>) -> String {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let new = |n: &str| own.get(n).map_or(n, |own| &**own).to_string();
+    let (mut out, mut rest, mut before) = (String::new(), text, ' ');
+    while let Some(c) = rest.chars().next() {
+        let size = match c {
+            '"' => {
+                let (mut size, mut is_escaped) = (0, false);
+                for (at, c) in rest.char_indices().skip(1) {
+                    match c {
+                        _ if is_escaped && c != '\n' => is_escaped = false,
+                        '\\' => is_escaped = true,
+                        '\n' => break,
+                        '"' => {
+                            size = at + 1;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                let (mut quoted, mut done) = (&rest[..size], String::new());
+                while let Some(at) = quoted.find("${").into_iter().chain(quoted.find("$[")).min() {
+                    done.push_str(&quoted[..at + 2]);
+                    quoted = &quoted[at + 2..];
+                    let long = quoted.find(|c| !is_word(c)).unwrap_or(quoted.len());
+                    let is_name = quoted[long..].starts_with(if done.ends_with('{') { '}' } else { ']' });
+                    done += &if is_name { new(&quoted[..long]) } else { quoted[..long].into() };
+                    quoted = &quoted[long..];
+                }
+                out += &(done + quoted);
+                size
+            }
+            '#' => {
+                let size = rest.find('\n').unwrap_or(rest.len());
+                out += &rest[..size];
+                size
+            }
+            c if c.is_alphabetic() && !is_word(before) && before != '.' => {
+                let size = rest.find(|c| !is_word(c)).unwrap_or(rest.len());
+                out += &new(&rest[..size]);
+                size
+            }
+            _ => 0,
+        };
+        let size = if size == 0 {
+            out.push(c);
+            c.len_utf8()
+        } else {
+            size
+        };
+        before = rest[..size].chars().next_back().unwrap_or(' ');
+        rest = &rest[size..];
+    }
+    out
+}
+
+/// what was renamed before the rest is written back
+struct Renamed {
+    files: Texts,
+    before: Object,
+    after: Object,
+    ids: IndexMap<Str, Str>,
+    lines: Vec<Value>,
+}
+
+/// Names that were changed everywhere in the graph are changed in the program at once: one line after the other can't be right.
+/// The graphs come as if the program had always had the new names. None: there is nothing like that.
+fn renamed(files: &Texts, main: &str, before: &Object, after: &Object) -> Result<Option<Renamed>, Refused> {
+    let (was, now) = (by_id(before), by_id(after));
+    let head = |e: Option<&Object>| e.and_then(|e| split_define(text_of(e, "latex")).name);
+    let mut pairs: IndexMap<String, Option<(String, Str)>> = IndexMap::new();
+    for (id, e) in &now {
+        if let (Some(a), Some(b)) = (head(was.get(id)), head(Some(e)))
+            && a != b
+        {
+            let is_new = !pairs.contains_key(&*a);
+            pairs.insert(a.to_string(), is_new.then(|| (b.to_string(), id.clone())));
+        }
+    }
+    if pairs.is_empty() {
+        return Ok(None);
+    }
+    let [mut there, mut here] = [HashSet::new(), HashSet::new()];
+    names_of(before.get("expressions").unwrap_or(&Value::Null), "", &mut there);
+    names_of(after.get("expressions").unwrap_or(&Value::Null), "", &mut here);
+    let pairs: IndexMap<String, (String, Str)> = pairs.into_iter().filter_map(|(a, x)| x.filter(|x| !here.contains(&a) && !there.contains(&x.0)).map(|x| (a, x))).collect();
+    if pairs.is_empty() || pairs.values().map(|x| &x.0).collect::<HashSet<_>>().len() < pairs.len() {
+        return Ok(None);
+    }
+    let old = Source::new(files.clone(), main)?;
+    let (none, mut own) = (Texts::new(), HashMap::new());
+    let project = Project::new(&none)?;
+    let mut taker = Taker::new(&project, after.clone(), exact_names(after, &old.names))?;
+    for (a, (_, id)) in &pairs {
+        if let Some((d, ..)) = taker.declaration(&now[id])
+            && let (Some(was), Some(is)) = (old.names.get(&**a), d.name)
+        {
+            own.insert(was.clone(), is);
+        }
+    }
+    let files: Texts = files.iter().map(|(f, text)| (f.clone(), if f.ends_with(".plot") { renamed_text(text, &own) } else { text.clone() })).collect();
+    let Ok(new) = Source::new(files.clone(), main) else { return Ok(None) };
+    if old.at.len() != new.at.len() {
+        return Ok(None);
+    }
+    let ids: HashMap<&Str, &Str> = old.at.keys().zip(new.at.keys()).collect();
+    let latex: Renames = pairs.iter().map(|(a, (b, _))| (a.clone(), b.clone())).collect();
+    let moved = |g: &Object| {
+        let mut g = match with_names(&Value::Object(g.clone()), &latex, "") { Value::Object(g) => g, _ => Object::new() };
+        for e in items_mut(&mut g) {
+            for key in ["id", "folderId"] {
+                if let Some(new) = ids.get(&Str::from(text_of(e, key))).filter(|_| e.contains_key(key)) {
+                    e.insert(key.into(), (&***new).into());
+                }
+            }
+        }
+        g
+    };
+    if !json::equal(&normal_state(&moved(&old.graph), None).into(), &normal_state(&new.graph, None).into()) {
+        return Ok(None);
+    }
+    Ok(Some(Renamed {
+        before: moved(before),
+        after: moved(after),
+        lines: pairs.values().filter_map(|(_, id)| old.at.get(id)).map(|(file, line)| json!([file, line])).collect(),
+        ids: old.at.keys().zip(new.at.keys()).filter(|(a, b)| a != b).map(|(a, b)| (a.clone(), b.clone())).collect(),
+        files,
+    }))
+}
+
 /// files: {name: text}; before and after: the graph as Desmos had it when the program was loaded, and as it is now.
 /// {"files", "ids": {id in the graph: the id the program gives it now}, "left": [{"id", "why"}], "lines": [[file, line]]}
 pub fn write_back(files: Texts, main: &str, before: Object, after: Object) -> Result<Value, Refused> {
     roomy(|| {
-        let mut back = Back::new(files, main, before, after)?;
+        let first = renamed(&files, main, &before, &after)?;
+        let (mut early, mut lines) = (IndexMap::new(), vec![]);
+        let mut back = match first {
+            None => Back::new(files, main, before, after)?,
+            Some(first) => {
+                (early, lines) = (first.ids, first.lines);
+                Back::new(first.files, main, first.before, first.after)?
+            }
+        };
         back.work();
+        if !early.is_empty() {
+            let in_graph: HashMap<Str, Str> = early.iter().map(|(a, b)| (b.clone(), a.clone())).collect();
+            for (id, own) in std::mem::take(&mut back.ids) {
+                early.insert(in_graph.get(&id).unwrap_or(&id).clone(), own);
+            }
+            back.ids = early;
+            for x in &mut back.left {
+                if let Some(id) = x["id"].as_str().and_then(|id| in_graph.get(&Str::from(id))) {
+                    x["id"] = (&**id).into();
+                }
+            }
+            let more: Vec<Value> = back.lines.iter().filter(|x| !lines.contains(x)).cloned().collect();
+            back.lines = [lines, more].concat();
+        }
         let files: Object = back.source.files.into_iter().map(|(name, text)| (name, text.into())).collect();
         let ids: Object = back.ids.into_iter().map(|(id, own)| (id.to_string(), (&*own).into())).collect();
         Ok(json!({"files": files, "ids": ids, "left": back.left, "lines": back.lines}))

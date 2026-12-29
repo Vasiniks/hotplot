@@ -53,8 +53,22 @@ pub fn load(text: &str) -> Result<Object, String> {
     }
 }
 
-/// Desmos leaves out where a picture is and how large if that is as in the beginning: a program says it
+/// how a slider moves: the word of the source, and what Desmos calls it
+pub const MOVES: [(&str, &str); 4] = [("playing", "isPlaying"), ("reversed", "playDirection"), ("loopMode", "loopMode"), ("period", "animationPeriod")];
+
+/// the ends of a slider that Desmos leaves out because they are as in the beginning
+pub fn say_ends(e: &mut Object) {
+    let Some(Value::Object(s)) = e.get_mut("slider") else { return };
+    for (end, hard, usual) in [("min", "hardMin", "-10"), ("max", "hardMax", "10")] {
+        if is_truthy(s.get(hard)) && !is_truthy(s.get(end)) {
+            s.insert(end.into(), usual.into());
+        }
+    }
+}
+
+/// what Desmos leaves out, a program says: also where a picture is and how large
 pub fn whole(mut state: Object) -> Object {
+    items_mut(&mut state).for_each(say_ends);
     for e in items_mut(&mut state).filter(|e| text_of(e, "type") == "image") {
         for (key, usual) in [("center", "\\left(0,0\\right)"), ("width", "10"), ("height", "10")] {
             e.entry(key).or_insert_with(|| usual.into());
@@ -466,12 +480,22 @@ impl Kinds {
         strange
     }
 
-    /// does Desmos draw this when it isn't hidden?
-    pub fn draws(&mut self, x: &Tree, params: Option<&[Str]>) -> bool {
+    /// does Desmos draw this when it isn't hidden? Of functions those that make a number out of one number, whatever that is called
+    pub fn draws(&mut self, x: &Tree, params: Option<&[Str]>, complex: bool) -> bool {
         let kind = self.kind(x, params.unwrap_or(&[]));
         match params {
-            Some(params) => matches!(params, [p] if &**p == "x") && matches!(kind, What::Number | What::Point),
-            None => matches!(kind, What::Point | What::Shape | What::Equation) || names_in(x).iter().any(|n| matches!(&**n, "x" | "y")),
+            Some([p]) => kind == What::Number && (&**p == "x" || !complex) && !opens(x, p),
+            Some(_) => false,
+            None => {
+                let is_plot = matches!(&**x, Builtin(f, ..) if matches!(&**f, "normaldist" | "tdist" | "chisqdist" | "uniformdist" | "binomialdist" | "poissondist" | "geodist"));
+                let mut free = names_in(x).into_iter().filter(|n| matches!(&**n, "x" | "y" | "t" | "\\theta") || complex && &**n == "i");
+                is_plot || matches!(kind, What::Point | What::Shape | What::Equation) || free.any(|n| !self.trees.contains_key(&n))
+            }
         }
     }
+}
+
+/// is something of `own` read, an element or .x? Then it is a list or a point
+fn opens(x: &Tree, own: &Str) -> bool {
+    any(x, |y| matches!(&**y, At(a, _) | Member(a, _) if matches!(&**a, Name(n) if n == own)))
 }

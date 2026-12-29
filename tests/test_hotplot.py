@@ -455,6 +455,53 @@ class Groups(Folder):
                 shutil.rmtree(out)
 
 
+class Sliders(Folder):
+    """a slider and the other settings of an item say in words what Desmos keeps, and come back the same"""
+
+    def there_and_back(self, *items):
+        """the source of these items; building it again gives the same graph"""
+        graph = self.graph([{"type": "expression", "id": str(k), "color": "#c74440", **e} for k, e in enumerate(items, 1)])
+        with open(os.path.join(self.dir, "graph.json"), "w", encoding="utf-8") as f:
+            json.dump(graph, f)
+        out = os.path.join(self.dir, "out")
+        shutil.rmtree(out, ignore_errors=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            take_over(os.path.join(self.dir, "graph.json"), out)
+        text = Path(out, "main.plot").read_text("utf-8")
+        self.assertNotIn("json", text)
+        return text.strip()
+
+    def slider(self, s):
+        return self.there_and_back({"latex": "g=-6.17", "hidden": True, "slider": s}).replace("var g = -6.17", "").replace("\n    ", "|").strip("|")
+
+    def test_missing_end_is_ten(self):
+        self.assertEqual(self.slider({"hardMin": True, "hardMax": True, "max": "0", "playDirection": -1}), "slider: -10 to 0|reversed: yes")
+        self.assertEqual(self.slider({"hardMin": True, "hardMax": True}), "slider: -10 to 10")
+        self.assertEqual(self.slider({"hardMin": True}), "slider: -10 to infinity")
+
+    def test_how_it_moves(self):
+        self.assertEqual(self.slider({"isPlaying": True, "loopMode": "LOOP_FORWARD", "animationPeriod": 8000}), 'playing: yes|loopMode: "LOOP_FORWARD"|period: 8000')
+        self.assertEqual(self.slider({"step": "0.5"}), "step: 0.5")
+        self.assertEqual(self.slider({"animationPeriod": 2500.5}), "period: 2500.5")
+
+    def test_an_end_without_effect_is_not_told(self):
+        self.assertEqual(self.slider({"min": "1", "isPlaying": False}), "")
+        self.assertEqual(self.slider({"min": "1", "hardMax": True, "max": "5"}), "slider: -infinity to 5")
+
+    def test_ranges_and_descriptions(self):
+        text = self.there_and_back({"latex": r"\left(\cos\left(t\right),\sin\left(t\right)\right)", "parametricDomain": {"min": "0", "max": r"2\pi"}},
+                                   {"latex": "a=1", "hidden": True},
+                                   {"latex": r"\left(1,2\right)", "dragMode": "NONE", "clickableInfo": {"enabled": True, "latex": r"a\to 2", "description": "two"}})
+        self.assertIn("parametricDomain: 0 to 2 * pi", text)
+        self.assertIn('clickDescription: "two"', text)
+
+    def test_mistakes(self):
+        for option, message in (("playing: 3", "playing is yes or no"), ('loopMode: "ROUND"', "loopMode is one of"), ("period: yes", "period is a number")):
+            with self.subTest(option=option), self.assertRaises(Refused) as e:
+                compile_project(project(self.dir, main_plot=f"var a = 1\n    {option}\n"))
+            self.assertIn(message, str(e.exception))
+
+
 class Slow(Folder):
     def test_a_shape_that_is_only_a_call(self):
         """a point or shape that is nothing but a call of an own function; numbers and anything more than a call are fine"""
@@ -998,7 +1045,7 @@ class RoundTrip(Folder):
         g = self.graph(items, {"handlerLatex": r"N\to N+1", "minStepLatex": "50", "playing": False})
         folder = self.prove(g)
         text = "".join(Path(os.path.join(folder, f)).read_text("utf-8") for f in os.listdir(folder) if f.endswith(".plot"))
-        for s in ("\ny = x^2 * ", "period: 50", "raw ", 'label: "${N} and ${x1}"'):
+        for s in ("y = x^2 * ", "period: 50", "raw ", 'label: "${N} and ${x1}"'):
             self.assertIn(s, text)
 
     def test_changed_source(self):

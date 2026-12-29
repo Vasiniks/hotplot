@@ -11,7 +11,7 @@ use crate::declaration::{Decl, Field, Fields, Kind, Var};
 use crate::differ::differences;
 use crate::formula::{raw, read, show, split_define};
 use crate::fragile::is_fragile;
-use crate::graphs::{FORMULAS, Kinds, functions, is_truthy, items, labels, picture_in, spots, text_of};
+use crate::graphs::{FORMULAS, Kinds, MOVES, functions, is_truthy, items, labels, picture_in, spots, text_of};
 use crate::json::{self, Object, dump, dump_ascii, dump_indented};
 use crate::load::load;
 use crate::parts::all_of;
@@ -21,7 +21,7 @@ use crate::python::repr;
 use crate::shorten::{sayable, shorten_all};
 use crate::short::{actions_of, expand_all};
 use crate::steps::{endless, late};
-use crate::syntax::{self, BUILTINS, COLORS, is_block, is_reserved, write};
+use crate::syntax::{self, BUILTINS, COLORS, RANGES, is_block, is_reserved, write};
 use crate::texts::in_note;
 use crate::tree::{self, Names, Node, Piece, Str, Tree, any, bound_in, each, is_action, is_constant, name, names_in, num, rename, word};
 use indexmap::{IndexMap, IndexSet};
@@ -32,7 +32,6 @@ type Result<T> = std::result::Result<T, Refused>;
 
 /// so many items fit in main.plot
 const SMALL: usize = 60;
-const HEAD: &str = "# `hotplot build` makes the graph from this folder.\n\n";
 /// where a project without a table of names keeps what stands before the first folder
 const START: &str = "01-start.plot";
 
@@ -71,6 +70,7 @@ pub struct Taker<'a> {
     params: HashMap<Str, Option<Vec<Str>>>,
     actions: Names,
     kinds: Kinds,
+    complex: bool,
     /// what actions write to
     assigned: Names,
     /// {name in the graph: name in the source}
@@ -148,6 +148,7 @@ impl<'a> Taker<'a> {
             params: HashMap::new(),
             actions: Names::new(),
             kinds: Kinds::default(),
+            complex: false,
             assigned: Names::new(),
             new: IndexMap::new(),
             seen: HashSet::new(),
@@ -239,6 +240,7 @@ impl<'a> Taker<'a> {
         }
         let params = self.params.iter().map(|(n, own)| (n.clone(), own.clone().unwrap_or_default())).collect();
         self.kinds = Kinds::new(self.trees.iter().map(|(n, x)| (n.clone(), x.clone())).collect(), params);
+        self.complex = self.state["graph"]["complex"] == true;
         for e in items {
             let own = self.body.get(text_of(e, "id"));
             for (spot, s) in crate::graphs::formulas_of(e) {
@@ -551,7 +553,7 @@ impl<'a> Taker<'a> {
         let inert = rest.shift_remove("disableGraphInteractions").unwrap_or(Value::Null);
         let usual = if e.contains_key("clickableInfo") { Value::Null } else { Value::Bool(true) };
         if !json::equal(&inert, &usual) {
-            d.fields.insert("inert".into(), Field::Json(inert));
+            d.fields.insert("inert".into(), Field::yes(is_truthy(Some(&inert))));
         }
         keep.insert("name".into(), label.into());
         (d, key)
@@ -606,7 +608,7 @@ impl<'a> Taker<'a> {
             if !does && hidden {
                 d.fields.insert("hidden".into(), Field::yes(true));
             }
-            self.with_slider(&mut d, &key, rest);
+            self.with_slider(&mut d, &key, rest, keep);
             return (d, key);
         };
         let key = self.new[&n].clone();
@@ -625,18 +627,20 @@ impl<'a> Taker<'a> {
             d.params = Some(own.iter().map(|p| names.get(p).map_or_else(|| p.clone(), |s| (*s).clone())).collect());
         }
         let labelled = is_truthy(e.get("showLabel")) && is_truthy(e.get("label")) && !does;
-        d.shown = labelled || !hidden && !does && self.kinds.draws(&x, params.as_deref());
+        d.shown = labelled || !hidden && !does && self.kinds.draws(&x, params.as_deref(), self.complex);
         if d.shown && hidden {
             d.fields.insert("hidden".into(), Field::yes(true)); // only its label is seen
         }
         if !d.shown && !hidden {
             keep.insert("hidden".into(), false.into());
+        } else if !d.shown && !does && params.is_some() && self.kinds.draws(&x, params.as_deref(), self.complex) {
+            d.fields.insert("hidden".into(), Field::yes(true)); // said of a function that would be a curve
         }
-        self.with_slider(&mut d, &key, rest);
+        self.with_slider(&mut d, &key, rest, keep);
         (d, key)
     }
 
-    fn with_slider(&mut self, d: &mut Decl, key: &Str, rest: &mut Object) {
+    fn with_slider(&mut self, d: &mut Decl, key: &Str, rest: &mut Object, keep: &mut Object) {
         let Some(slider) = rest.shift_remove("slider") else { return };
         let s = slider.as_object().cloned().unwrap_or_default();
         let is_hard = |end: &str, hard: &str| s.get(hard) == Some(&Value::Bool(true)) && is_truthy(s.get(end));
@@ -654,7 +658,34 @@ impl<'a> Taker<'a> {
             "step" => step,
             _ => false,
         };
+        let says_nothing = s.is_empty();
         let more: Object = s.into_iter().filter(|(k, _)| !is_told(k)).collect();
+        // an end the slider doesn't keep to means nothing
+        let is_idle = |k: &str, v: &Value| matches!(k, "min" | "max") || matches!(k, "hardMin" | "hardMax" | "isPlaying" | "step") && !is_truthy(Some(v));
+        let (idle, mut more): (Object, Object) = more.into_iter().partition(|(k, v)| is_idle(k, v));
+        let mut is_said = says_nothing || !idle.is_empty();
+        if !idle.is_empty() {
+            keep.insert("slider".into(), idle.into());
+        }
+        for (word, field) in MOVES {
+            let Some(v) = more.get(field) else { continue };
+            let told = match (field, v) {
+                ("isPlaying", Value::Bool(true)) => Field::yes(true),
+                ("playDirection", v) if v.as_f64() == Some(-1.0) => Field::yes(true),
+                ("loopMode", Value::String(mode)) => Field::Text(mode.as_str().into()),
+                ("animationPeriod", Value::Number(n)) => match n.as_f64().filter(|n| (1.0..1e15).contains(n)) {
+                    Some(n) => Field::Tree(num(&n.to_string())),
+                    None => continue,
+                },
+                _ => continue,
+            };
+            more.shift_remove(field);
+            d.fields.insert(word.into(), told);
+            is_said = true;
+        }
+        if is_said && !low && !high && !step {
+            d.slider.clear();
+        }
         if !more.is_empty() {
             d.fields.insert("sliderOptions".into(), Field::Json(self.hidden("slider", more.into())));
         }
@@ -703,6 +734,10 @@ impl<'a> Taker<'a> {
             if !has_action {
                 more.insert("latex".into(), click.get("latex").cloned().unwrap_or(Value::Null));
             }
+            if let Some(Value::String(says)) = more.get("description") {
+                d.fields.insert("clickDescription".into(), Field::Text(says.as_str().into()));
+                more.shift_remove("description");
+            }
             if !more.is_empty() {
                 d.fields.insert("clickOptions".into(), Field::Json(self.hidden("clickableInfo", more.into())));
             }
@@ -744,6 +779,13 @@ impl<'a> Taker<'a> {
         for (k, v) in others {
             let color = |v: &str| COLORS.iter().find(|(w, code)| *code == v && !self.memory.names.contains_key(*w)).map(|(w, _)| *w);
             match v {
+                Value::Object(ends) if key.is_some() && RANGES.contains(&&*k) && ends.len() == 2 && ["min", "max"].iter().all(|end| !text_of(&ends, end).is_empty()) => {
+                    let told = ["min", "max"].map(|end| {
+                        let x = self.read(text_of(&ends, end));
+                        key.map_or_else(|| x.clone(), |key| self.told(key, &x, &[], None))
+                    });
+                    out.insert(k.into(), Field::Tree(Tree::new(Node::List(told.into()))));
+                }
                 Value::String(s) if k == "label" => _ = out.insert("label".into(), Field::Text(self.label(&s).into())),
                 Value::String(s) => {
                     let field = color(&s).filter(|_| k == "color").map_or_else(|| Field::Text(s.as_str().into()), |w| Field::Tree(name(w)));
@@ -761,7 +803,7 @@ impl<'a> Taker<'a> {
         let handler = Some(text_of(&ticker, "handlerLatex")).filter(|s| !s.is_empty())?;
         let mut d = blank(Kind::Every);
         let key = Str::from("ticker");
-        let step = self.read(if ticker.contains_key("minStepLatex") { text_of(&ticker, "minStepLatex") } else { "0" });
+        let step = self.read(Some(text_of(&ticker, "minStepLatex")).filter(|s| !s.is_empty()).unwrap_or("0"));
         let step = self.told(&key, &step, &[], None);
         if step != num("0") {
             d.fields.insert("minStep".into(), Field::Tree(step));
@@ -817,12 +859,12 @@ impl<'a> Taker<'a> {
         let written = |ds: &[Decl]| write(ds).map_err(Refused);
         if self.table.is_none() && many <= SMALL {
             let all: Vec<Decl> = std::mem::take(&mut files).into_values().flatten().chain(ticker).collect();
-            return Ok(IndexMap::from([("main.plot".to_string(), HEAD.to_string() + &written(&all)?)]));
+            return Ok(IndexMap::from([("main.plot".to_string(), written(&all)?)]));
         }
         let mut out: IndexMap<String, String> = files.iter().map(|(f, ds)| Ok((f.clone(), written(ds)?))).collect::<Result<_>>()?;
         let include = |f: &String| Decl { name: Some(f.as_str().into()), ..blank(Kind::Include) };
         let main: Vec<Decl> = files.keys().map(include).chain(ticker).collect();
-        out.insert("main.plot".into(), HEAD.to_string() + &written(&main)?);
+        out.insert("main.plot".into(), written(&main)?);
         Ok(out)
     }
 

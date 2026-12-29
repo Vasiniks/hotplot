@@ -1,4 +1,6 @@
 import copy
+import json
+import re
 import unittest
 
 from hotplot.service import call
@@ -55,6 +57,37 @@ class Back(unittest.TestCase):
     def test_value_keeps_its_comment(self):
         self.expect(lambda g, e: e["src-speed"].update(latex="s_{peed}=4.5"), ("num speed = 3  ", "num speed = 4.5  "))
 
+    def test_renamed_everywhere(self):
+        def change(g, e):
+            g["expressions"] = json.loads(json.dumps(g["expressions"]).replace("s_{peed}", "v").replace("${s_peed}", "${v}"))
+        r = self.after(change)
+        self.assertEqual(r["left"], [])
+        self.assertEqual(r["files"]["main.plot"], re.sub(r"\bspeed\b", "v", PROGRAM))
+        self.assertEqual(r["ids"], {"src-speed": "src-v"})
+
+    def test_renamed_and_changed(self):
+        def change(g, e):
+            g["expressions"] = json.loads(json.dumps(g["expressions"]).replace("s_{peed}", "v_{elocity}").replace("${s_peed}", "${v_elocity}"))
+            next(x for x in g["expressions"]["list"] if x["id"] == "src-speed")["latex"] = "v_{elocity}=7"
+        r = self.after(change)
+        self.assertEqual(r["left"], [])
+        self.assertEqual(r["files"]["main.plot"], re.sub(r"\bspeed\b", "velocity", PROGRAM).replace("velocity = 3", "velocity = 7"))
+
+    def test_names_with_a_capital(self):
+        def change(g, e):
+            g["expressions"] = json.loads(json.dumps(g["expressions"]).replace("s_{peed}", "S_{peed}").replace("${s_peed}", "${S_peed}"))
+            g["expressions"]["list"].append({"type": "expression", "id": "9", "latex": "R_{ed}=2S_{peed}"})
+        r = self.after(change)
+        self.assertEqual(r["left"], [])
+        self.assertIn("num Speed = 3 ", r["files"]["main.plot"])
+        self.assertIn("num Red = 2 * Speed", r["files"]["main.plot"])
+        self.assertEqual(r["ids"], {"src-speed": "src-Speed", "9": "src-Red"})
+
+    def test_renamed_in_one_line_only(self):
+        r = self.after(lambda g, e: e["src-speed"].update(latex="v=3"))
+        self.assertEqual(r["files"]["main.plot"], PROGRAM)
+        self.assertEqual([x["id"] for x in r["left"]], ["src-speed"])
+
     def test_point_dragged(self):
         self.expect(lambda g, e: e["src-ball"].update(latex=r"b_{all}=\left(s_{peed},-1.25\right)"), ("(speed, 2)", "(speed, -1.25)"))
 
@@ -65,10 +98,25 @@ class Back(unittest.TestCase):
         self.expect(lambda g, e: e["src-speed"].update(slider={"hardMin": True, "hardMax": True, "min": "1", "step": "0.5"}),
                     ("slider: 0 to 10", "slider: 1 to 10\n    step: 0.5"))
 
+    def test_slider_that_runs_downwards(self):
+        self.expect(lambda g, e: e["src-speed"].update(slider={"hardMin": True, "hardMax": True, "max": "0", "playDirection": -1}),
+                    ("slider: 0 to 10", "slider: -10 to 0\n    reversed: yes"))
+
     def test_hidden(self):
         r = self.after(lambda g, e: next(x for i, x in e.items() if "ring" in i).update(hidden=True))
         self.assertEqual(r["left"], [])
         self.assertIn('"ring": x^2 + y^2 = speed\n        show: no\n', r["files"]["main.plot"])
+
+    def test_what_is_hidden_keeps_its_color(self):
+        text = "fcn f(x) = x^2\n    show: yes\n    color: red\n"
+        self.graph = Source({"main.plot": text}, "main.plot").graph
+        r = self.after(lambda g, e: e["src-f"].update(hidden=True), text)
+        self.assertEqual(r["files"]["main.plot"], text.replace("yes", "no"))
+
+    def test_ticker_without_a_step(self):
+        for step in ({}, {"minStepLatex": ""}, {"minStepLatex": "0"}, {"minStepLatex": "20"}):
+            graph = {"version": 11, "graph": {}, "expressions": {"list": [{"type": "expression", "id": "1", "latex": "a=1"}], "ticker": {"handlerLatex": "a\\to a+1", **step}}}
+            self.assertNotIn("error", call({"do": "import", "graph": graph}), step)
 
     def test_formula_of_a_drawing(self):
         self.expect(lambda g, e: next(x for i, x in e.items() if "ring" in i).update(latex="x^{2}+y^{2}=9"), ("y^2 = speed", "y^2 = 9"))

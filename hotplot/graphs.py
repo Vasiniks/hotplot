@@ -31,13 +31,25 @@ def load(path):
 
 
 UNSAID = {"center": "\\left(0,0\\right)", "width": "10", "height": "10"}
+ENDS = {"min": ("hardMin", "-10"), "max": ("hardMax", "10")}     # of a slider: Desmos leaves them out
+# how a slider moves: the word of the source, and what Desmos calls it
+MOVES = {"playing": "isPlaying", "reversed": "playDirection", "loopMode": "loopMode", "period": "animationPeriod"}
+
+
+def said(e):
+    """an item with what Desmos leaves out because it is as in the beginning: where a picture is and how large, the ends of a slider"""
+    if e.get("type") == "image":
+        return {**e, **{k: v for k, v in UNSAID.items() if k not in e}}
+    s = e.get("slider") or {}
+    more = {end: usual for end, (hard, usual) in ENDS.items() if s.get(hard) and not s.get(end)}
+    return {**e, "slider": {**s, **more}} if more else e
 
 
 def whole(state):
-    """Desmos leaves out where a picture is and how large if that is as in the beginning: a program says it"""
+    """what Desmos leaves out, a program says"""
     if not state.get("expressions", {}).get("list"):
         return state
-    return {**state, "expressions": {**state["expressions"], "list": [{**e, **{k: v for k, v in UNSAID.items() if k not in e}} if e.get("type") == "image" else e for e in state["expressions"]["list"]]}}
+    return {**state, "expressions": {**state["expressions"], "list": [said(e) for e in state["expressions"]["list"]]}}
 
 
 def save(state, path):
@@ -230,9 +242,16 @@ class Kinds:
                 return True
         return any(self.unsure(y) for y in children(x))
 
-    def draws(self, x, params):
-        """does Desmos draw this when it isn't hidden?"""
+    PLOTS = {"\\normaldist", "\\tdist", "\\chisqdist", "\\uniformdist", "\\binomialdist", "\\poissondist", "\\geodist"}
+
+    def draws(self, x, params, complex_=False):
+        """does Desmos draw this when it isn't hidden? Of functions those that make a number out of one number, whatever that is called"""
         kind = self.kind(x, set(params or ()))
         if params is not None:
-            return params == ["x"] and kind in ("number", "point")
-        return kind in ("point", "shape", "equation") or any(n in ("x", "y") for n in names_in(x))
+            return len(params) == 1 and kind == "number" and (params == ["x"] or not complex_) and not self.opens(x, params[0])
+        free = {"x", "y", "t", "\\theta", *(["i"] if complex_ else [])} - set(self.trees)
+        return kind in ("point", "shape", "equation") or x[0] == "call" and x[1] in self.PLOTS or any(n in free for n in names_in(x))
+
+    def opens(self, x, own):
+        """is something of `own` read, an element or .x? Then it is a list or a point"""
+        return x[0] in ("at", "member") and x[1] == ("name", own) or any(self.opens(y, own) for y in children(x))

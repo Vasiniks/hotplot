@@ -48,6 +48,6 @@ fn same_as_python() {
     }
     // where cargo has put the programs
     let programs = Path::new(env!("CARGO_BIN_EXE_hotplot")).parent().unwrap_or(here);
-    let done = Command::new("python").args(["tests/same.py", "examples", "docs", "tests", "graphs", "back", "commands"]).current_dir(here).env("HOTPLOT_PROGRAMS", programs).status();
+    let done = Command::new("python").args(["tests/same.py", "examples", "docs", "tests", "graphs", "back", "renames", "commands"]).current_dir(here).env("HOTPLOT_PROGRAMS", programs).status();
     assert!(done.is_ok_and(|status| status.success()), "the two compilers differ: python compiler/tests/same.py shows where");
 }

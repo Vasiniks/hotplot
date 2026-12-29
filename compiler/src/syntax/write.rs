@@ -2,7 +2,7 @@
 use super::lines::{SIGNS_ON, indent_of, lines_of, looks_defined};
 use super::reader::is_curve;
 use super::token::open_text;
-use super::words::{MARK, STEP, WIDE, is_syntax};
+use super::words::{MARK, RANGES, STEP, WIDE, is_syntax};
 use crate::declaration::{Decl, Field, Kind, Var};
 use crate::json;
 use crate::python::{head, len, repr, rstrip};
@@ -582,7 +582,10 @@ enum Said<'a> {
 fn options(d: &Decl) -> Vec<(&str, Said<'_>)> {
     let mut out = vec![];
     if let [low, high, step @ ..] = &d.slider[..] {
-        out.push(("slider", Said::Text(format!("{} to {}", show(low), show(high)))));
+        let (low, high) = (show(low), show(high));
+        if step.is_empty() || (&*low, &*high) != ("-infinity", "infinity") {
+            out.push(("slider", Said::Text(format!("{low} to {high}"))));
+        }
         out.extend(step.first().map(|x| ("step", Said::Text(show(x)))));
     }
     for (k, v) in &d.fields {
@@ -590,6 +593,10 @@ fn options(d: &Decl) -> Vec<(&str, Said<'_>)> {
             Field::Tree(v) if &**k == "click" => {
                 let one = Some(v).filter(|v| is_short(v)).map(show_statement).filter(|one| len(one) <= 60);
                 ("click", one.map_or(Said::Block(v), Said::Text))
+            }
+            Field::Tree(v) if RANGES.contains(&&**k) && matches!(&**v, List(ends) if ends.len() == 2) => {
+                let List(ends) = &**v else { unreachable!("it is a list") };
+                (k, Said::Text(ends.iter().map(show).collect::<Vec<_>>().join(" to ")))
             }
             Field::Tree(v) => (if &**k == "minStep" && d.is(Kind::Every) { "period" } else { k }, Said::Value(v)),
             Field::Text(s) => (k, Said::Text(quote(s))),
@@ -782,7 +789,7 @@ fn written_one(d: &Decl, at: usize) -> Result<String, String> {
     if hidden || d.is(Kind::Define) && d.shown {
         changed = d.clone();
         changed.fields.shift_remove("hidden");
-        if !(hidden && d.is(Kind::Define)) {
+        if !(hidden && d.is(Kind::Define) && d.shown) {
             let given = changed.fields.shift_remove("show");
             changed.fields.shift_insert(0, "show".into(), given.unwrap_or(Field::yes(!hidden)));
         }

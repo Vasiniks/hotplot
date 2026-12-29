@@ -31,7 +31,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 SKILL = ROOT / "plugin" / "skills" / "hotplot"
-GROUPS = ["examples", "docs", "texts", "tests", "made", "graphs", "back", "deep", "commands"]
+GROUPS = ["examples", "docs", "texts", "tests", "made", "graphs", "back", "renames", "deep", "commands"]
 PROGRAMS, EXE = Path(os.environ.get("HOTPLOT_PROGRAMS") or HERE.parent / "target" / "release"), ".exe" if os.name == "nt" else ""
 LONG = 1500                                                    # a recorded answer that is longer is only its sha1
 
@@ -282,6 +282,19 @@ def back(seed=3, each=3):
             yield {"do": "back", "files": files, "main": "main.plot", "before": graph, "after": changed(graph, r)}
 
 
+def renames(seed=5, each=2):
+    """a name of the graph changed everywhere in it, and sometimes something else as well"""
+    from hotplot.back import with_names
+    from hotplot.formula import split_define
+    r = random.Random(seed)
+    for files, graph in programs():
+        there = sorted({n for e in graph["expressions"]["list"] if (n := split_define(e.get("latex") or "")[0])})
+        for _ in range(each if there else 0):
+            new = {n: r.choice(["w", "q_{1}", "n_{ewName}", "A_{b}", r"\phi_{x}", "k", *there]) for n in r.sample(there, min(len(there), r.choice([1, 1, 1, 2])))}
+            after = with_names(graph, new)
+            yield {"do": "back", "files": files, "main": "main.plot", "before": graph, "after": changed(after, r) if r.random() < 0.3 else after}
+
+
 def deep():
     for n in (10, 100, 300, 20000):
         for a, b in (("(", ")"), ("sin(", ")"), ("[", "]"), ("-", ""), ("not ", ""), ("1 + ", ""), ("2^", ""), ("if a > 1 then 2 else ", "")):
@@ -401,7 +414,7 @@ def difference(a, b, at=""):
 def record(seed=5):
     """tests/answers.json: a line for each request, with its answer"""
     r, rows = random.Random(seed), []
-    for group, most in (("examples", 1000), ("docs", 1000), ("tests", 3000), ("made", 2000), ("graphs", 400), ("back", 400), ("deep", 60)):
+    for group, most in (("examples", 1000), ("docs", 1000), ("tests", 3000), ("made", 2000), ("graphs", 400), ("back", 400), ("renames", 200), ("deep", 60)):
         asks = {dump(q): q for q in globals()[group]()}
         asks = [q for text, q in asks.items() if len(text) < (100_000 if group == "examples" else 6000)]
         for q in asks if len(asks) <= most else r.sample(asks, most):

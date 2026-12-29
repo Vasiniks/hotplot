@@ -7,7 +7,7 @@ use super::{Mistake, Result};
 use crate::declaration::{Decl, Field};
 use crate::json;
 use crate::room::{self, TOO_DEEP};
-use crate::tree::{self, Binds, Held, Node, Sign, Str, Tree, builtin, name, num};
+use crate::tree::{self, Binds, Held, Node, Sign, Str, Tree, builtin, name, num, word};
 use Node::*;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -523,9 +523,15 @@ impl Reader {
                 let low = self.sum()?;
                 self.need("to")?;
                 let ends = [low, self.sum()?];
-                d.slider.splice(0..0, ends);
+                let before = d.slider.len().min(2);
+                d.slider.splice(..before, ends);
             }
-            "step" => d.slider.push(self.sum()?),
+            "step" => {
+                if d.slider.is_empty() {
+                    d.slider = vec![Tree::new(Neg(word("infinity"))), word("infinity")]; // no ends
+                }
+                d.slider.push(self.sum()?);
+            }
             "click" => {
                 if self.what() != What::End {
                     d.fields.insert(option, Field::Tree(self.actions()?)); // else: a block under it
@@ -538,6 +544,10 @@ impl Reader {
                     Field::Json(json)
                 } else {
                     Field::Tree(self.value()?)
+                };
+                let value = match value {
+                    Field::Tree(from) if RANGES.contains(&&*option) && self.take("to") => Field::Tree(Tree::new(List(vec![from, self.sum()?]))),
+                    value => value,
                 };
                 d.fields.insert(option, value);
             }

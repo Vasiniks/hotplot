@@ -15,7 +15,7 @@ ARGS = {"max": (1, None), "min": (1, None), "sin": (1, 1), "cos": (1, 1), "tan":
 FREE = set("exytr")                                           # letters that mean something to Desmos by themselves
 
 # what may stand under a line as `word: value`: the fields Desmos's own code lists for its items (API v1.13), and the language's own words
-OPTIONS = {"show", "color", "label", "click", "slider", "step", "open", "picture", "inert", "clickOptions", "sliderOptions", "hidden", "hideFromStudents", "showInFront",
+OPTIONS = {"show", "color", "label", "click", "slider", "step", "open", "picture", "inert", "clickOptions", "clickDescription", "sliderOptions", "playing", "reversed", "loopMode", "period", "hidden", "hideFromStudents", "showInFront",
            "readonly", "disableGraphInteractions", "foreground", "draggable", "description", "showLabel", "showAngleLabel", "placeImageBehindGraph", "fill",
            "points", "lines", "extendTo3D", "lineStyle", "arrowMode", "pointStyle", "dragMode", "labelOrientation", "suppressTextOutline",
            "pointOutline", "interactiveLabel", "editableLabelMode", "residualVariable", "regressionParameters", "isLogModeRegression",
@@ -266,7 +266,7 @@ def check(decls, builder=None, new_names=True):
                     if d.get("sequence"):
                         told.add((n, ""))
                     say(d, f"{what if what == 'click' else d.get('sequence') or d.get('own') or d.get('name', 'the ticker')} sets {n} twice in one go; Desmos would "
-                           "refuse the whole action and say nothing")
+                           "refuse the whole action and say nothing", what)
 
     for ring in rings(reads):
         d = defs[ring[0]]

@@ -7,16 +7,18 @@ import re
 import tempfile
 
 from .build import compile_project
-from .graphs import normal_state
+from .formula import TOKEN, split_define
+from .graphs import normal_state, said
 from .importer import Taker
+from .names import desmos
 from .project import Project, lay_out
+from .signs import NOT_FORMULA, read_greek, write_greek
 from .graphs import whole
 from .short import shorten_all
-from .syntax import SYNTAX, SourceError, lines_of, write_one
+from .syntax import FRAGILE, RESERVED, SYNTAX, SourceError, lines_of, write_one
 
 HEAD = re.compile(r"^( *)((?:(?:draw|var|fcn|num|number|numbers|list|point|points|color|colors|shape|shapes) +(?=[^\s=:(]))*)(.*)$", re.S)
 STEP = 4
-DEFAULT = {"min": "-10", "max": "10"}                         # Desmos leaves these out of a slider
 
 
 class Source:
@@ -101,13 +103,12 @@ def with_note(old, new):
 
 
 def filled(state):
-    """the graph with what Desmos leaves out of a slider with hard ends"""
+    """the graph with what Desmos leaves out"""
     state = json.loads(json.dumps(state))
-    for e in state["expressions"]["list"]:
-        s = e.get("slider") or {}
-        for end, value in DEFAULT.items():
-            if s.get("hard" + end.capitalize()) and not s.get(end):
-                s[end] = value
+    ticker = state["expressions"].get("ticker") or {}
+    if ticker.get("handlerLatex") and not ticker.get("minStepLatex"):
+        ticker["minStepLatex"] = "0"
+    state["expressions"]["list"] = [e if e.get("type") == "image" else said(e) for e in state["expressions"]["list"]]
     return state
 
 
@@ -116,6 +117,19 @@ def same(a, b):
     if isinstance(a, dict) and isinstance(b, dict):
         return all(same(a.get(k), b.get(k)) for k in {**a, **b})
     return a == b or a in empty and b in empty
+
+
+def exact_names(state, names):
+    """{name in the graph: name in the source}, also for what is new there: a whole graph taken over may get nicer names, a line written
+    back has to make just the name it has"""
+    out, taken = dict(names), set(names.values())
+    for e in state["expressions"]["list"]:
+        n = split_define(e.get("latex") or "")[0]
+        own = n and n.replace("_{", "").replace("}", "")
+        if n and n not in out and desmos(own) == n and own not in taken and own not in RESERVED and own not in FRAGILE:
+            out[n] = own
+            taken.add(own)
+    return out
 
 
 class Back:
@@ -127,7 +141,7 @@ class Back:
         self.normal = {e["id"]: e for e in normal_state(self.after)["expressions"]["list"]}
         self.ids, self.left, self.lines = {}, [], []
         with tempfile.TemporaryDirectory() as folder:
-            self.takers = [Taker(Project(folder), s, True, self.source.names) for s in (self.before, self.after)]
+            self.takers = [Taker(Project(folder), s, True, exact_names(s, self.source.names)) for s in (self.before, self.after)]
         known = {url: (f.removeprefix("pictures/"), b"") for f, url in files.items() if f.startswith("pictures/")}
         for t in self.takers:
             t.pictures = known                                # a new picture gets a name that is still free
@@ -272,7 +286,7 @@ class Back:
             if a.options.get(k) != b.options.get(k):
                 if k in b.options:
                     block.options[k] = with_note(block.options.get(k, []), b.options[k])
-                else:
+                elif not (old.get("shown") and new["kind"] == "define" and not new.get("shown")):     # hidden: its color waits
                     block.options.pop(k, None)
         if (a.head, a.body) == (b.head, b.body):
             yield self.put(file, block, block.head, new)
@@ -365,7 +379,104 @@ def filled_item(e):
     return filled({"expressions": {"list": [e]}})["expressions"]["list"][0]
 
 
+def with_names(x, new, key=None):
+    """a graph, or a part of one, with other names in its formulas. new: {name: name}, as Desmos writes them"""
+    if isinstance(x, dict):
+        return {k: with_names(v, new, k) for k, v in x.items()}
+    if isinstance(x, list):
+        return [with_names(v, new, key) for v in x]
+    if key == "label" and isinstance(x, str):
+        for a, b in new.items():                              # ${s_ize} there
+            for plain in (str, lambda n: n.replace("{", "").replace("}", "")):
+                x = x.replace("${" + plain(write_greek(a)) + "}", "${" + plain(write_greek(b)) + "}")
+        return x
+    if not isinstance(x, str) or key in NOT_FORMULA:
+        return x
+    out, at, x = "", 0, read_greek(x)
+    while at < len(x):
+        m = TOKEN.match(x, at)
+        v = m.group() if m else x[at]
+        out += new.get(v if "_{" in v or "_" not in v else v[0] + "_{" + v[2:] + "}", v) if m and m.lastgroup in ("name", "letter") else v
+        at += len(v)
+    return write_greek(out)
+
+
+def names_of(x, key=None):
+    """the names in the formulas of a graph"""
+    found = set()
+    if isinstance(x, (dict, list)):
+        for k, v in x.items() if isinstance(x, dict) else ((key, v) for v in x):
+            found |= names_of(v, k)
+    elif isinstance(x, str) and key not in NOT_FORMULA:
+        with_names(x, Seen(found), key)
+    return found
+
+
+class Seen(dict):
+    def __init__(self, found):
+        super().__init__()
+        self.found = found
+
+    def get(self, name, other=None):
+        self.found.add(name)
+        return other
+
+
+def renamed(files, main, before, after):
+    """Names that were changed everywhere in the graph are changed in the program at once: one line after the other can't be right.
+    (files, before, after, {id: new id}, [[file, line]]), with the graphs as if the program had always had the new names"""
+    was = {e["id"]: e for e in before["expressions"]["list"]}
+    pairs = {}
+    for e in after["expressions"]["list"]:
+        a, b = (split_define(x.get("latex") or "")[0] for x in (was.get(e["id"], {}), e))
+        if a and b and a != b:
+            pairs[a] = None if a in pairs else (b, e)
+    there, now = (names_of(g["expressions"]) for g in (before, after)) if pairs else (set(), set())
+    pairs = {a: x for a, x in pairs.items() if x and a not in now and x[0] not in there}
+    if not pairs or len({b for b, _ in pairs.values()}) < len(pairs):
+        return files, before, after, {}, []
+    old = Source(files, main)
+    with tempfile.TemporaryDirectory() as folder:
+        taker = Taker(Project(folder), after, True, exact_names(after, old.names))
+        own = {}
+        for a, (_, e) in pairs.items():
+            found = taker.declaration(e)
+            if found and found[0].get("name") and a in old.names:
+                own[old.names[a]] = found[0]["name"]
+    word = re.compile(r'"(?:[^"\\\n]|\\.)*"|#.*|(?<![\w.])[^\W\d_]\w*')
+    inside = re.compile(r"\$\{(\w+)\}|\$\[(\w+)\]")
+
+    def put(m):
+        v = m.group()
+        if v[0] == "#":
+            return v
+        return own.get(v, v) if v[0] != '"' else inside.sub(lambda m: m.group().replace(m[1] or m[2], own.get(m[1] or m[2], m[1] or m[2])), v)
+    texts = {f: word.sub(put, t) if f.endswith(".plot") else t for f, t in files.items()}
+    try:
+        new = Source(texts, main)
+    except SystemExit:
+        return files, before, after, {}, []
+    ids = dict(zip(old.at, new.at))
+    latex = {a: b for a, (b, _) in pairs.items()}
+
+    def moved(g, latex):
+        g = with_names(g, latex)
+        g["expressions"]["list"] = [{**e, "id": ids.get(e["id"], e["id"]), **({"folderId": ids.get(e["folderId"], e["folderId"])} if "folderId" in e else {})} for e in g["expressions"]["list"]]
+        return g
+    if len(old.at) != len(new.at) or normal_state(moved(old.graph, latex)) != normal_state(new.graph):
+        return files, before, after, {}, []
+    lines = [list(old.at[e["id"]]) for _, e in pairs.values() if e["id"] in old.at]
+    return texts, moved(before, latex), moved(after, latex), {a: b for a, b in ids.items() if a != b}, lines
+
+
 def write_back(files, main, before, after):
     """files: {name: text}; before and after: the graph as Desmos had it when the program was loaded, and as it is now.
     {"files", "ids": {id in the graph: the id the program gives it now}, "left": [{"id", "why"}], "lines": [[file, line]]}"""
-    return Back(dict(files), main, whole(before), whole(after)).work()
+    files, before, after, ids, lines = renamed(dict(files), main, whole(before), whole(after))
+    out = Back(files, main, before, after).work()
+    if ids:
+        back = {b: a for a, b in ids.items()}
+        out["ids"] = {**ids, **{back.get(a, a): b for a, b in out["ids"].items()}}
+        out["left"] = [{**x, "id": back.get(x["id"], x["id"])} for x in out["left"]]
+        out["lines"] = lines + [x for x in out["lines"] if x not in lines]
+    return out

@@ -78,6 +78,8 @@ With opacity 0 it still takes clicks. Without a center it is gone.
 |---|---|
 | `show` `color` `click` | `click` takes an action, `name -> value`, or lines underneath |
 | `slider: 0 to 10`, `step: 1` | under a number |
+| `playing: yes` `reversed: yes` `loopMode` `period: 4000` | the slider moves by itself; downwards; `"LOOP_FORWARD"` `"PLAY_ONCE"` `"PLAY_INDEFINITELY"`; milliseconds from end to end |
+| `parametricDomain: 0 to 2 * pi`, `polarDomain` | how far `t` goes in `(cos(t), sin(t))`, how far `theta` goes in `r = theta` |
 | `pointSize` `pointOpacity` `pointStyle` | pixels; opacity 0 hides the label, too; `"POINT"` `"OPEN"` `"CROSS"` `"SQUARE"` `"PLUS"` `"TRIANGLE"` `"DIAMOND"` `"STAR"` |
 | `lines` `lineWidth` `lineOpacity` `lineStyle` | `lines: no` takes the edge from a shape; `"SOLID"` `"DASHED"` `"DOTTED"` |
 | `fill` `fillOpacity` | 0 is not seen, 1 solid |

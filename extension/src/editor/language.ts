@@ -26,7 +26,7 @@ export function registerLanguage(words: Words) {
   languages.setMonarchTokensProvider(ID, {
     defaultToken: '', unicode: true,
     keywords: [...words.keywords, 'ticker', 'tick', 'sum', 'product', 'integral', 'part', 'sequence', 'wait', 'repeat'],
-    types: words.types.filter(t => t !== 'action'), values: [...words.values, 'yes', 'no'], functions: words.functions, hidden: words.hidden,
+    types: [...words.types.filter(t => t !== 'action'), 'var', 'fcn'], values: [...words.values, 'yes', 'no'], functions: words.functions, hidden: words.hidden,
     options: words.options, colors: Object.keys(words.colors),
     tokenizer: {
       root: [
@@ -35,7 +35,8 @@ export function registerLanguage(words: Words) {
         [/^\s*"(?:[^"\\]|\\.)*"\s*$/, 'title'],
         [/^(\s*)([A-Za-z]+)(?=\s*:(?!:))/, ['', { cases: { '@options': 'option', '@default': 'option' } }]],
         [/"/, 'string', '@text'],
-        [/(num|number|numbers|list|point|points|color|colors|shape|shapes|part)(?= +[A-Za-z\u0370-\u03ff])/, 'type'],
+        // `var a`, `num a`: a type; `var(list)`: a function
+        [/^(\s*)([a-z]+)(?= +[A-Za-z\u0370-\u03ff])/, ['', { cases: { '@types': 'type', '@keywords': 'keyword', '@functions': 'builtin', '@default': 'variable' } }]],
         [/[A-Za-z\u0370-\u03ff]\w*(?=\s*\()/, { cases: { '@keywords': 'keyword', '@hidden': 'hidden', '@functions': 'builtin', '@default': 'variable' } }],
         [/[πτθ∞]/, 'constant'],
         [/[A-Za-z\u0370-\u03ff]\w*/, { cases: { '@keywords': 'keyword', '@values': 'constant', '@colors': 'constant', '@functions': 'builtin', '@default': 'variable' } }],

@@ -22,6 +22,7 @@ histogram dotplot boxplot segment line ray vector circle arc angle directedangle
 vertices segments dilate rotate translate reflect start end unit intersection coterminal tone real imag conj arg
 erf""".split())
 WORDS = {"pi", "tau", "theta", "infinity", "dt", "index", "width", "height"}
+RANGES = ("domain", "parametricDomain", "polarDomain")          # options that go from here to there
 SYNTAX = set("if then else for in with and or not match when enum table record layers sequence test var fcn draw action image "
              "folder include every raw latex json yes no to".split())
 RESERVED = BUILTINS | WORDS | SYNTAX | {"sum", "product", "integral"}
@@ -668,14 +669,16 @@ class Reader:
         if name == "slider":
             a = self.sum()
             self.need("to")
-            d["slider"] = [a, self.sum()] + d.get("slider", [])
+            d["slider"] = [a, self.sum()] + d.get("slider", [])[2:]
         elif name == "step":
-            d["slider"] = d.get("slider", []) + [self.sum()]
+            d["slider"] = d.get("slider", [("neg", ("word", "infinity")), ("word", "infinity")]) + [self.sum()]
         elif name == "click":
             if self.kind() != "end":                          # else: a block under it
                 d["fields"]["click"] = self.actions()
         else:
             d["fields"][name] = self.string() if self.kind() == "text" else self.literal() or self.value()
+            if name in RANGES and self.take("to"):
+                d["fields"][name] = ("list", [d["fields"][name], self.sum()])
 
     def match(self):
         """`match x` where a value may start: x, else None"""
@@ -1924,7 +1927,8 @@ def written(d):
     out = []
     if "slider" in d:
         a = [show(x) for x in d["slider"]]
-        out.append(("slider", f"{a[0]} to {a[1]}", None))
+        if a[:2] != ["-infinity", "infinity"] or len(a) == 2:
+            out.append(("slider", f"{a[0]} to {a[1]}", None))
         if len(a) > 2:
             out.append(("step", a[2], None))
     for k, v in d.get("fields", {}).items():
@@ -1933,6 +1937,9 @@ def written(d):
             out.append((k, None, v) if not one or len(show_statement(v)) > 60 else (k, show_statement(v), None))
         else:
             k = "period" if k == "minStep" and d["kind"] == "every" else k
+            if k in RANGES and v[0] == "list" and len(v[1]) == 2:
+                out.append((k, " to ".join(show(x) for x in v[1]), None))
+                continue
             out.append((k, quote(v) if isinstance(v, str) else "" if v[0] == "match" else show(v), v))
     return out
 
@@ -2038,7 +2045,7 @@ def written_one(d, at):
         return quoted(d["text"], at)
     hidden = k in ("define", "draw", "image") and d.get("fields", {}).get("hidden") == ("json", True)
     if hidden or k == "define" and d.get("shown"):
-        said = {} if hidden and k == "define" else {"show": ("json", not hidden)}
+        said = {} if hidden and k == "define" and d.get("shown") else {"show": ("json", not hidden)}
         d = {**d, "fields": {**said, **{a: v for a, v in d.get("fields", {}).items() if a != "hidden"}}}
     if k in ("enum", "record", "table", "when"):
         return write_group(d, at)

@@ -30,7 +30,8 @@ pub fn is_free(n: &str) -> bool {
 /// What may stand under a line as `word: value`, with FORMULAS and INSIDE: the fields Desmos's own code lists for its items
 /// (API v1.13), and the language's own words
 #[rustfmt::skip]
-const OPTIONS: [&str; 42] = ["show", "color", "label", "click", "slider", "step", "open", "picture", "inert", "clickOptions", "sliderOptions", "hidden",
+const OPTIONS: [&str; 47] = ["show", "color", "label", "click", "slider", "step", "open", "picture", "inert", "clickOptions", "clickDescription",
+    "sliderOptions", "playing", "reversed", "loopMode", "period", "hidden",
     "hideFromStudents", "showInFront", "readonly", "disableGraphInteractions", "foreground", "draggable", "description", "showLabel", "showAngleLabel",
     "placeImageBehindGraph", "fill", "points", "lines", "extendTo3D", "lineStyle", "arrowMode", "pointStyle", "dragMode", "labelOrientation",
     "suppressTextOutline", "pointOutline", "interactiveLabel", "editableLabelMode", "residualVariable", "regressionParameters", "isLogModeRegression",

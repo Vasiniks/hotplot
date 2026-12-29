@@ -18,7 +18,7 @@ from .check import both_ways, check, overwritten, rings, slow
 from .formula import normal, read, show
 from .fragile import FRAGILE
 from .functions import about
-from .graphs import FORMULAS, Kinds, save, spots
+from .graphs import FORMULAS, MOVES, Kinds, save, spots
 from .groups import apart, doings, joined
 from .names import Locals, desmos
 from .parts import put_in_place
@@ -32,6 +32,7 @@ from .tree import rename as rename_tree
 FIELD_OF = {"color": "colorLatex", "hideFromStudents": "secret", "showInFront": "inFrontOfEverything"}                            # the property of the source that Desmos calls otherwise
 WORD = re.compile(r"\$\[([A-Za-z][A-Za-z0-9]*)\]|\$([A-Za-z][A-Za-z0-9]*)")            # names in notes
 IN_LABEL = re.compile(rf"\$\{{([{LETTER}][A-Za-z0-9]*)\}}")                                 # names in labels and in json
+LOOPS = ("LOOP_FORWARD_REVERSE", "LOOP_FORWARD", "PLAY_ONCE", "PLAY_INDEFINITELY")
 LOOK = ("color", "pointSize", "lineWidth", "pointStyle", "lineStyle", "fill")
 FREE = set("exytr")                                           # letters that mean something to Desmos by themselves
 
@@ -318,6 +319,21 @@ class Builder:
             d[k] = IN_LABEL.sub(lambda m: f(m.group(1)), d[k])
         return where
 
+    def moving(self, x, v, f, at):
+        """how a slider moves, as Desmos has it; None: as it is in the beginning"""
+        if x in ("playing", "reversed"):
+            if v not in (("json", True), ("json", False)):
+                raise Refused(f"{at}: {x} is yes or no")
+            return (-1 if x == "reversed" else True) if v[1] else None
+        if x == "loopMode":
+            if v not in LOOPS:
+                raise Refused(f"{at}: loopMode is one of {', '.join(LOOPS)}, in quotes")
+            return v
+        if isinstance(v, str) or v[0] == "json":
+            raise Refused(f"{at}: period is a number: so many milliseconds from one end to the other")
+        t = show(rename_tree(v, f))
+        return t if not re.fullmatch(r"[0-9]*\.?[0-9]+", t) else float(t) if "." in t else int(t)
+
     def item(self, d, key):
         k, w, f = d["kind"], self.was.get(key, {}), self.old(key)
         at = f"{d.get('file')}:{d.get('line')}"
@@ -347,7 +363,7 @@ class Builder:
                 if isinstance(v, str) or v[0] != "json" or v[1] not in (True, False, None):
                     raise Refused(f"{at}: inert is yes or no")
                 v = v[1]
-                if v is not None:
+                if v or v is False and "disableGraphInteractions" in w.get("order", "").split(","):
                     e["disableGraphInteractions"] = v
         else:
             head = self.names[d["name"]] if named(d) else ""
@@ -363,6 +379,10 @@ class Builder:
                     if not endless:
                         s[x] = show(rename_tree(v, f))
                 e["slider"] = {a: s[a] for a in ("hardMin", "hardMax", "min", "max", "step") if a in s}
+            if k == "define":
+                moves = {MOVES[x]: self.moving(x, fields.pop(x), f, at) for x in MOVES if x in fields}
+                if moves or "slider" in w:
+                    e["slider"] = {**w.get("slider", {}), **e.get("slider", {}), **{a: b for a, b in moves.items() if b is not None}}
             if named(d) and not d.get("shown") and w.get("hidden", True) or "hidden" in w and w["hidden"]:
                 e["hidden"] = True
             if "label" in fields and "showLabel" not in fields:
@@ -371,6 +391,8 @@ class Builder:
             if k in ("define", "draw") and d["body"][0] == "group" and "dragMode" not in fields and "order" not in w:
                 e["dragMode"] = "NONE"                        # Desmos lets a point written as (a, b) be dragged, and then ignores its click
             e["clickableInfo"] = {"enabled": True, "latex": show(rename_tree(fields.pop("click"), f))}
+        if "clickDescription" in fields and isinstance(fields["clickDescription"], str):
+            e.setdefault("clickableInfo", {"enabled": True})["description"] = fields.pop("clickDescription")
         for x, into in (("clickOptions", "clickableInfo"), ("sliderOptions", "slider")):
             if x in fields:
                 v = fields.pop(x)
@@ -384,6 +406,8 @@ class Builder:
                 e[x] = self.label(v) if x == "label" else v
             elif v[0] == "json":
                 e[x] = self.inside({x: v[1]}, f)[x]
+            elif x in syntax.RANGES and v[0] == "list" and len(v[1]) == 2:
+                e[x] = {end: show(rename_tree(y, f)) for end, y in zip(("min", "max"), v[1])}
             elif x in FORMULAS:
                 e[x] = show(rename_tree(v, f))
             else:
@@ -466,9 +490,12 @@ class Builder:
             t = {**({} if "ticker" in rest else {"playing": True, "open": True}), **t}
             every = ticker["fields"].get("minStep", ("num", "0"))
             made = {"handlerLatex": show(rename_tree(ticker["body"], f)), "minStepLatex": show(rename_tree(every, f))}
-            for k, v in self.memory["spelling"].get("ticker", {}).items():
-                if show(read(v, self.fns)) == made[k]:
+            spelled = self.memory["spelling"].get("ticker", {})
+            for k, v in spelled.items():
+                if show(read(v or "0", self.fns)) == made[k]:
                     made[k] = v
+            if spelled and "minStepLatex" not in spelled and made["minStepLatex"] == "0":
+                made.pop("minStepLatex")                      # Desmos leaves it out, too
             t = {**made, **t}
         state["expressions"] = for_desmos({"list": out, **({"ticker": t} if t else {})})
         return state, order
