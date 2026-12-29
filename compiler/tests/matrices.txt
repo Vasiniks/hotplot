@@ -1,0 +1,109 @@
+What a matrix of Hotplot must become in Desmos, and what it must be worth there: Hotplot | Desmos | value (a matrix: its rows; {"point": [x, y]}).
+The values were worked out with numpy, not with Desmos. tests/test_matrices.py compiles, tidies and imports each one; documented.py --matrices asks Desmos and the engine.
+
+== given
+matrix A = [1, 2; 3, 4] | A=\begin{bmatrix}1&2\\3&4\end{bmatrix}
+matrix B = [5, 6, 7; 8, 9, 10] | B=\begin{bmatrix}5&6&7\\8&9&10\end{bmatrix}
+matrix C = [2, 0; 1, 3] | C=\begin{bmatrix}2&0\\1&3\end{bmatrix}
+matrix S = [2, 1, 0; 1, 3, 1; 0, 1, 2] | S=\begin{bmatrix}2&1&0\\1&3&1\\0&1&2\end{bmatrix}
+point P = (3, 4) | P=\left(3,4\right)
+num k = 2 | k=2
+list L = [3, 1, 2] | L=\left[3,1,2\right]
+fcn turn(a) = [cos(a), -sin(a); sin(a), cos(a)] | t_{urn}\left(a\right)=\begin{bmatrix}\cos\left(a\right)&-\sin\left(a\right)\\\sin\left(a\right)&\cos\left(a\right)\end{bmatrix}
+fcn times(M, n) = n * M | t_{imes}\left(M,n\right)=n\cdot M
+list both = [A, C] | b_{oth}=\left[A,C\right]
+
+== formulas
+A | A | [[1, 2], [3, 4]]
+[1, 2; 3] | \begin{bmatrix}1&2\\3\end{bmatrix} | [[1, 2], [3, 0]]
+[k, k^2; k + 1, -k] | \begin{bmatrix}k&k^{2}\\k+1&-k\end{bmatrix} | [[2, 4], [3, -2]]
+[1, 2, 3;] | \begin{bmatrix}1&2&3\end{bmatrix} | [[1, 2, 3]]
+[1; 2; 3] | \begin{bmatrix}1\\2\\3\end{bmatrix} | [[1], [2], [3]]
+[7;] | \begin{bmatrix}7\end{bmatrix} | [[7]]
+[if k > 1 then 5 else 6, 0; 0, 1] | \begin{bmatrix}\left\{k>1:5,6\right\}&0\\0&1\end{bmatrix} | [[5, 0], [0, 1]]
+[k > 1, k > 3; no, yes] | \begin{bmatrix}\left\{k>1:1,0\right\}&\left\{k>3:1,0\right\}\\0&1\end{bmatrix} | [[1, 0], [0, 1]]
+A + C | A+C | [[3, 2], [4, 7]]
+A - C | A-C | [[-1, 2], [2, 1]]
+-A | -A | [[-1, -2], [-3, -4]]
+3 * A | 3A | [[3, 6], [9, 12]]
+A * 3 | A\cdot 3 | [[3, 6], [9, 12]]
+k * A / 4 | \frac{k\cdot A}{4} | [[0.5, 1], [1.5, 2]]
+A / k | \frac{A}{k} | [[0.5, 1], [1.5, 2]]
+(k + 1) * A * (k - 1) | \left(k+1\right)\cdot A\cdot\left(k-1\right) | [[3, 6], [9, 12]]
+A * C | A\cdot C | [[4, 6], [10, 12]]
+C * A | C\cdot A | [[2, 4], [10, 14]]
+A * B | A\cdot B | [[21, 24, 27], [47, 54, 61]]
+transpose(B) * A | \operatorname{transpose}\left(B\right)\cdot A | [[29, 42], [33, 48], [37, 54]]
+B * S | B\cdot S | [[16, 30, 20], [25, 45, 29]]
+A * C * A | A\cdot C\cdot A | [[22, 32], [46, 68]]
+A * (C + A) | A\cdot\left(C+A\right) | [[11, 16], [25, 34]]
+A^0 | A^{0} | [[1, 0], [0, 1]]
+A^2 | A^{2} | [[7, 10], [15, 22]]
+A^5 | A^{5} | [[1069, 1558], [2337, 3406]]
+A^k | A^{k} | [[7, 10], [15, 22]]
+A^(-1) | A^{-1} | [[-2, 1], [1.5, -0.5]]
+A^(-2) | A^{-2} | [[5.5, -2.5], [-3.75, 1.75]]
+S^(-1) | S^{-1} | [[0.625, -0.25, 0.125], [-0.25, 0.5, -0.25], [0.125, -0.25, 0.625]]
+A^(-1) * A | A^{-1}\cdot A | [[1, 0], [0, 1]]
+A^(-1) * [5; 6] | A^{-1}\cdot\begin{bmatrix}5\\6\end{bmatrix} | [[-4], [4.5]]
+B^T | B^{T} | [[5, 8], [6, 9], [7, 10]]
+transpose(B) | \operatorname{transpose}\left(B\right) | [[5, 8], [6, 9], [7, 10]]
+B.transpose | B.\operatorname{transpose} | [[5, 8], [6, 9], [7, 10]]
+B^T * B | B^{T}\cdot B | [[89, 102, 115], [102, 117, 132], [115, 132, 149]]
+(B^T)[3; 1] | \left(B^{T}\right)\left[3;1\right] | 7
+A^T + A | A^{T}+A | [[2, 5], [5, 8]]
+A[1; 2] | A\left[1;2\right] | 2
+A[k; 1] | A\left[k;1\right] | 3
+A[1;] | A\left[1;\right] | [[1, 2]]
+A[; 2] | A\left[;2\right] | [[2], [4]]
+B[1...2; 2...3] | B\left[1...2;2...3\right] | [[6, 7], [9, 10]]
+B[; [3, 1]] | B\left[;\left[3,1\right]\right] | [[7, 5], [10, 8]]
+B[2, 1; 1] | B\left[2,1;1\right] | [[8], [5]]
+B[L[2]; L[3]] | B\left[L\left[2\right];L\left[3\right]\right] | 6
+A[1; 1] + A[2; 2] | A\left[1;1\right]+A\left[2;2\right] | 5
+A[1;][1; 2] | A\left[1;\right]\left[1;2\right] | 2
+[1, 2; 3, 4][2; 1] | \begin{bmatrix}1&2\\3&4\end{bmatrix}\left[2;1\right] | 3
+det(A) | \det\left(A\right) | -2
+det(S) | \det\left(S\right) | 8
+A.det | A.\det | -2
+det(A * C) | \det\left(A\cdot C\right) | -12
+abs(det(A)) | \left|\det\left(A\right)\right| | 2
+trace(A) | \operatorname{trace}\left(A\right) | 5
+trace(S^2) | \operatorname{trace}\left(S^{2}\right) | 21
+rank(B) | \operatorname{rank}\left(B\right) | 2
+rank([1, 2; 2, 4]) | \operatorname{rank}\left(\begin{bmatrix}1&2\\2&4\end{bmatrix}\right) | 1
+rref(B) | \operatorname{rref}\left(B\right) | [[1, 0, -1], [0, 1, 2]]
+rref([S, [1; 2; 3];]) | \operatorname{rref}\left(\begin{bmatrix}S&\begin{bmatrix}1\\2\\3\end{bmatrix}\end{bmatrix}\right) | [[1, 0, 0, 0.5], [0, 1, 0, 0], [0, 0, 1, 1.5]]
+rows(A).length | \operatorname{rows}\left(A\right).\operatorname{length} | 2
+columns(B).length | \operatorname{columns}\left(B\right).\operatorname{length} | 3
+rows(B)[2] | \operatorname{rows}\left(B\right)\left[2\right] | [[8, 9, 10]]
+columns(B)[1] | \operatorname{columns}\left(B\right)\left[1\right] | [[5], [8]]
+[M[1; 2] for M = rows(A)] | \left[M_{2}\left[1;2\right]\operatorname{for}M_{2}=\operatorname{rows}\left(A\right)\right] | [2, 4]
+A * P | A\cdot P | {"point": [11, 25]}
+turn(pi / 2) * (1, 0) | t_{urn}\left(\frac{\pi }{2}\right)\cdot\left(1,0\right) | {"point": [0, 1]}
+(A * P).x | \left(A\cdot P\right).x | 11
+turn(0.5) | t_{urn}\left(0.5\right) | [[0.87758256189, -0.479425538604], [0.479425538604, 0.87758256189]]
+turn(0.5) * turn(-0.5) | t_{urn}\left(0.5\right)\cdot t_{urn}\left(-0.5\right) | [[1, 0], [0, 1]]
+turn(pi / 3)[2; 1] | t_{urn}\left(\frac{\pi }{3}\right)\left[2;1\right] | 0.866025403784
+times(A, 5) | t_{imes}\left(A,5\right) | [[5, 10], [15, 20]]
+A * [(1, 0), (0, 1)] | A\cdot\left[\left(1,0\right),\left(0,1\right)\right] | [{"point": [1, 3]}, {"point": [2, 4]}]
+[i * j for i = [1...3]; j = [1...4]] | \left[i\cdot j\operatorname{for}i=\left[1...3\right];j=\left[1...4\right]\right] | [[1, 2, 3, 4], [2, 4, 6, 8], [3, 6, 9, 12]]
+[(if i == j then 1 else 0) for i = [1...3]; j = [1...3]] | \left[\left\{i_{2}=j_{2}:1,0\right\}\operatorname{for}i_{2}=\left[1...3\right];j_{2}=\left[1...3\right]\right] | [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+[A[j; i] for i = [1...2]; j = [1...2]] | \left[A\left[j_{3};i_{3}\right]\operatorname{for}i_{3}=\left[1...2\right];j_{3}=\left[1...2\right]\right] | [[1, 3], [2, 4]]
+[i + j for i = L; j = [10, 20]] | \left[i_{4}+j_{4}\operatorname{for}i_{4}=L;j_{4}=\left[10,20\right]\right] | [[13, 23], [11, 21], [12, 22]]
+[A, C; C, A] | \begin{bmatrix}A&C\\C&A\end{bmatrix} | [[1, 2, 2, 0], [3, 4, 1, 3], [2, 0, 1, 2], [1, 3, 3, 4]]
+[A, [5; 6];] | \begin{bmatrix}A&\begin{bmatrix}5\\6\end{bmatrix}\end{bmatrix} | [[1, 2, 5], [3, 4, 6]]
+total(both) | \operatorname{total}\left(b_{oth}\right) | [[3, 2], [4, 7]]
+mean(both) | \operatorname{mean}\left(b_{oth}\right) | [[1.5, 1], [2, 3.5]]
+both[2] | b_{oth}\left[2\right] | [[2, 0], [1, 3]]
+both[1; 2] | b_{oth}\left[1;2\right] | [2, 0]
+[det(M) for M = both] | \left[\det\left(M_{3}\right)\operatorname{for}M_{3}=b_{oth}\right] | [-2, 6]
+det(both) | \det\left(b_{oth}\right) | [-2, 6]
+sum(n = 1, 3, A^n) | \sum_{n_{2}=1}^{3}\left(A^{n_{2}}\right) | [[45, 66], [99, 144]]
+A * L | A\cdot L | [[[3, 6], [9, 12]], [[1, 2], [3, 4]], [[2, 4], [6, 8]]]
+A^[1, 2] | A^{\left[1,2\right]} | [[[1, 2], [3, 4]], [[7, 10], [15, 22]]]
+if det(A) < 0 then A else C | \left\{\det\left(A\right)<0:A,C\right\} | [[1, 2], [3, 4]]
+A * n with n = 3 | A\cdot n_{3}\operatorname{with}n_{3}=3 | [[3, 6], [9, 12]]
+B * [1; 1; 1] | B\cdot\begin{bmatrix}1\\1\\1\end{bmatrix} | [[18], [27]]
+det([10 * i + j + i^2 * j for i = [1...12]; j = [1...12]]) | \det\left(\left[10i_{5}+j_{5}+i_{5}^{2}\cdot j_{5}\operatorname{for}i_{5}=\left[1...12\right];j_{5}=\left[1...12\right]\right]\right) | 0
+trace([i + j for i = [1...32]; j = [1...32]]) | \operatorname{trace}\left(\left[i_{6}+j_{6}\operatorname{for}i_{6}=\left[1...32\right];j_{6}=\left[1...32\right]\right]\right) | 1056

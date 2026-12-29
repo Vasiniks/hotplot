@@ -117,7 +117,7 @@ pub fn endless(x: &Tree, names: &Names) -> bool {
     // without an else there is a way out: no value
     let all = |mut ways: Box<dyn Iterator<Item = &Tree> + '_>, other: &Option<Tree>| other.as_ref().is_some_and(|v| ways.all(|v| endless(v, names)) && endless(v, names));
     match &**x {
-        When(cases, other) => endless(&cases[0].0, names) || all(Box::new(cases.iter().map(|(_, v)| v)), other),
+        When(cases, other) => cases.first().is_some_and(|(c, _)| endless(c, names)) || all(Box::new(cases.iter().map(|(_, v)| v)), other),
         Match(of, cases, other) => endless(of, names) || all(Box::new(cases.iter().map(|(_, v)| v)), other),
         And(xs) | Or(xs) => endless(&xs[0], names),
         For(_, binds) => binds.iter().any(|(_, v)| endless(v, names)), // a loop over an empty list runs nothing

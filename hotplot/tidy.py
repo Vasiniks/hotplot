@@ -7,6 +7,7 @@ from .syntax import EMPTY, MARK, SYNTAX, TODAY, TOKEN, TYPES, WIDE, SourceError,
 
 TIGHT = {"^", ".", "...", "'"}
 KEYWORDS = SYNTAX
+WORDS_ONLY = KEYWORDS - {"var"}                               # what no bracket belongs to: var(list) is a function, too
 NARROW = 100                                                  # a longer row is broken after a comma
 
 
@@ -31,7 +32,7 @@ def plain(tokens):
     n = 0
     while n + 2 < len(out):
         before = out[n - 1] if n else ("sign", "")
-        call = before[0] == "name" and before[1] not in KEYWORDS or before[0] == "sign" and before[1] in (")", "]", "'")
+        call = before[0] == "name" and before[1] not in WORDS_ONLY or before[0] == "sign" and before[1] in (")", "]", "'")
         if out[n] == ("sign", "(") and out[n + 2] == ("sign", ")") and out[n + 1][0] in ("name", "num") and not call and before[0] != "num":
             out[n:n + 3] = [out[n + 1]]
             n = max(n - 2, 0)
@@ -50,11 +51,11 @@ def spaced(tokens):
             gap = ""
         else:
             a, w = before
-            if a == "sign" and w in ("(", "[") or v in (")", "]", ",") and k == "sign" or v == ":" and k == "sign":
+            if a == "sign" and w in ("(", "[") or v in (")", "]", ",", ";") and k == "sign" or v == ":" and k == "sign":
                 gap = ""
             elif sign_of_number or k == "sign" and v in TIGHT or a == "sign" and w in TIGHT:
                 gap = ""
-            elif k == "sign" and v in ("(", "[") and (a == "name" and w not in KEYWORDS or a == "sign" and w in (")", "]")):
+            elif k == "sign" and v in ("(", "[") and (a == "name" and w not in WORDS_ONLY or a == "sign" and w in (")", "]")):
                 gap = ""
             else:
                 gap = " "
@@ -166,10 +167,10 @@ def one_each(tokens, at):
 
 
 def filled(tokens, at):
-    """a row that is too long, broken after commas inside of its widest brackets"""
+    """a row that is too long, broken after commas inside of its widest brackets; a matrix after each of its rows"""
     if at + len(spaced(tokens)) <= NARROW:
         return None
-    opened, spans, commas = [], [], {}
+    opened, spans, commas, semis = [], [], {}, {}
     for n, (k, v) in enumerate(tokens):
         if k == "sign" and v in "([":
             opened.append(n)
@@ -177,16 +178,20 @@ def filled(tokens, at):
             spans.append((opened.pop(), n))
         elif (k, v) == ("sign", ",") and opened:
             commas.setdefault(opened[-1], []).append(n)
-    spans = [(b - a, a, b) for a, b in spans if a in commas]
+        elif (k, v) == ("sign", ";") and opened:
+            semis.setdefault(opened[-1], []).append(n)
+    spans = [(b - a, a, b) for a, b in spans if a in commas or a in semis]
     if not spans:
         return None
     wide, a, _ = max(spans)
     if 2 * wide < len(tokens):                                # it wouldn't get much shorter
         return None
-    cuts, rows, start = [n + 1 for n in commas[a]] + [len(tokens)], [], 0
+    cuts, rows, start = [n + 1 for n in semis.get(a) or commas[a]] + [len(tokens)], [], 0
+    if a in semis:
+        cuts.insert(0, a + 1)
     end = cuts[0]
     for cut in cuts[1:]:
-        if at + 4 * bool(rows) + len(spaced(tokens[start:cut])) > NARROW:
+        if a in semis or at + 4 * bool(rows) + len(spaced(tokens[start:cut])) > NARROW:
             rows.append(tokens[start:end])
             start = end
         end = cut

@@ -24,7 +24,11 @@ coth | coth(x) | 1 / tanh(x). | coth(1)
 arcsinh | arcsinh(value) | The x whose sinh is this value. | arcsinh(0)
 arccosh | arccosh(value) | The x whose cosh is this value. | arccosh(1)
 arctanh | arctanh(value) | The x whose tanh is this value. | arctanh(0.5)
-log | log(x) | Logarithm to the base 10: 10 to which power gives x. | log(1000)
+arccsch | arccsch(value) | The x whose csch is this value. | arccsch(1)
+arcsech | arcsech(value) | The x whose sech is this value. | arcsech(1)
+arccoth | arccoth(value) | The x whose coth is this value. | arccoth(2)
+log | log(x) or log(x, base) | Logarithm to the base 10: 10 to which power gives x. Or to another base. | log(1000)
+derivative | derivative(f, x) | The slope of the formula f along the name x, at the value x has. Of a function curve write curve'(3). | [derivative(k^2, k) for k = [1, 2, 3]]
 ln | ln(x) | Natural logarithm: e to which power gives x. | ln(e^2)
 exp | exp(x) | e to the power x. | exp(0)
 floor | floor(x) | Rounds down to a whole number. | floor(2.7)
@@ -34,6 +38,7 @@ mod | mod(a, b) | What is left when a is divided by b. Good for things that repe
 sign | sign(x) | -1 for a negative number, 0 for 0, 1 for a positive one. | sign(-4)
 abs | abs(x) or abs(point) | The number without its sign; of a point, its distance from (0, 0). abs(P - Q) is the distance between two points. | abs(-4)
 sqrt | sqrt(x) | Square root. | sqrt(16)
+nthroot | nthroot(x, n) | The n-th root of x, of a negative one, too, when n is odd. | nthroot(-27, 3)
 nCr | nCr(n, r) | In how many ways r things can be picked out of n, order not counting. | nCr(5, 2)
 nPr | nPr(n, r) | In how many orders r things can be picked out of n. | nPr(5, 2)
 lcm | lcm(a, b) | The smallest number that a and b both divide. | lcm(4, 6)
@@ -75,6 +80,32 @@ tdist | tdist(freedom) | Student's t distribution. | cdf(tdist(5), -1, 1)
 poissondist | poissondist(mean) | How often something happens that happens `mean` times on average. | pdf(poissondist(3), 2)
 binomialdist | binomialdist(tries, chance) | How many of so many tries succeed. | pdf(binomialdist(4, 0.5), 2)
 uniformdist | uniformdist(from, to) | Every value between the two is equally likely. | cdf(uniformdist(0, 4), 0, 1)
+chisqdist | chisqdist(freedom) | The chi-square distribution: how large a sum of so many squares of normal numbers is. | cdf(chisqdist(2), 0, 2)
+geodist | geodist(chance) | How many tries it takes until one succeeds. | pdf(geodist(0.5), 2)
+discretedist | discretedist(values) or discretedist(values, weights) | These values, each as likely as its weight says. | pdf(discretedist([1, 2], [3, 1]), 1)
+ztest | ztest(list, deviation) or ztest(list, deviation, list, deviation) | Is the mean 0, or are two means equal, when the deviation is known? Ask it for .p, .score, .conf(0.95). | ztest([1, 2, 3], 1).p
+ttest | ttest(list) or ttest(list, list) | The same when the deviation isn't known: Student's test. | ttest([1, 2, 3]).p
+zproptest | zproptest(hits, tries) or zproptest(hits, tries, hits, tries) | Is a share one half, or are two shares equal? | zproptest(12, 20).p
+chisqtest | chisqtest(list, list, ...) | Are the columns of a table of counts independent of its rows? | chisqtest([10, 20], [20, 10]).p
+chisqgof | chisqgof(counts) or chisqgof(counts, expected) | Do counts fit what was expected (without it: all the same)? | chisqgof([10, 20, 30]).p
+tscore | tscore(list) or tscore(list, value) | How many standard errors the mean is away from 0, or from the value. | tscore([1, 2, 3])
+null | null(test, value) or test.null(value) | The same test against another value than its usual one: ttest(list).null(5). | ttest([1, 2, 3]).null(1).p
+pleft | pleft(test) | The p-value of the one-sided question: is it less? (.p: of the two-sided one) | ttest([1, 2, 3]).pleft
+pright | pright(test) | The p-value of the one-sided question: is it more? | ttest([1, 2, 3]).pright
+score | score(test) | The score of a test: z, t or chi-square. | ttest([1, 2, 3]).score
+dof | dof(test) | Its degrees of freedom. | ttest([1, 2, 3]).dof
+stderr | stderr(test) | The standard error. | ttest([1, 2, 3]).stderr
+estimate | estimate(test) | What it estimates: the mean, the share, the difference. | ttest([1, 2, 3]).estimate
+conf | conf(test, level) | The confidence interval: 0.95 for 95 percent. .lower and .upper are its ends. | ttest([1, 2, 3]).conf(0.95).lower
+lower | lower(interval) | Where a confidence interval starts. | ttest([1, 2, 3]).conf(0.95).lower
+upper | upper(interval) | Where a confidence interval ends. | ttest([1, 2, 3]).conf(0.95).upper
+det | det(matrix) | The determinant: 0 when the matrix has no inverse. The matrix must be square. | det([1, 2; 3, 4])
+trace | trace(matrix) | The sum of the diagonal. The matrix must be square. | trace([1, 2; 3, 4])
+rref | rref(matrix) | The matrix after Gaussian elimination (reduced row echelon form): solves linear equations. | rref([1, 2, 5; 3, 4, 6])
+rank | rank(matrix) | How many of its rows are independent. | rank([1, 2; 2, 4])
+transpose | transpose(matrix) | Rows become columns. Also matrix^T, where nothing is called T. | transpose([1, 2; 3, 4])
+rows | rows(matrix) | The list of its rows, each a matrix. rows(matrix).length says how many. | rows([1, 2; 3, 4])
+columns | columns(matrix) | The list of its columns, each a matrix. | columns([1, 2; 3, 4])
 pdf | pdf(distribution, x) | How likely the value x is (for a curve: its height at x). | pdf(normaldist(0, 1), 0)
 cdf | cdf(distribution, x) or cdf(distribution, a, b) | The chance of a value up to x, or between a and b. | cdf(normaldist(0, 1), 0)
 inversecdf | inversecdf(distribution, share) | The value below which this share lies. | inversecdf(normaldist(0, 1), 0.5)
@@ -103,6 +134,13 @@ reflect | reflect(shape, line) | The shape mirrored at a line. |
 start | start(segment) | Where a segment, ray or vector starts. | 
 end | end(segment) | Where a segment or vector ends. | 
 unit | unit(vector) | The vector with length 1. | 
+parallel | parallel(line, P) | The line through P in the same direction. | 
+perpendicular | perpendicular(line, P) | The line through P that crosses at a right angle. | 
+anglebisector | anglebisector(P, Q, R) | The line that halves the angle at Q. | 
+glider | glider(object, place) | A point on an object: 0 to 1 from its start to its end. | 
+angles | angles(polygon) | Its angles as a list. | 
+directedangles | directedangles(polygon) | Its angles with their direction. | 
+supplement | supplement(angle) | What is missing to half a turn. | 
 intersection | intersection(a, b) | Where two objects meet. | 
 coterminal | coterminal(angle) | The same direction as an angle from 0 to one full turn. | 
 tone | tone(pitch) or tone(pitch, volume) | A sound of this many hertz, volume 0 to 1. Heard while it is on screen and sound is on. | tone(440, 0)
@@ -145,7 +183,10 @@ show | show: yes | Is it seen in the graph?
 color | color: red | Its colour: a name, "#c74440", or a formula such as rgb(...).
 slider | slider: 0 to 10 | Makes the value a slider with these ends.
 step | step: 1 | The steps of the slider.
-period | period: 20 | The ticker runs at most once in this many milliseconds.
+playing | playing: yes | The slider moves by itself as soon as the graph is opened.
+reversed | reversed: yes | The slider moves from the high end to the low one.
+loopMode | loopMode: "LOOP_FORWARD" | How a slider moves: "LOOP_FORWARD_REVERSE" (back and forth, as it does anyway), "LOOP_FORWARD", "PLAY_ONCE" or "PLAY_INDEFINITELY".
+period | period: 20 | The ticker runs at most once in this many milliseconds. Under a slider: so many milliseconds from one end to the other, 4000 if nothing is said.
 label | label: "${money} coins" | A text beside the point, with values in it.
 click | click: money -> money + 1 | What a click on it does.
 lineWidth | lineWidth: 2.5 | How thick the line is, in pixels.
@@ -154,22 +195,27 @@ lineStyle | lineStyle: "DASHED" | "SOLID", "DASHED" or "DOTTED".
 fillOpacity | fillOpacity: 0.4 | How solid the filling is: 0 not seen, 1 solid.
 pointSize | pointSize: 9 | How large the points are, in pixels.
 pointOpacity | pointOpacity: 0.5 | How solid the points are: 0 not seen, 1 solid.
+parametricDomain | parametricDomain: 0 to 2 * pi | From where to where t goes in a curve like (cos(t), sin(t)). Without it from 0 to 1.
+polarDomain | polarDomain: 0 to 6 * pi | From where to where theta goes in a curve like r = theta.
+clickDescription | clickDescription: "throws the ball" | What a screen reader says of something that can be clicked.
 dragMode | dragMode: "XY" | How it can be dragged: "NONE", "X", "Y", "XY" or "AUTO". A point with a click is not dragged: Desmos would ignore the click.
 """
 
 
 # The page for the manual: python -m hotplot.functions > plugin/skills/hotplot/manual/functions.md
 SECTIONS = {
-    "Numbers": "abs sign floor ceil round mod min max sqrt exp ln log gcd lcm nCr nPr erf",
+    "Numbers": "abs sign floor ceil round mod min max sqrt nthroot exp ln log derivative gcd lcm nCr nPr erf",
     "Angles": "sin cos tan arcsin arccos arctan",
     "Lists": "join sort shuffle unique repeat random length count total",
     "Statistics": "mean median quantile quartile stdev stdevp var varp mad cov covp corr spearman stats histogram dotplot boxplot",
-    "Chances": "normaldist tdist poissondist binomialdist uniformdist pdf cdf inversecdf",
+    "Chances": "normaldist tdist poissondist binomialdist uniformdist chisqdist geodist discretedist pdf cdf inversecdf",
+    "Tests": "ztest ttest zproptest chisqtest chisqgof null pleft pright score dof stderr estimate conf lower upper tscore",
+    "Matrices": "det trace rref rank transpose rows columns",
     "Points, shapes, colors": "distance midpoint polygon rgb hsv okhsv oklch oklab lab",
     "Other": "unit tone real imag conj arg"}
 PAGE = """# Functions
 
-Made from `hotplot/functions.py`. Search this page for a word instead of reading all of it. All of these work on a list, too, value by value, and `list.total` is the same as `total(list)`.
+Made from `hotplot/functions.py`. Search this page for a word instead of reading all of it. All of these work on a list, too, value by value, and `list.total` is the same as `total(list)`, `bell.cdf(0, 1)` as `cdf(bell, 0, 1)`.
 
 The words of the language itself (`sum`, `product`, `integral`, `clamp`, `if`, `for`, `in`) are in [language.md](language.md), and `index`, `dt` in [happen.md](happen.md).
 `width` and `height` are the size of the graph on the screen, in pixels; `pi`, `tau`, `infinity` are numbers.
@@ -177,7 +223,7 @@ The words of the language itself (`sum`, `product`, `integral`, `clamp`, `if`, `
 MORE = """
 ## Without a surprise
 
-As in mathematics: `csc` `sec` `cot` `arccsc` `arcsec` `arccot`, `sinh` `cosh` `tanh` `csch` `sech` `coth` `arcsinh` `arccosh` `arctanh`.
+As in mathematics: `csc` `sec` `cot` `arccsc` `arcsec` `arccot`, `sinh` `cosh` `tanh` `csch` `sech` `coth` `arcsinh` `arccosh` `arctanh` `arccsch` `arcsech` `arccoth`.
 
 ## Only in Desmos's geometry tool
 
@@ -234,7 +280,12 @@ VALUES = {
     "[1, 2, 3, 4, 5]", "sort": "[6, 7, 5]", "shuffle": "5", "unique": "[1, 2, 3]", "random": "3", "total": "6", "length": "3", "count": "3", "mean":
     "3", "median": "2", "quantile": "2", "quartile": "3", "stdev": "1", "stdevp": "1", "varp": "1", "cov": "2", "covp": "1", "mad": "0.666667",
     "corr": "1", "spearman": "1", "distance": "5", "midpoint": "(1, 2)", "repeat": "[7, 7, 7]", "erf": "0", "normaldist": "0.682689", "tdist":
-    "0.636783", "poissondist": "0.224042", "binomialdist": "0.375", "uniformdist": "0.25", "pdf": "0.398942", "cdf": "0.5", "inversecdf": "0"}
+    "0.636783", "poissondist": "0.224042", "binomialdist": "0.375", "uniformdist": "0.25", "pdf": "0.398942", "cdf": "0.5", "inversecdf": "0",
+    "nthroot": "-3", "derivative": "[2, 4, 6]", "arccsch": "0.881374", "arcsech": "0", "arccoth": "0.549306", "chisqdist": "0.632121", "geodist": "0.25", "discretedist": "0.75",
+    "ztest": "0.000532006", "ttest": "0.0741799", "zproptest": "0.371093", "chisqtest": "0.00982327", "chisqgof": "0.00673795", "tscore": "3.4641",
+    "null": "0.225403", "pleft": "0.96291", "pright": "0.03709", "score": "3.4641", "dof": "2", "stderr": "0.57735", "estimate": "2",
+    "conf": "-0.484138", "lower": "-0.484138", "upper": "4.48414", "det": "-2", "trace": "5", "rref": "[1, 0, -4; 0, 1, 4.5]", "rank": "1",
+    "transpose": "[1, 3; 2, 4]", "rows": "[[1, 2;], [3, 4;]]", "columns": "[[1; 3], [2; 4]]"}
 
 if __name__ == "__main__":
     import sys

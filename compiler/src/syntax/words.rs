@@ -1,6 +1,9 @@
 //! The words of the language, and those of other languages with what to write instead.
 use crate::fragile::is_fragile;
 
+/// options that go from here to there: `parametricDomain: 0 to 2pi`
+pub const RANGES: [&str; 3] = ["domain", "parametricDomain", "polarDomain"];
+
 /// the functions of Desmos (sorted, as all of these)
 #[rustfmt::skip]
 pub const BUILTINS: [&str; 110] = [
@@ -12,6 +15,13 @@ pub const BUILTINS: [&str; 110] = [
     "repeat", "rgb", "rotate", "round", "sec", "sech", "segment", "segments", "shuffle", "sign", "sin", "sinh", "sort", "spearman", "sqrt", "start",
     "stats", "stdev", "stdevp", "tan", "tanh", "tdist", "tone", "total", "translate", "triangle", "uniformdist", "unique", "unit", "var", "varp",
     "vector", "vertices",
+];
+/// functions of Desmos, too, but no reserved words: what a program itself calls so comes first (load.rs, given_back)
+#[rustfmt::skip]
+pub const YIELDS: [&str; 38] = [
+    "anglebisector", "angles", "arccoth", "arccsch", "arcsech", "chisqdist", "chisqgof", "chisqtest", "columns", "conf", "derivative", "det",
+    "directedangles", "discretedist", "dof", "estimate", "geodist", "glider", "lower", "nthroot", "null", "parallel", "perpendicular", "pleft", "pright",
+    "rank", "rows", "rref", "score", "stderr", "supplement", "trace", "transpose", "tscore", "ttest", "upper", "zproptest", "ztest",
 ];
 /// values Desmos has a word for
 #[rustfmt::skip]
@@ -25,8 +35,8 @@ pub const SYNTAX: [&str; 31] = [
 ];
 /// may stand in front of a name
 #[rustfmt::skip]
-pub const TYPES: [&str; 13] = [
-    "action", "color", "colors", "list", "num", "number", "numbers", "part", "point", "points", "quote", "shape", "shapes",
+pub const TYPES: [&str; 14] = [
+    "action", "color", "colors", "list", "matrix", "num", "number", "numbers", "part", "point", "points", "quote", "shape", "shapes",
 ];
 /// types as they were called until 2026-12-28: read, and `tidy` writes the new ones
 pub fn today(word: &str) -> Option<&'static str> {
@@ -62,23 +72,24 @@ pub const STEP: usize = 4;
 
 /// how other languages say it
 #[rustfmt::skip]
-pub const NOT_HERE: [(&str, &str); 8] = [
+pub const NOT_HERE: [(&str, &str); 7] = [
     ("&&", "write `and` instead of &&"),
     ("||", "write `or` instead of ||"),
     ("!", "write `not` instead of !"),
-    (";", "no ; is needed: one statement a line"),
     ("{", "blocks have no { }: indent the lines under it by four spaces"),
     ("}", "blocks have no { }: indentation shows where they end"),
     ("_", "a name has no _ (only one after its first letter, as in U_All): write moneyLeft for money_left"),
     ("%", "write mod(a, b) instead of a % b"),
 ];
 #[rustfmt::skip]
-const OTHER_WORDS: [(&str, &str); 15] = [
+const OTHER_WORDS: [(&str, &str); 17] = [
     ("int", "write num NAME = ..."),
     ("float", "write num NAME = ..."),
     ("double", "write num NAME = ..."),
     ("bool", "write var NAME = no (or yes)"),
     ("boolean", "write var NAME = no (or yes)"),
+    ("mat", "write matrix NAME = [1, 2; 3, 4]"),
+    ("Matrix", "write matrix NAME = [1, 2; 3, 4]"),
     ("string", "there are no texts as values: a text stands in a label or a title"),
     ("str", "there are no texts as values: a text stands in a label or a title"),
     ("let", "write the type in front: num NAME = ..., or var NAME = ... if actions change it"),
@@ -97,6 +108,10 @@ fn among(word: &str, sorted: &[&str]) -> bool {
 
 pub fn is_builtin(word: &str) -> bool {
     among(word, &BUILTINS)
+}
+
+pub fn yields(word: &str) -> bool {
+    among(word, &YIELDS)
 }
 
 pub fn is_syntax(word: &str) -> bool {
@@ -123,7 +138,7 @@ pub fn value_word(word: &str) -> Option<&'static str> {
 
 /// a function Desmos calculates with, or the language itself, that a definition of the same name takes the place of
 pub fn gives_way(word: &str) -> bool {
-    is_fragile(word) || OWN.contains(&word)
+    is_fragile(word) || OWN.contains(&word) || yields(word)
 }
 
 pub fn other_word(word: &str) -> Option<&'static str> {
@@ -136,7 +151,7 @@ mod tests {
 
     #[test]
     fn the_lists_are_sorted() {
-        for list in [&BUILTINS[..], &WORDS, &SYNTAX, &TYPES, &SUMS] {
+        for list in [&BUILTINS[..], &YIELDS, &WORDS, &SYNTAX, &TYPES, &SUMS] {
             assert!(list.is_sorted());
         }
     }

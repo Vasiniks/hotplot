@@ -32,6 +32,11 @@ fn is_any_sign(t: &Token, signs: &[&str]) -> bool {
     t.what == What::Sign && t.is_any(signs)
 }
 
+/// may brackets behind it belong to it? var(list) is a function, too
+fn takes_brackets(t: &Token) -> bool {
+    is_own(t) || t.is_word("var")
+}
+
 /// 2(a + b), 2x and (a + b)(c + d) with their *
 fn signed(tokens: &[Token]) -> Vec<Token> {
     if let [first, .., last] = tokens
@@ -63,7 +68,7 @@ fn signed(tokens: &[Token]) -> Vec<Token> {
 fn without_brackets(mut out: Vec<Token>) -> Vec<Token> {
     let mut n = 0;
     while n + 2 < out.len() {
-        let is_needed = n > 0 && (is_own(&out[n - 1]) || is_any_sign(&out[n - 1], &[")", "]", "'"]) || out[n - 1].what == What::Num);
+        let is_needed = n > 0 && (takes_brackets(&out[n - 1]) || is_any_sign(&out[n - 1], &[")", "]", "'"]) || out[n - 1].what == What::Num);
         if out[n].is_sign("(") && out[n + 2].is_sign(")") && matches!(out[n + 1].what, What::Name | What::Num) && !is_needed {
             out.remove(n + 2);
             out.remove(n);
@@ -82,11 +87,11 @@ fn spaced(tokens: &[Token]) -> String {
         let is_tight = |t: &Token| is_any_sign(t, &["^", ".", "...", "'"]);
         let no_gap = before.as_ref().is_none_or(|last| {
             is_any_sign(last, &["(", "["])
-                || is_any_sign(&t, &[")", "]", ",", ":"])
+                || is_any_sign(&t, &[")", "]", ",", ";", ":"])
                 || of_number
                 || is_tight(&t)
                 || is_tight(last)
-                || is_any_sign(&t, &["(", "["]) && (is_own(last) || is_any_sign(last, &[")", "]"]))
+                || is_any_sign(&t, &["(", "["]) && (takes_brackets(last) || is_any_sign(last, &[")", "]"]))
         });
         if !no_gap {
             out.push(' ');
@@ -226,12 +231,13 @@ fn one_each(tokens: &[Token], at: usize) -> Option<Vec<String>> {
     Some(std::iter::once(head).chain(rows.iter().map(|r| padded(at + 4, &spaced(r)))).collect())
 }
 
-/// a row that is too long, broken after commas inside of its widest brackets
+/// a row that is too long, broken after commas inside of its widest brackets; a matrix after each of its rows
 fn filled(tokens: &[Token], at: usize) -> Option<Vec<String>> {
     if at + len(&spaced(tokens)) <= NARROW {
         return None;
     }
-    let (mut opened, mut spans, mut commas): (Vec<usize>, Vec<(usize, usize)>, HashMap<usize, Vec<usize>>) = (vec![], vec![], HashMap::new());
+    type Ends = HashMap<usize, Vec<usize>>;
+    let (mut opened, mut spans, mut commas, mut semis): (Vec<usize>, Vec<(usize, usize)>, Ends, Ends) = Default::default();
     for (n, t) in tokens.iter().enumerate() {
         if t.opens() > 0 {
             opened.push(n);
@@ -239,16 +245,20 @@ fn filled(tokens: &[Token], at: usize) -> Option<Vec<String>> {
             spans.extend(opened.pop().map(|a| (n - a, a)));
         } else if let (true, Some(a)) = (t.is_sign(","), opened.last()) {
             commas.entry(*a).or_default().push(n);
+        } else if let (true, Some(a)) = (t.is_sign(";"), opened.last()) {
+            semis.entry(*a).or_default().push(n);
         }
     }
-    let (wide, a) = spans.into_iter().filter(|(_, a)| commas.contains_key(a)).max()?;
+    let (wide, a) = spans.into_iter().filter(|(_, a)| commas.contains_key(a) || semis.contains_key(a)).max()?;
     if 2 * wide < tokens.len() {
         return None; // it wouldn't get much shorter
     }
-    let mut cuts = commas[&a].iter().map(|n| n + 1).chain([tokens.len()]);
+    let of_matrix = semis.get(&a);
+    let ends = of_matrix.or(commas.get(&a))?;
+    let mut cuts = of_matrix.map(|_| a + 1).into_iter().chain(ends.iter().map(|n| n + 1)).chain([tokens.len()]);
     let (mut rows, mut start, mut end): (Vec<&[Token]>, usize, usize) = (vec![], 0, cuts.next()?);
     for cut in cuts {
-        if at + if rows.is_empty() { 0 } else { 4 } + len(&spaced(&tokens[start..cut])) > NARROW {
+        if of_matrix.is_some() || at + if rows.is_empty() { 0 } else { 4 } + len(&spaced(&tokens[start..cut])) > NARROW {
             rows.push(&tokens[start..end]);
             start = end;
         }

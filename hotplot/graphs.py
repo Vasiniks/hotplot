@@ -4,9 +4,9 @@ import json
 import re
 from pathlib import Path
 
-from .formula import normal, read, show, split_define
+from .formula import normal, proper, read, show, split_define
 from .fragile import FRAGILE
-from .tree import children, names_in
+from .tree import called, children, names_in
 
 # fields of an item that hold a formula
 FORMULAS = ("center", "width", "height", "angle", "opacity", "mask", "colorLatex", "fillOpacity", "lineOpacity", "lineWidth",
@@ -16,6 +16,7 @@ INSIDE = {"clickableInfo": ("latex",), "slider": ("min", "max", "step", "animati
           "parametricDomain": ("min", "max"), "polarDomain": ("min", "max"), "cdf": ("min", "max"),
           "vizProps": ("binAlignment", "breadth", "axisOffset")}
 IN_LABEL = re.compile(r"\$\{([A-Za-z])_(?:\{([A-Za-z0-9]+)\}|([A-Za-z0-9]+))\}|\$\{([A-Za-z])\}")
+RADIUS = re.compile(r"(?:\\ |\s)*r(?:\\ |\s)*=")
 PICTURE = re.compile(r"data:image/([a-z+]+);base64,")
 
 
@@ -31,13 +32,33 @@ def load(path):
 
 
 UNSAID = {"center": "\\left(0,0\\right)", "width": "10", "height": "10"}
+ENDS = {"min": ("hardMin", "-10"), "max": ("hardMax", "10")}     # of a slider: Desmos leaves them out
+# how a slider moves: the word of the source, and what Desmos calls it
+MOVES = {"playing": "isPlaying", "reversed": "playDirection", "loopMode": "loopMode", "period": "animationPeriod"}
+
+
+def said(e):
+    """an item with what Desmos leaves out because it is as in the beginning: where a picture is and how large, the ends of a slider"""
+    if e.get("type") == "image":
+        return {**e, **{k: v for k, v in UNSAID.items() if k not in e}}
+    s = e.get("slider") or {}
+    if not isinstance(s, dict):
+        return e
+    more = {end: usual for end, (hard, usual) in ENDS.items() if s.get(hard) and not s.get(end)}
+    return {**e, "slider": {**s, **more}} if more else e
 
 
 def whole(state):
-    """Desmos leaves out where a picture is and how large if that is as in the beginning: a program says it"""
+    """what Desmos leaves out, a program says; and formulas are spelled as Desmos spells them"""
     if not state.get("expressions", {}).get("list"):
         return state
-    return {**state, "expressions": {**state["expressions"], "list": [{**e, **{k: v for k, v in UNSAID.items() if k not in e}} if e.get("type") == "image" else e for e in state["expressions"]["list"]]}}
+    state = {**state, "expressions": {**state["expressions"], "list": [said(e) for e in state["expressions"]["list"]]}}
+    places = [s for e in state["expressions"]["list"] for s in spots(e)] + ticker_spots(state)
+    if any(proper(d[k]) != d[k] for d, k in places):
+        state = copy.deepcopy(state)
+        for d, k in [s for e in state["expressions"]["list"] for s in spots(e)] + ticker_spots(state):
+            d[k] = proper(d[k])
+    return state
 
 
 def save(state, path):
@@ -64,6 +85,11 @@ def spots(e):
     return out
 
 
+def odd(e):
+    """has it something no graph of Desmos has: a slider that is a number, a formula that is a list?"""
+    return any(not isinstance(e[k], dict) and (e[k] is not None or k == "slider") for k in INSIDE if k in e) or bool(e.get("latex")) and not isinstance(e["latex"], str)
+
+
 def ticker_spots(state):
     t = state["expressions"].get("ticker") or {}
     return [(t, k) for k in ("handlerLatex", "minStepLatex") if isinstance(t.get(k), str)]
@@ -71,18 +97,19 @@ def ticker_spots(state):
 
 def functions(state, prefix=None):
     """the names defined with parameters (prefix: how notes that keep a definition start)"""
-    out = set()
+    out, curves = set(), 0
     for e in state["expressions"]["list"]:
         name, params, _ = split_define(formula_of(e, prefix))
         if params is not None:
             out.add(name)
-    return out
+        curves += name == "r" or RADIUS.match(formula_of(e, prefix)) is not None
+    return out - {"r"} if curves > 1 else out                 # r(t)=... beside r=...: two curves, and r(2) is a mistake in Desmos
 
 
 def formula_of(e, prefix=None):
     if prefix and e["type"] == "text" and e.get("text", "").startswith(prefix):
         return e["text"][len(prefix):]
-    return e.get("latex", "") if e["type"] == "expression" else ""
+    return e.get("latex", "") if e["type"] == "expression" and isinstance(e.get("latex"), str) else ""
 
 
 def normal_state(state, prefix=None):
@@ -116,7 +143,8 @@ class Kinds:
     MADE = {"polygon": "shape", "segment": "shape", "line": "shape", "ray": "shape", "vector": "shape", "circle": "shape",
             "arc": "shape", "triangle": "shape", "rgb": "color", "hsv": "color", "okhsv": "color", "oklab": "color",
             "oklch": "color", "lab": "color", "midpoint": "point", "histogram": "shape", "dotplot": "shape",
-            "boxplot": "shape", "rotate": "shape", "dilate": "shape", "translate": "shape", "reflect": "shape"}
+            "boxplot": "shape", "rotate": "shape", "dilate": "shape", "translate": "shape", "reflect": "shape",
+            "transpose": "matrix", "rref": "matrix", "rows": "matrix", "columns": "matrix"}
 
     def __init__(self, trees, params):
         self.trees, self.params, self.known = trees, params, {}
@@ -130,6 +158,7 @@ class Kinds:
         return self.known[name]
 
     def kind(self, x, own=frozenset()):
+        x = called(x)
         k = x[0]
         if k == "set":
             return "action"
@@ -143,7 +172,14 @@ class Kinds:
                 return self.MADE[f[1:]]
             return self.kind(x[2][0], own) if f[1:] in self.FIRST and x[2] else "number"
         if k == "op":
-            return next((s for s in (self.kind(x[2], own), self.kind(x[3], own)) if s != "number"), "number")
+            both = [s for s in (self.kind(x[2], own), self.kind(x[3], own)) if s != "number"]
+            return next((s for s in both if s != "matrix"), "matrix") if both else "number"        # a matrix times a point is a point
+        if k in ("matrix", "grid"):
+            return "matrix"
+        if k == "at" and x[2][0:1] and x[2][0][0] == "cell" and all(len(ys) == 1 and not self.several(ys[0], own) for ys in x[2][0][1:]):
+            return "number"
+        if k == "member" and self.MADE.get(x[2]) == "matrix":
+            return "matrix"
         if k in ("neg", "at"):
             return self.kind(x[1], own)
         if k == "list":
@@ -161,8 +197,14 @@ class Kinds:
             return "equation"
         return "number"
 
+    def several(self, x, own):
+        """A[x; 1] takes several rows when x is a list"""
+        return x[0] == "range" or self.many(x, own)
+
     LISTS = {"join", "sort", "shuffle", "unique", "repeat"}
-    ONE = {"total", "length", "count", "mean", "median", "max", "min", "stdev", "stdevp", "var", "varp", "mad", "cov", "covp", "corr", "spearman", "polygon"}
+    ONE = {"total", "length", "count", "mean", "median", "max", "min", "stdev", "stdevp", "var", "varp", "mad", "cov", "covp", "corr", "spearman", "polygon",
+           "discretedist", "ztest", "ttest", "zproptest", "chisqtest", "chisqgof", "tscore"}
+    MATRICES = {"rows", "columns"}                            # give a list of matrices
 
     def listed(self, name, seen):
         """is this definition a list, by itself?"""
@@ -179,6 +221,7 @@ class Kinds:
 
     def many(self, x, own=(), seen=()):
         """is this a list? What a parameter is isn't known: it counts as one value"""
+        x = called(x)
         k, go = x[0], lambda y: self.many(y, own, seen)
         if k in ("list", "for", "range"):
             return True
@@ -206,13 +249,15 @@ class Kinds:
                 return False
             if f == "random":                                 # random(list) picks one, random(3) and random(list, 1) make a list
                 return len(x[2]) > 1 or len(x[2]) == 1 and not go(x[2][0])
-            return f in self.LISTS or f not in self.ONE and any(go(y) for y in x[2])
+            return f in self.LISTS | self.MATRICES or f not in self.ONE and any(go(y) for y in x[2])
         if k == "with":
             return self.many(x[1], {**(own if isinstance(own, dict) else dict.fromkeys(own, False)), **{n: go(v) for n, v in x[2]}}, seen)
         if k == "at":
-            return any(go(y) for y in x[2])
+            return any(go(y) for y in x[2]) if not x[2] or x[2][0][0] != "cell" else go(x[1])
+        if k == "grid":
+            return False
         if k == "member":
-            return x[2] not in self.ONE | {"random"} and go(x[1])
+            return x[2] in self.MATRICES or x[2] not in self.ONE | {"random"} and go(x[1])
         if k == "when":
             return any(go(c) or go(v) for c, v in x[1]) or bool(x[2]) and go(x[2])
         return any(go(y) for y in children(x))
@@ -230,9 +275,16 @@ class Kinds:
                 return True
         return any(self.unsure(y) for y in children(x))
 
-    def draws(self, x, params):
-        """does Desmos draw this when it isn't hidden?"""
+    PLOTS = {"\\normaldist", "\\tdist", "\\chisqdist", "\\uniformdist", "\\binomialdist", "\\poissondist", "\\geodist"}
+
+    def draws(self, x, params, complex_=False):
+        """does Desmos draw this when it isn't hidden? Of functions those that make a number out of one number, whatever that is called"""
         kind = self.kind(x, set(params or ()))
         if params is not None:
-            return params == ["x"] and kind in ("number", "point")
-        return kind in ("point", "shape", "equation") or any(n in ("x", "y") for n in names_in(x))
+            return len(params) == 1 and kind == "number" and (params == ["x"] or not complex_) and not self.opens(x, params[0])
+        free = {"x", "y", "t", "\\theta", *(["i"] if complex_ else [])} - set(self.trees)
+        return kind in ("point", "shape", "equation") or x[0] == "call" and x[1] in self.PLOTS or any(n in free for n in names_in(x))
+
+    def opens(self, x, own):
+        """is something of `own` read, an element or .x? Then it is a list or a point"""
+        return x[0] in ("at", "member") and x[1] == ("name", own) or any(self.opens(y, own) for y in children(x))

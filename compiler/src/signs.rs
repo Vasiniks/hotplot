@@ -74,6 +74,11 @@ pub fn write_greek(latex: &str) -> String {
     out
 }
 
+/// does a text at this place of a graph hold a formula?
+pub fn is_formula(key: &str) -> bool {
+    !NOT_FORMULA.contains(&key)
+}
+
 /// a graph with every formula in Desmos's own letters; texts stay. key: where in the graph this stands
 pub fn for_desmos(x: Value, key: &str) -> Value {
     match x {

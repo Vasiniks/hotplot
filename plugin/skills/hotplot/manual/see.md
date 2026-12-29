@@ -17,9 +17,19 @@ point winText =
     color: green
 ```
 
-- `${...}` takes one name. Round first: `num shownTime = floor(clock / 1000)`.
+- `${...}` takes one name of a number, not `p.x` and no formula: Desmos shows those as they are written. Work it out first: `num shownTime = floor(clock / 1000)`.
 - For one of two texts write two points, each with its own condition.
-- A shown point written as `(2, 1)` can be dragged, unless it has `dragMode: "NONE"` or a `click:`. `"X"`, `"Y"`, `"XY"` allow it.
+- A shown point written as `(2, 1)` can be dragged, unless it has `dragMode: "NONE"` or a `click:`. `"X"`, `"Y"`, `"XY"` allow it. To use where it is, give it a `var` as a coordinate, and dragging changes that:
+
+```
+var handleX = 1
+
+point handle = (handleX, 0)
+    show: yes
+    dragMode: "X"
+    label: "x = ${handleX}"
+```
+
 - Text keeps its size on every screen, shapes and pictures don't.
 
 ## Curves and areas
@@ -50,6 +60,7 @@ r = 1 + cos(3 * theta)
     color: black
 ```
 
+`y(t) = t^2` is a curve, too, as Desmos writes it, but no function: `y(3)` elsewhere is `y * 3`. What formulas need is a `fcn` with a name of its own.
 A curve is shown by `yes` or `no` only: a condition goes into the formula.
 
 ## Pictures
@@ -77,7 +88,10 @@ With opacity 0 it still takes clicks. Without a center it is gone.
 | Option | |
 |---|---|
 | `show` `color` `click` | `click` takes an action, `name -> value`, or lines underneath |
-| `slider: 0 to 10`, `step: 1` | under a number |
+| `clickDescription: "buys a cake"` | what a screen reader says of a thing with a `click` |
+| `slider: 0 to 10`, `step: 1` | under a number; `0 to infinity` has no upper end, `-infinity to 9` no lower one |
+| `playing: yes` `reversed: yes` `loopMode` `period: 4000` | the slider moves by itself, back and forth; downwards first; `"LOOP_FORWARD"` begins again at the low end, `"PLAY_ONCE"`, `"PLAY_INDEFINITELY"` runs on past the end; milliseconds from end to end |
+| `parametricDomain: 0 to 2 * pi`, `polarDomain` | how far `t` goes in `(cos(t), sin(t))`, how far `theta` goes in `r = theta` |
 | `pointSize` `pointOpacity` `pointStyle` | pixels; opacity 0 hides the label, too; `"POINT"` `"OPEN"` `"CROSS"` `"SQUARE"` `"PLUS"` `"TRIANGLE"` `"DIAMOND"` `"STAR"` |
 | `lines` `lineWidth` `lineOpacity` `lineStyle` | `lines: no` takes the edge from a shape; `"SOLID"` `"DASHED"` `"DOTTED"` |
 | `fill` `fillOpacity` | 0 is not seen, 1 solid |

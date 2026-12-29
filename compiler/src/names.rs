@@ -66,8 +66,8 @@ impl Locals {
     }
 
     pub fn give(&mut self, key: (Str, Str), name: &Str) -> Str {
-        if matches!(&**name, "x" | "y" | "t") {
-            return name.clone();
+        if matches!(&**name, "x" | "y" | "t" | "theta") {
+            return if &**name == "theta" { "θ".into() } else { name.clone() };
         }
         if let Some(old) = self.given.get(&key) {
             return old.clone();
@@ -96,6 +96,9 @@ pub fn guess(old: &str) -> String {
 
 /// the same for a parameter or loop name, without the number `Locals` gave it: s_{lot12} -> slot
 pub fn guess_local(old: &str) -> String {
+    if old == "θ" {
+        return "theta".into();
+    }
     if !old.starts_with(char::is_lowercase) {
         return guess(old);
     }

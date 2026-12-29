@@ -1,9 +1,9 @@
 //! What a Desmos graph (its JSON) is made of: which fields hold formulas, and what a definition is.
-use crate::formula::{normal, read, show, split_define};
+use crate::formula::{normal, proper, read, show, split_define};
 use crate::fragile::is_fragile;
 use crate::json::{self, Object, dump};
-use crate::python::{strip, without_backslashes};
-use crate::tree::{Names, Node, Piece, Str, Tree, any, names_in};
+use crate::python::{is_space, strip, without_backslashes};
+use crate::tree::{Names, Node, Piece, Str, Tree, any, called, names_in};
 use Node::*;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -16,6 +16,11 @@ pub const FORMULAS: [&str; 15] = ["center", "width", "height", "angle", "opacity
 #[rustfmt::skip]
 pub const INSIDE: [(&str, &[&str]); 7] = [("clickableInfo", &["latex"]), ("slider", &["min", "max", "step", "animationPeriod"]), ("domain", &["min", "max"]),
     ("parametricDomain", &["min", "max"]), ("polarDomain", &["min", "max"]), ("cdf", &["min", "max"]), ("vizProps", &["binAlignment", "breadth", "axisOffset"])];
+
+/// has it something no graph of Desmos has: a slider that is a number, a formula that is a list?
+pub fn is_odd(e: &Object) -> bool {
+    INSIDE.iter().any(|(k, _)| e.get(*k).is_some_and(|v| !v.is_object() && (!v.is_null() || *k == "slider"))) || e.get("latex").is_some_and(|v| is_truthy(Some(v)) && !v.is_string())
+}
 
 /// a text of an item; "" if it has none
 pub fn text_of<'a>(e: &'a Object, key: &str) -> &'a str {
@@ -53,13 +58,35 @@ pub fn load(text: &str) -> Result<Object, String> {
     }
 }
 
-/// Desmos leaves out where a picture is and how large if that is as in the beginning: a program says it
+/// how a slider moves: the word of the source, and what Desmos calls it
+pub const MOVES: [(&str, &str); 4] = [("playing", "isPlaying"), ("reversed", "playDirection"), ("loopMode", "loopMode"), ("period", "animationPeriod")];
+
+/// the ends of a slider that Desmos leaves out because they are as in the beginning
+pub fn say_ends(e: &mut Object) {
+    let Some(Value::Object(s)) = e.get_mut("slider") else { return };
+    for (end, hard, usual) in [("min", "hardMin", "-10"), ("max", "hardMax", "10")] {
+        if is_truthy(s.get(hard)) && !is_truthy(s.get(end)) {
+            s.insert(end.into(), usual.into());
+        }
+    }
+}
+
+/// what Desmos leaves out, a program says: also where a picture is and how large
 pub fn whole(mut state: Object) -> Object {
+    items_mut(&mut state).for_each(say_ends);
     for e in items_mut(&mut state).filter(|e| text_of(e, "type") == "image") {
         for (key, usual) in [("center", "\\left(0,0\\right)"), ("width", "10"), ("height", "10")] {
             e.entry(key).or_insert_with(|| usual.into());
         }
     }
+    if items(&state).is_empty() {
+        return state;
+    }
+    let mut spell = |s: &mut String| if let Some(new) = proper(s) { *s = new };
+    for e in items_mut(&mut state) {
+        spots(e, &mut |_, s| spell(s));
+    }
+    ticker_spots(&mut state, &mut spell);
     state
 }
 
@@ -162,8 +189,27 @@ pub fn ticker_spots(state: &mut Object, f: &mut dyn FnMut(&mut String)) {
 
 /// the names defined with parameters. prefix: how notes that keep a definition start
 pub fn functions(state: &Object, prefix: Option<&str>) -> Names {
-    let defined = items(state).iter().filter_map(Value::as_object).map(|e| split_define(formula_of(e, prefix)));
-    defined.filter(|d| d.params.is_some()).filter_map(|d| d.name).collect()
+    let (mut out, mut curves) = (Names::new(), 0);
+    for formula in items(state).iter().filter_map(Value::as_object).map(|e| formula_of(e, prefix)) {
+        let d = split_define(formula);
+        curves += usize::from(d.name.as_deref() == Some("r") || starts_radius(formula));
+        out.extend(d.name.filter(|_| d.params.is_some()));
+    }
+    if curves > 1 {
+        out.remove("r"); // r(t)=... beside r=...: two curves, and r(2) is a mistake in Desmos
+    }
+    out
+}
+
+/// r=...
+fn starts_radius(formula: &str) -> bool {
+    let after = |mut s: &str| {
+        while let Some(rest) = s.strip_prefix("\\ ").or_else(|| s.strip_prefix(is_space)) {
+            s = rest;
+        }
+        s.to_string()
+    };
+    after(formula).strip_prefix('r').is_some_and(|s| after(s).starts_with('='))
 }
 
 pub fn formula_of<'a>(e: &'a Object, prefix: Option<&str>) -> &'a str {
@@ -244,6 +290,7 @@ pub enum What {
     Point,
     Shape,
     Color,
+    Matrix,
     Action,
     Equation,
 }
@@ -255,6 +302,7 @@ impl What {
             What::Point => "point",
             What::Shape => "shape",
             What::Color => "color",
+            What::Matrix => "matrix",
             What::Action => "action",
             What::Equation => "equation",
         }
@@ -289,6 +337,7 @@ fn made_by(f: &str) -> Option<What> {
         | "translate" | "reflect" => What::Shape,
         "rgb" | "hsv" | "okhsv" | "oklab" | "oklch" | "lab" => What::Color,
         "midpoint" => What::Point,
+        "transpose" | "rref" | "rows" | "columns" => What::Matrix,
         _ => return None,
     })
 }
@@ -298,7 +347,13 @@ fn makes_one(f: &str) -> bool {
     matches!(
         f,
         "total" | "length" | "count" | "mean" | "median" | "max" | "min" | "stdev" | "stdevp" | "var" | "varp" | "mad" | "cov" | "covp" | "corr" | "spearman" | "polygon"
+            | "discretedist" | "ztest" | "ttest" | "zproptest" | "chisqtest" | "chisqgof" | "tscore"
     )
+}
+
+/// a list of matrices
+fn makes_matrices(f: &str) -> bool {
+    matches!(f, "rows" | "columns")
 }
 
 impl Kinds {
@@ -327,6 +382,7 @@ impl Kinds {
     /// own: names that are no definitions
     pub fn kind(&mut self, x: &Tree, own: &[Str]) -> What {
         let Some(_room) = crate::room::enter() else { return What::Number };
+        let x = &called(x);
         match &**x {
             Set(..) => What::Action,
             Name(n) => if own.contains(n) { What::Number } else { self.of(n) },
@@ -343,8 +399,13 @@ impl Kinds {
                     at = a;
                 }
                 parts.push(at);
-                self.first_special(parts.into_iter().rev(), own)
+                let kinds: Vec<What> = parts.into_iter().rev().map(|y| self.kind(y, own)).filter(|what| *what != What::Number).collect();
+                let other = kinds.iter().find(|what| **what != What::Matrix); // a matrix times a point is a point
+                other.or(kinds.first()).copied().unwrap_or(What::Number)
             }
+            Matrix(_) | Grid(_) => What::Matrix,
+            At(_, xs) if let Some(Cell(rows, columns)) = xs.first().map(|x| &**x) && [rows, columns].iter().all(|ys| matches!(&ys[..], [y] if !self.several(y, own))) => What::Number,
+            Member(_, part) if made_by(part) == Some(What::Matrix) => What::Matrix,
             Neg(a) | At(a, _) | For(a, _) | With(a, _) => self.kind(a, own),
             List(xs) => xs.first().map_or(What::Number, |x| self.kind(x, own)),
             Group(xs) => {
@@ -363,6 +424,11 @@ impl Kinds {
         }
     }
 
+    /// A[x; 1] takes several rows when x is a list
+    fn several(&mut self, x: &Tree, own: &[Str]) -> bool {
+        matches!(**x, Range(..)) || self.many(x, &own.iter().map(|n| (n.clone(), false)).collect())
+    }
+
     /// is this a list? What a parameter is isn't known: it counts as one value
     pub fn many(&mut self, x: &Tree, own: &Lists) -> bool {
         self.many_in(x, own, &[])
@@ -371,6 +437,7 @@ impl Kinds {
     /// seen: the functions this stands in
     fn many_in(&mut self, x: &Tree, own: &Lists, seen: &[Str]) -> bool {
         let Some(_room) = crate::room::enter() else { return false };
+        let x = &called(x);
         match &**x {
             List(_) | For(..) | Range(..) => true,
             Name(n) => own.get(n).copied().unwrap_or_else(|| self.defined_many(n, seen)),
@@ -397,7 +464,7 @@ impl Kinds {
                 ("gcd" | "lcm", [_]) => false,
                 ("random", [from]) => !self.many_in(from, own, seen), // random(list) picks one, random(3) and random(list, 1) make a list
                 ("random", [_, ..]) => true,
-                (f, _) => !makes_one(f) && self.any_many(xs, own, seen),
+                (f, _) => makes_matrices(f) || !makes_one(f) && self.any_many(xs, own, seen),
             },
             With(a, binds) => {
                 let mut inner = own.clone();
@@ -407,8 +474,9 @@ impl Kinds {
                 }
                 self.many_in(a, &inner, seen)
             }
-            At(_, xs) => self.any_many(xs, own, seen),
-            Member(a, part) => !makes_one(part) && &**part != "random" && self.many_in(a, own, seen),
+            At(a, xs) => if matches!(xs.first().map(|x| &**x), Some(Cell(..))) { self.many_in(a, own, seen) } else { self.any_many(xs, own, seen) },
+            Grid(_) => false,
+            Member(a, part) => makes_matrices(part) || !makes_one(part) && &**part != "random" && self.many_in(a, own, seen),
             Op(..) => {
                 let (mut parts, mut at) = (vec![], x);
                 while let Op(_, a, b, _) = &**at {
@@ -466,12 +534,22 @@ impl Kinds {
         strange
     }
 
-    /// does Desmos draw this when it isn't hidden?
-    pub fn draws(&mut self, x: &Tree, params: Option<&[Str]>) -> bool {
+    /// does Desmos draw this when it isn't hidden? Of functions those that make a number out of one number, whatever that is called
+    pub fn draws(&mut self, x: &Tree, params: Option<&[Str]>, complex: bool) -> bool {
         let kind = self.kind(x, params.unwrap_or(&[]));
         match params {
-            Some(params) => matches!(params, [p] if &**p == "x") && matches!(kind, What::Number | What::Point),
-            None => matches!(kind, What::Point | What::Shape | What::Equation) || names_in(x).iter().any(|n| matches!(&**n, "x" | "y")),
+            Some([p]) => kind == What::Number && (&**p == "x" || !complex) && !opens(x, p),
+            Some(_) => false,
+            None => {
+                let is_plot = matches!(&**x, Builtin(f, ..) if matches!(&**f, "normaldist" | "tdist" | "chisqdist" | "uniformdist" | "binomialdist" | "poissondist" | "geodist"));
+                let mut free = names_in(x).into_iter().filter(|n| matches!(&**n, "x" | "y" | "t" | "\\theta") || complex && &**n == "i");
+                is_plot || matches!(kind, What::Point | What::Shape | What::Equation) || free.any(|n| !self.trees.contains_key(&n))
+            }
         }
     }
+}
+
+/// is something of `own` read, an element or .x? Then it is a list or a point
+fn opens(x: &Tree, own: &Str) -> bool {
+    any(x, |y| matches!(&**y, At(a, _) | Member(a, _) if matches!(&**a, Name(n) if n == own)))
 }

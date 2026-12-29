@@ -1,4 +1,6 @@
 import copy
+import json
+import re
 import unittest
 
 from hotplot.service import call
@@ -55,6 +57,58 @@ class Back(unittest.TestCase):
     def test_value_keeps_its_comment(self):
         self.expect(lambda g, e: e["src-speed"].update(latex="s_{peed}=4.5"), ("num speed = 3  ", "num speed = 4.5  "))
 
+    def test_renamed_everywhere(self):
+        def change(g, e):
+            g["expressions"] = json.loads(json.dumps(g["expressions"]).replace("s_{peed}", "v").replace("${s_peed}", "${v}"))
+        r = self.after(change)
+        self.assertEqual(r["left"], [])
+        self.assertEqual(r["files"]["main.plot"], re.sub(r"\bspeed\b", "v", PROGRAM))
+        self.assertEqual(r["ids"], {"src-speed": "src-v"})
+
+    def test_renamed_and_changed(self):
+        def change(g, e):
+            g["expressions"] = json.loads(json.dumps(g["expressions"]).replace("s_{peed}", "v_{elocity}").replace("${s_peed}", "${v_elocity}"))
+            next(x for x in g["expressions"]["list"] if x["id"] == "src-speed")["latex"] = "v_{elocity}=7"
+        r = self.after(change)
+        self.assertEqual(r["left"], [])
+        self.assertEqual(r["files"]["main.plot"], re.sub(r"\bspeed\b", "velocity", PROGRAM).replace("velocity = 3", "velocity = 7"))
+
+    def test_names_with_a_capital(self):
+        def change(g, e):
+            g["expressions"] = json.loads(json.dumps(g["expressions"]).replace("s_{peed}", "S_{peed}").replace("${s_peed}", "${S_peed}"))
+            g["expressions"]["list"].append({"type": "expression", "id": "9", "latex": "R_{ed}=2S_{peed}"})
+        r = self.after(change)
+        self.assertEqual(r["left"], [])
+        self.assertIn("num Speed = 3 ", r["files"]["main.plot"])
+        self.assertIn("num Red = 2 * Speed", r["files"]["main.plot"])
+        self.assertEqual(r["ids"], {"src-speed": "src-Speed", "9": "src-Red"})
+
+    def test_what_a_slider_left_behind(self):
+        """typing y=x over a = 3 leaves the slider's settings in the row"""
+        full = {"hardMin": True, "min": "0", "max": "9", "step": "1"}
+        for latex in ("y=x", "x+1", r"\left(1,2\right)", r"f\left(x\right)=x", "a=3", "a=b)(", r"a\to 3"):
+            for slider in ({"min": "1"}, {"isPlaying": True, "min": "1"}, {"hardMin": True, "min": "0"}, {"playDirection": -1, "max": "9"}, full):
+                with self.subTest(latex=latex, slider=slider):
+                    graph = {"version": 11, "graph": {}, "expressions": {"list": [{"type": "expression", "id": "1", "latex": latex, "slider": slider}]}}
+                    made = call({"do": "import", "graph": graph})
+                    self.assertIn("files", made)
+                    again = call({"do": "compile", "files": made["files"]})["graph"]["expressions"]["list"]
+                    self.assertEqual(again[0]["slider"], slider)
+
+    def test_hidden_stays_when_it_no_longer_can_be_read(self):
+        text = "fcn f(x) = x^3\n"
+        before = Source({"main.plot": text}, "main.plot").graph
+        after = json.loads(json.dumps(before))
+        after["expressions"]["list"][0]["latex"] = r"f\left(x\right)==x^{3}"
+        r = write_back({"main.plot": text}, "main.plot", before, after)
+        self.assertEqual(r["left"], [])
+        self.assertIn("show: no", r["files"]["main.plot"])
+
+    def test_renamed_in_one_line_only(self):
+        r = self.after(lambda g, e: e["src-speed"].update(latex="v=3"))
+        self.assertEqual(r["files"]["main.plot"], PROGRAM)
+        self.assertEqual([x["id"] for x in r["left"]], ["src-speed"])
+
     def test_point_dragged(self):
         self.expect(lambda g, e: e["src-ball"].update(latex=r"b_{all}=\left(s_{peed},-1.25\right)"), ("(speed, 2)", "(speed, -1.25)"))
 
@@ -65,10 +119,25 @@ class Back(unittest.TestCase):
         self.expect(lambda g, e: e["src-speed"].update(slider={"hardMin": True, "hardMax": True, "min": "1", "step": "0.5"}),
                     ("slider: 0 to 10", "slider: 1 to 10\n    step: 0.5"))
 
+    def test_slider_that_runs_downwards(self):
+        self.expect(lambda g, e: e["src-speed"].update(slider={"hardMin": True, "hardMax": True, "max": "0", "playDirection": -1}),
+                    ("slider: 0 to 10", "slider: -10 to 0\n    reversed: yes"))
+
     def test_hidden(self):
         r = self.after(lambda g, e: next(x for i, x in e.items() if "ring" in i).update(hidden=True))
         self.assertEqual(r["left"], [])
         self.assertIn('"ring": x^2 + y^2 = speed\n        show: no\n', r["files"]["main.plot"])
+
+    def test_what_is_hidden_keeps_its_color(self):
+        text = "fcn f(x) = x^2\n    show: yes\n    color: red\n"
+        self.graph = Source({"main.plot": text}, "main.plot").graph
+        r = self.after(lambda g, e: e["src-f"].update(hidden=True), text)
+        self.assertEqual(r["files"]["main.plot"], text.replace("yes", "no"))
+
+    def test_ticker_without_a_step(self):
+        for step in ({}, {"minStepLatex": ""}, {"minStepLatex": "0"}, {"minStepLatex": "20"}):
+            graph = {"version": 11, "graph": {}, "expressions": {"list": [{"type": "expression", "id": "1", "latex": "a=1"}], "ticker": {"handlerLatex": "a\\to a+1", **step}}}
+            self.assertNotIn("error", call({"do": "import", "graph": graph}), step)
 
     def test_formula_of_a_drawing(self):
         self.expect(lambda g, e: next(x for i, x in e.items() if "ring" in i).update(latex="x^{2}+y^{2}=9"), ("y^2 = speed", "y^2 = 9"))
@@ -205,7 +274,53 @@ class Back(unittest.TestCase):
     def test_items_apart_from_their_folder(self):
         item, folder = {"type": "expression", "id": "1", "latex": "a=1", "folderId": "9"}, {"type": "folder", "id": "9", "title": "f"}
         for items in ([item], [item, folder]):
-            self.assertIn("stands apart from its folder", call({"do": "import", "graph": {"version": 11, "graph": {}, "expressions": {"list": items}}})["error"])
+            self.taken(items, ["num a = 1"])
+
+    def taken(self, items, says=(), ticker=None):
+        """the import takes these items as they are, and the source has these lines"""
+        graph = {"version": 11, "graph": {}, "expressions": {"list": items, **({"ticker": ticker} if ticker else {})}}
+        r = call({"do": "import", "graph": graph})
+        self.assertIn("built again: the same graph", r.get("said", r))
+        text = "\n".join(t for f, t in r["files"].items() if f.endswith(".plot"))
+        for line in says:
+            self.assertIn(line, text)
+        new = {"version": 11, "graph": {}, "expressions": {**graph["expressions"], "list": [*items, {"type": "expression", "id": "new", "latex": "y=x+5"}]}}
+        back = call({"do": "back", "files": r["files"], "main": "main.plot", "before": graph, "after": new})
+        self.assertIn("y = x + 5", "".join(back["files"].values()))
+        return r
+
+    def test_a_row_that_cannot_be_told(self):
+        """it alone stays as Desmos has it, and what reads it still finds its name"""
+        def row(i, latex, **more):
+            return {"type": "expression", "id": str(i), "latex": latex, **more}
+        good = [row(1, "a=2"), row(3, "c=a+b")]
+        for latex in ("b=\\operatorname{binompdf}\\left(1\\sin1\\right)", "b=\\operatorname{transformPolygon}\\left(1^21\\right)"):
+            self.taken([good[0], row(2, latex), good[1]], ["num a = 2", 'raw "b"(b) = json', "c = a + b"])
+        self.taken([good[0], row(2, "\\left(\\left\\{a=b:1,0\\right\\}\\operatorname{with}a=1\\right)\\operatorname{for}b=\\left[2,3,1\\right]")], ["num a = 2"])
+        self.taken([good[0], row(2, "b=${a}"), row(4, "d=$\\{a}+$\\\\{a}")], ["num a = 2"])      # ${a} is no name here
+        self.taken([good[0], row(2, "b=1", hidden=False), row(4, "d=1", slider=None), row(5, "f=1", slider=3), row(6, "g=1", clickableInfo="x")], ["num a = 2", "num b = 1"])
+
+    def test_bare_brackets(self):
+        """how graphs are written by hand; Desmos reads both"""
+        rows = ["a_1=3", "f(x)=x^2+a_1", "(a_1,2)", "L=[1,2,3]", "L[2]*f(3)", r"P=\{a_1>1:(1,2)\}"]
+        self.taken([{"type": "expression", "id": str(i), "latex": x} for i, x in enumerate(rows)],
+                   ["var a1 = 3", "fcn f(x) = x^2 + a1", "(a1, 2)", "L[2] * f(3)", "point P = if a1 > 1 then (1, 2)", "    a1 -> a1 + 1"], {"handlerLatex": r"a_1\to (a_1+1)"})
+        self.taken([{"type": "expression", "id": "1", "latex": r"a=\left(1,2)"}], [r'latex "\\left(1,2)"'])      # Desmos can't read that
+
+    def test_braces_without_a_condition(self):
+        self.taken([{"type": "expression", "id": "1", "latex": r"a=\left\{5\right\}"}, {"type": "expression", "id": "2", "latex": r"\left\{a\right\}"}])
+
+    def test_a_row_without_a_condition_is_changed(self):
+        graph = lambda second: {"version": 11, "graph": {}, "expressions": {"list": [{"type": "expression", "id": "1", "latex": r"a=\left\{5\right\}"}, {"type": "expression", "id": "2", "latex": second}]}}  # noqa: E731
+        before, after = graph(r"\left\{a\right\}"), graph(r"\left\\right|{a\right\}")
+        files = call({"do": "import", "graph": before})["files"]
+        self.assertEqual(call({"do": "back", "files": files, "main": "main.plot", "before": before, "after": after})["left"], [])
+
+    def test_a_folder_with_a_broken_color(self):
+        self.taken([{"type": "folder", "id": "1", "title": "f", "colorLatex": True}, {"type": "folder", "id": "2", "title": "g", "color": 3}])
+
+    def test_a_ticker_that_cannot_be_told(self):
+        self.taken([{"type": "expression", "id": "1", "latex": "a_{b}=2"}], ["num ab = 2"], {"handlerLatex": "a\\to a+11.2.3", "minStepLatex": "${a}", "open": True})
 
 
 if __name__ == "__main__":

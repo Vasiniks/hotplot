@@ -92,7 +92,7 @@ def taken_over(graph):
 
 def words():
     cards = about()
-    return {"functions": sorted({*syntax.BUILTINS, *syntax.OWN}), "hidden": sorted(FRAGILE), "cards": cards, "options": sorted(OPTIONS | {"lower", "upper", "of", "period", "repeat"}),
+    return {"functions": sorted({*syntax.BUILTINS, *syntax.YIELDS, *syntax.OWN}), "yields": sorted(syntax.YIELDS), "hidden": sorted(FRAGILE), "cards": cards, "options": sorted(OPTIONS | {"lower", "upper", "of", "period", "repeat"}),
             "values": sorted(syntax.WORDS), "colors": syntax.COLORS, "letters": LETTER, "keywords": sorted(syntax.SYNTAX), "types": sorted(syntax.TYPES),
             "signs": {**{w: w for w in syntax.BUILTINS}, **SIGNS, **GREEK, "infty": "∞"}}
 
