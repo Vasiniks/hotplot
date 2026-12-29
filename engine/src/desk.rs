@@ -3253,6 +3253,26 @@ mod tests {
             }
         }
     }
+    /// tests/dragged.json: what the real Desmos wrote into a=1, b=1.5, a_1=1 and the point itself when it was dragged 100 pixels to the right and 50 up
+    #[test]
+    fn formulas_are_dragged_as_in_desmos() {
+        let all: Json = serde_json::from_str(include_str!("../tests/dragged.json")).unwrap();
+        let mut wrong = vec![];
+        for row in all.as_array().unwrap() {
+            let latex = row[0].as_str().unwrap();
+            let mut g = graph(formulas(&["a=1", "b=1.5", "c=1+1", "a_1=1", latex]), json!({ "userLockedViewport": true }));
+            let mut d = desk(&mut g, true, 1.0);
+            let from = seen(&d, &g, row[1][0].as_f64().unwrap(), row[1][1].as_f64().unwrap());
+            drag(&mut d, &mut g, from, (100.0, -50.0));
+            let state = d.state(&g);
+            let ours: Vec<String> = [0, 1, 3, 4].map(|i| state["expressions"]["list"][i]["latex"].as_str().unwrap().replace("\\left", "").replace("\\right", "")).into();
+            let theirs: Vec<String> = row[2].as_array().unwrap().iter().map(|s| s.as_str().unwrap().replace("\\left", "").replace("\\right", "").replace("a_{1}", "a_1")).collect();
+            if ours.iter().map(|s| s.replace("a_{1}", "a_1")).ne(theirs.iter().cloned()) {
+                wrong.push(format!("{latex}: {}, Desmos {}", ours.join(" "), theirs.join(" ")));
+            }
+        }
+        assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong.join("\n"));
+    }
     /// points that are numbers and nothing else
     #[test]
     fn a_point_of_numbers() {

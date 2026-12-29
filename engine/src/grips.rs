@@ -37,6 +37,16 @@ const SIZES: [&str; 2] = ["width", "height"];
 /// Desmos finds the two sides of a corner to this part of a pixel along the diagonal
 const FINE: f64 = 0.14;
 
+/// a number of digits, and not pi
+pub fn is_typed(a: &Ast) -> bool {
+    use std::f64::consts::{E, PI, TAU};
+    match a {
+        Ast::Num(n) => ![PI, E, TAU].contains(&n.v()) && n.v().is_finite(),
+        Ast::Neg(a) => matches!(**a, Ast::Num(_)) && is_typed(a),
+        _ => false,
+    }
+}
+
 impl Graph {
     /// the topmost picture at a place that isn't one of those `without`
     pub fn picture_at(&mut self, x: f64, y: f64, without: &[usize]) -> Option<usize> {
@@ -88,12 +98,24 @@ impl Graph {
     /// (A name of a point has none here: that point is taken hold of itself, if it is shown.)
     fn point_ways(&self, d: Name, taken: &mut Vec<Name>) -> [Way; 2] {
         match self.defs[d as usize].ast.as_deref() {
-            Some(Ast::Group(l)) if l.len() == 2 => { let x = self.way(&l[0], taken); [x, self.way(&l[1], taken)] }
+            Some(Ast::Group(l)) if l.len() == 2 => self.both_ways(l, [true; 2], taken),
             _ => [Way::Fixed; 2],
         }
     }
+    /// The two coordinates of a point; `may`: which of them may change. One number can't obey both: when the second coordinate hangs on what the
+    /// first one changes, or the other way round, the second stays.
+    pub fn both_ways(&self, l: &[Ast], may: [bool; 2], taken: &mut Vec<Name>) -> [Way; 2] {
+        let x = if may[0] { self.way(&l[0], taken) } else { Way::Fixed };
+        let y = if may[1] { self.way(&l[1], &mut taken.clone()) } else { Way::Fixed };
+        let hangs = |a: &Ast, w: Way| matches!(w, Way::Name(m) if self.reads(a, vec![], m.0, &mut HashSet::new()));
+        if y != Way::Fixed && (hangs(&l[1], x) || x != Way::Fixed && hangs(&l[0], y)) {
+            return [x, Way::Fixed];
+        }
+        if let Way::Name(m) = y { taken.push(m.0) }
+        [x, y]
+    }
     pub fn way(&self, a: &Ast, taken: &mut Vec<Name>) -> Way {
-        if crate::graph::is_plain(a) {
+        if is_typed(a) {
             return Way::Typed;
         }
         match self.mover(a, taken) {

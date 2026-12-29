@@ -330,27 +330,16 @@ impl Graph {
         }
         let mode = item.json["dragMode"].as_str().unwrap_or("AUTO");
         let may = [matches!(mode, "X" | "XY" | "AUTO"), matches!(mode, "Y" | "XY" | "AUTO")];
-        let literal = |a: &Ast| match a {
-            Ast::Num(_) => true,
-            Ast::Neg(a) => matches!(**a, Ast::Num(_)),
-            _ => false,
-        };
         let sides = match def.ast.as_deref() {
             _ if def.fixed => None,
             Some(Ast::Group(l)) if l.len() == 2 => Some(l),
             _ => return None,
         };
         let named = !self.names.list[d as usize].ends_with(' ');
-        if sides.is_none_or(|l| l.iter().all(literal)) {
+        if sides.is_none_or(|l| l.iter().all(crate::grips::is_typed)) {
             return (mode != "AUTO" || named).then_some(Hold::Whole(d, may)).filter(|_| may != [false; 2]);
         }
-        // (a,a): one name goes with the mouse from side to side
-        let mut taken = vec![];
-        let mut way = |k: usize| match if may[k] { self.way(&sides?[k], &mut taken) } else { Way::Fixed } {
-            Way::Typed if mode == "AUTO" && !named => Some(Way::Fixed),
-            w => Some(w),
-        };
-        let ways = [way(0)?, way(1)?];
+        let ways = self.both_ways(sides?, may, &mut vec![]).map(|w| if w == Way::Typed && mode == "AUTO" && !named { Way::Fixed } else { w });
         (ways != [Way::Fixed; 2]).then_some(Hold::Sides(ways))
     }
 
