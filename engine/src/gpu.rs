@@ -244,7 +244,7 @@ impl Gpu {
             self.smooth = Some((width, height, t.create_view(&Default::default())));
         }
         let mut e = self.device.create_command_encoder(&Default::default());
-        self.areas.prepare(&self.queue, &mut e, &sheet.areas, sheet.scale as f32, sheet.inverted, left as f32);
+        self.areas.prepare(&self.queue, &mut e, &sheet.areas, sheet.scale as f32, sheet.inverted, left as f32, [graph as f32, high as f32]);
         let [r, g, b] = if sheet.inverted { sheet.paper.map(|c| 1.0 - c) } else { sheet.paper };
         let mut pass = e.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,

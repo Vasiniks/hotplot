@@ -42,30 +42,36 @@ fn undefined(x: f32) -> bool {
 }
 
 // ---------------------------------------------------------------- a pixel's crossings
-// In 32 bits: above zero (0), below (1) or undefined (2) at its left upper corner; then for the sides to the right, down and across where the
-// value is zero, in 511 steps, and whether it jumps there.
+// In 32 bits: whether its left upper corner is below zero, and whether any corner is undefined; then for the sides to the right, down and across
+// where the value is zero, in 255 steps, and whether it jumps there; then whether the other corners are below zero: right, below, across.
+// So a pixel without a border is known from one number.
 
-const CROSS = vec2i(1, 1);
 struct Cell {
     // the corners in the order of a circle: left upper, right upper, right lower, left lower
     a: u32, b: u32, c: u32, d: u32,
     whole: bool,
 }
+fn bordered(a: u32) -> bool {
+    return (a & 2u) == 0u && (a >> 29u) != (a & 1u) * 7u;
+}
 fn cell(p: vec2i) -> Cell {
     if (any(p < vec2i(0)) || any(p >= area.cells - 1)) {
-        return Cell(2u, 2u, 2u, 2u, false);
+        return Cell(2u, 0u, 0u, 0u, false);
     }
     let a = textureLoad(first, p, 0).x;
-    let b = textureLoad(first, p + vec2i(1, 0), 0).x;
-    let c = textureLoad(first, p + CROSS, 0).x;
-    let d = textureLoad(first, p + vec2i(0, 1), 0).x;
-    return Cell(a, b, c, d, ((a | b | c | d) & 2u) == 0u);
+    var out = Cell(a, (a >> 29u) & 1u, a >> 31u, (a >> 30u) & 1u, (a & 2u) == 0u);
+    if (bordered(a)) {
+        // where the sides to the right and below are met their own pixels say
+        out.b |= textureLoad(first, p + vec2i(1, 0), 0).x & ~3u;
+        out.d |= textureLoad(first, p + vec2i(0, 1), 0).x & ~3u;
+    }
+    return out;
 }
 fn part(x: u32, way: u32) -> f32 {
-    return f32((x >> (2u + way * 10u)) & 511u) / 511.0;
+    return f32((x >> (2u + way * 9u)) & 255u) / 255.0;
 }
 fn jumps(x: u32, way: u32) -> bool {
-    return ((x >> (11u + way * 10u)) & 1u) == 1u;
+    return ((x >> (10u + way * 9u)) & 1u) == 1u;
 }
 // The border in half a cell: 0 is the right upper one with its sides above, right and across, 1 the left lower one with those below, left and
 // across. Which sides it runs between (3: none), and where it meets them.
@@ -113,7 +119,7 @@ fn bit(c: Cell, at: vec2f, half: u32) -> Bit {
 // ---------------------------------------------------------------- how far along the line
 // Dashes are counted from left to right, on each part of a line up to where it turns back. Whether a bit goes left or right it says itself, but
 // one straight up goes on as those before it do (`ways`). Then each leads to the one on its left (`links`), and every time that is followed the
-// way is 64 times as long.
+// way is 64 or 100 times as long.
 
 struct Links {
     @location(0) both: vec4u,
@@ -153,7 +159,7 @@ fn way(p: vec2i, half: u32) -> vec2u {
     let b = bit(cell(p), at, half);
     if (b.sides.x == 3u) { return vec2u(NOWHERE, 0u); }
     let d = select(b.p - b.q, b.q - b.p, b.forward);
-    if (abs(d.x) > 0.005) { return vec2u(NOWHERE, select(LEFT, RIGHT, d.x > 0.0)); }
+    if (abs(d.x) > 0.009) { return vec2u(NOWHERE, select(LEFT, RIGHT, d.x > 0.0)); }
     let other = beside(p, half, select(b.sides.y, b.sides.x, b.forward));
     let o = bit(cell(other), vec2f(other), 1u - half);
     // it begins straight up: either is right
@@ -163,6 +169,8 @@ fn way(p: vec2i, half: u32) -> vec2u {
 @fragment
 fn ways(@builtin(position) p: vec4f) -> Links {
     let c = vec2i(p.xy);
+    // there is no line in most pixels: they stay empty
+    if (!bordered(textureLoad(first, c, 0).x)) { discard; }
     return Links(vec4u(way(c, 0u), way(c, 1u)));
 }
 const LEFT = 1u;
@@ -178,6 +186,7 @@ fn known_way(begin: vec2u) -> vec2u {
 }
 @fragment
 fn follow_ways(@builtin(position) p: vec4f) -> Links {
+    if (!bordered(textureLoad(first, vec2i(p.xy), 0).x)) { discard; }
     let t = textureLoad(second, vec2i(p.xy), 0);
     if ((t.x | t.z) == NOWHERE) { return Links(t); }
     return Links(vec4u(known_way(t.xy), known_way(t.zw)));
@@ -212,12 +221,13 @@ fn link(p: vec2i, half: u32) -> vec2u {
 @fragment
 fn links(@builtin(position) p: vec4f) -> Links {
     let c = vec2i(p.xy);
+    if (!bordered(textureLoad(first, c, 0).x)) { discard; }
     return Links(vec4u(link(c, 0u), link(c, 1u)));
 }
 fn further(begin: vec2u) -> vec2u {
     var now = begin.x & ~FROM_P;
     var far = bitcast<f32>(begin.y);
-    for (var k = 0; k < 63 && now != NOWHERE; k++) {
+    for (var k = 0; k < 99 && now != NOWHERE; k++) {
         let t = textureLoad(second, spot(now), 0);
         let n = select(t.zw, t.xy, (now & 2u) == 0u);
         far += bitcast<f32>(n.y);
@@ -227,6 +237,7 @@ fn further(begin: vec2u) -> vec2u {
 }
 @fragment
 fn follow(@builtin(position) p: vec4f) -> Links {
+    if (!bordered(textureLoad(first, vec2i(p.xy), 0).x)) { discard; }
     let t = textureLoad(second, vec2i(p.xy), 0);
     if (((t.x | t.z) & ~FROM_P) == NOWHERE) { return Links(t); }
     return Links(vec4u(further(t.xy), further(t.zw)));
@@ -238,12 +249,9 @@ fn follow(@builtin(position) p: vec4f) -> Links {
 fn somewhere(@builtin(position) p: vec4f) -> @location(0) u32 {
     let begin = vec2i(p.xy) * 8;
     for (var y = 0; y < 8; y++) {
-        // a side's crossing is there if its ends differ: rows are gone through from corner to corner
-        var c = cell(begin + vec2i(0, y));
         for (var x = 0; x < 8; x++) {
-            if (x > 0) { c = cell(begin + vec2i(x, y)); }
-            let n = (c.a & 1u) + (c.b & 1u) + (c.c & 1u) + (c.d & 1u);
-            if (c.whole && n > 0u && n < 4u) { return 1u; }
+            let p = begin + vec2i(x, y);
+            if (all(p < area.cells - 1) && bordered(textureLoad(first, p, 0).x)) { return 1u; }
         }
     }
     return 0u;
@@ -290,6 +298,13 @@ fn inside(p: vec2f) -> bool {
     return select(!above, above, side * same > 0.0);
 }
 
+// a finished picture, moved by whole pixels
+@group(0) @binding(5) var finished: texture_2d<f32>;
+@fragment
+fn again(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    return textureLoad(finished, vec2i(position.xy - vec2f(area.odd.w, 0.0) + area.offset), 0);
+}
+
 @fragment
 fn picture(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let p = (position.xy - vec2f(area.odd.w, 0.0)) / area.scale + area.offset;
@@ -327,8 +342,7 @@ fn picture(@builtin(position) position: vec4f) -> @location(0) vec4f {
             for (var x = begin.x; x <= to.x; x++) {
                 let at = vec2i(x, y);
                 let c = cell(at);
-                let n = (c.a & 1u) + (c.b & 1u) + (c.c & 1u) + (c.d & 1u);
-                if (!c.whole || n == 0u || n == 4u) { continue; }
+                if (!bordered(c.a)) { continue; }
                 for (var half = 0u; half < 2u; half++) {
                     let b = bit(c, vec2f(at), half);
                     if (b.sides.x == 3u) { continue; }

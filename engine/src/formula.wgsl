@@ -122,8 +122,12 @@ fn formula(@builtin(position) position: vec4f) -> @location(0) u32 {
     if (area.mode == 1) {
         v0 = corner(c);
         out = state(v0);
-        if (out == 2u) { return out; }
         others = array<f32, 3>(corner(c + vec2i(1, 0)), corner(c + vec2i(0, 1)), corner(c + vec2i(1, 1)));
+        let right = state(others[0]);
+        let below = state(others[1]);
+        let across = state(others[2]);
+        if (out == 2u) { return out; }
+        out |= ((right | below | across) & 2u) | (right & 1u) << 29u | (below & 1u) << 30u | (across & 1u) << 31u;
         b = vec2f(number(min(c.x + 1, area.cells.x - 1)), number(area.cells.x + min(c.y + 1, area.cells.y - 1)));
     }
     // `value` stands only once in here: a long formula takes long to be made ready for the card
@@ -137,7 +141,7 @@ fn formula(@builtin(position) position: vec4f) -> @location(0) u32 {
                     way++;
                     if (way > 2) { return out; }
                     let o = state(others[way]);
-                    if (o != 2u && o != (out & 3u)) { break; }
+                    if (o != 2u && o != (out & 1u)) { break; }
                 }
                 step = 0;
                 s = vec2f(0.0, 1.0);
@@ -163,7 +167,7 @@ fn formula(@builtin(position) position: vec4f) -> @location(0) u32 {
         }
         if (jump) { step = 7; }
         if (step == 7) {
-            out |= (u32(round(clamp(t, 0.0, 1.0) * 511.0)) | select(0u, 512u, jump)) << (2u + u32(way) * 10u);
+            out |= (u32(round(clamp(t, 0.0, 1.0) * 255.0)) | select(0u, 256u, jump)) << (2u + u32(way) * 9u);
         }
     }
     return out;

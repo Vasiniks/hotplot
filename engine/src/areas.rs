@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 const OWN: &str = include_str!("area.wgsl");
 const FORMULA: &str = include_str!("formula.wgsl");
 /// corners around what can be seen: lines and their dashes begin a little outside
-const AROUND: i32 = 24;
+pub const AROUND: i32 = 24;
 /// a line this wide or wider is left to the processor, in pixels of the graph: the card looks at every pixel that near
 pub const WIDEST: f64 = 8.0;
 /// what all areas together may take on the card, and how many there are at most
@@ -36,6 +36,9 @@ struct Common {
     follow: wgpu::RenderPipeline,
     somewhere: wgpu::RenderPipeline,
     picture: wgpu::RenderPipeline,
+    /// ... to be kept, and what is kept once more
+    kept: wgpu::RenderPipeline,
+    again: wgpu::RenderPipeline,
 }
 pub struct Programs {
     device: wgpu::Device,
@@ -63,12 +66,13 @@ impl Programs {
                 texture(2, wgpu::TextureSampleType::Uint),
                 texture(3, wgpu::TextureSampleType::Uint),
                 texture(4, wgpu::TextureSampleType::Uint),
+                texture(5, wgpu::TextureSampleType::Float { filterable: false }),
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&groups)], immediate_size: 0 });
         Arc::new(Programs { device: device.clone(), format, samples, groups, layout, common: OnceLock::new(), begun: false.into(), known: Mutex::default() })
     }
-    fn pipeline(&self, module: &wgpu::ShaderModule, entry: &str, format: wgpu::TextureFormat, picture: bool) -> wgpu::RenderPipeline {
+    fn pipeline(&self, module: &wgpu::ShaderModule, entry: &str, format: wgpu::TextureFormat, screen: bool) -> wgpu::RenderPipeline {
         self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: None,
             layout: Some(&self.layout),
@@ -77,11 +81,11 @@ impl Programs {
                 module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format, blend: picture.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+                targets: &[Some(wgpu::ColorTargetState { format, blend: screen.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
             }),
             primitive: Default::default(),
             depth_stencil: None,
-            multisample: wgpu::MultisampleState { count: if picture { self.samples } else { 1 }, ..Default::default() },
+            multisample: wgpu::MultisampleState { count: if screen { self.samples } else { 1 }, ..Default::default() },
             multiview_mask: None,
             cache: None,
         })
@@ -91,7 +95,7 @@ impl Programs {
     }
     fn common(&self) -> Common {
         let m = self.module(OWN);
-        Common { ways: self.pipeline(&m, "ways", LINKS, false), follow_ways: self.pipeline(&m, "follow_ways", LINKS, false), links: self.pipeline(&m, "links", LINKS, false), follow: self.pipeline(&m, "follow", LINKS, false), somewhere: self.pipeline(&m, "somewhere", BLOCKS, false), picture: self.pipeline(&m, "picture", self.format, true) }
+        Common { ways: self.pipeline(&m, "ways", LINKS, false), follow_ways: self.pipeline(&m, "follow_ways", LINKS, false), links: self.pipeline(&m, "links", LINKS, false), follow: self.pipeline(&m, "follow", LINKS, false), somewhere: self.pipeline(&m, "somewhere", BLOCKS, false), picture: self.pipeline(&m, "picture", self.format, true), kept: self.pipeline(&m, "picture", self.format, false), again: self.pipeline(&m, "again", self.format, true) }
     }
     /// The program of a formula. It is made beside the pictures: a card's driver may take long for it.
     pub fn of(self: &Arc<Programs>, value: String) -> Arc<Program> {
@@ -136,6 +140,10 @@ impl Programs {
         #[cfg(target_arch = "wasm32")]
         wasm_bindgen_futures::spawn_local(asked());
     }
+    /// how many corners there may be in a row: names of places on lines (area.wgsl) have 13 bits for each side
+    pub fn widest(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d.min(8191)
+    }
     /// everything that is needed for any area is there; None: not yet
     pub fn ready(&self) -> Option<bool> {
         self.common.get().map(|c| c.is_some())
@@ -158,6 +166,8 @@ pub struct Area {
     sight: [f32; 4],
     fill: [f32; 4],
     line: [f32; 4],
+    /// the paper is being moved: this will be drawn again beside where it is
+    loose: bool,
 }
 /// how it looks: colours, and the width of its line and its dashes in pixels of the graph
 pub struct Looks {
@@ -165,19 +175,31 @@ pub struct Looks {
     pub line: [f32; 4],
     pub width: f64,
     pub dash: [f64; 2],
-    /// so far beside the graph a line is still cut into dashes, across and down
-    pub beyond: [f64; 2],
+    /// lines are cut into dashes from where they come into this: left, top, right, bottom, counted as the grid does
+    pub sight: [f64; 4],
+}
+/// which corners of a grid are worked out: from where, and how many
+#[derive(Clone, Copy, PartialEq)]
+pub struct Part {
+    pub from: [i32; 2],
+    pub cells: [i32; 2],
+}
+impl Part {
+    /// `away`: where the graph begins, counted in pixels from where the grid does; `more`: so much around it is wanted too
+    pub fn new(away: [f64; 2], size: (f64, f64), more: i32) -> Part {
+        Part { from: away.map(|x| (x + 1e-6).floor() as i32 - AROUND - more), cells: [size.0, size.1].map(|s| s.ceil() as i32 + 2 * (AROUND + more) + 2) }
+    }
+    pub fn holds(&self, away: [f64; 2], size: (f64, f64)) -> bool {
+        (0..2).all(|k| { let o = away[k] - self.from[k] as f64; o >= AROUND as f64 - 1e-6 && o + [size.0, size.1][k] + AROUND as f64 <= self.cells[k] as f64 - 1.0 })
+    }
 }
 impl Area {
-    /// `away`: where the graph begins, counted in pixels from where the grid does
-    pub fn new(id: u64, program: Arc<Program>, flat: &crate::flat::Flat, element: usize, below: bool, grid: &Grid, away: [f64; 2], size: (f64, f64), l: Looks) -> Area {
-        let from = away.map(|x| (x + 1e-6).floor() as i32 - AROUND);
-        let cells = [size.0, size.1].map(|s| s.ceil() as i32 + 2 * AROUND + 2);
+    pub fn new(id: u64, program: Arc<Program>, flat: &crate::flat::Flat, element: usize, below: bool, grid: &Grid, away: [f64; 2], Part { from, cells }: Part, loose: bool, l: Looks) -> Area {
         let mut numbers: Vec<f32> = (0..cells[0]).map(|x| grid.at(from[0] + x, 0)[0] as f32).chain((0..cells[1]).map(|y| grid.at(0, from[1] + y)[1] as f32)).collect();
         shade::numbers(flat, &mut numbers);
         let offset = [0, 1].map(|k| away[k] - from[k] as f64);
-        let sight = [offset[0] - l.beyond[0], offset[1] - l.beyond[1], offset[0] + size.0 + l.beyond[0], offset[1] + size.1 + l.beyond[1]];
-        Area { id, program, cells, numbers, element: element as f32, turn: if below { -1.0 } else { 1.0 }, offset: offset.map(|x| x as f32), width: l.width as f32, dash: l.dash.map(|x| x as f32), sight: sight.map(|x| x as f32), fill: l.fill, line: l.line }
+        let sight = [0, 1, 2, 3].map(|k| l.sight[k] - from[k % 2] as f64);
+        Area { id, program, cells, numbers, element: element as f32, turn: if below { -1.0 } else { 1.0 }, offset: offset.map(|x| x as f32), width: l.width as f32, dash: l.dash.map(|x| x as f32), sight: sight.map(|x| x as f32), fill: l.fill, line: l.line, loose }
     }
     /// another one for everything that looks otherwise
     pub fn stamp(&self) -> u64 {
@@ -190,8 +212,8 @@ impl Area {
         self.dash[0] > 0.0 && self.line[3] > 0.0 && self.width > 0.0
     }
     /// bytes on the card
-    pub fn room(&self) -> u64 {
-        self.cells[0] as u64 * self.cells[1] as u64 * if self.dashed() { 20 } else { 4 }
+    pub fn room(&self, scale: f64) -> u64 {
+        self.cells[0] as u64 * self.cells[1] as u64 * (if self.dashed() { 20 } else { 4 } + (4.0 * scale * scale) as u64)
     }
     /// the same border runs through the same pixels
     fn as_before(&self, o: &Area) -> bool {
@@ -201,11 +223,14 @@ impl Area {
     pub fn same(&self, o: &Area) -> bool {
         self.id == o.id && self.as_before(o) && (self.offset, self.width, self.dash, self.sight, self.fill, self.line) == (o.offset, o.width, o.dash, o.sight, o.fill, o.line)
     }
-    fn uniform(&self, mode: i32, scale: f32, inverted: bool, left: f32) -> [u32; 28] {
+    fn looks(&self) -> (f32, [f32; 2], [f32; 4], [f32; 4]) {
+        (self.width, self.dash, self.fill, self.line)
+    }
+    fn uniform(&self, mode: i32, offset: [f32; 2], scale: f32, inverted: bool, left: f32) -> [u32; 28] {
         let f = f32::to_bits;
         let mut u = [0; 28];
         u[..8].copy_from_slice(&[self.cells[0] as u32, self.cells[1] as u32, mode as u32, (self.cells[0] + self.cells[1]) as u32, f(self.element), f(self.turn), f(scale), f(self.width)]);
-        let rest = [&self.offset[..], &self.dash, &self.sight, &self.fill, &self.line, &[f32::NAN, f32::INFINITY, inverted as u32 as f32, left]].concat();
+        let rest = [&offset[..], &self.dash, &self.sight, &self.fill, &self.line, &[f32::NAN, f32::INFINITY, inverted as u32 as f32, left]].concat();
         u[8..].iter_mut().zip(rest).for_each(|(u, x)| *u = f(x));
         u
     }
@@ -220,6 +245,28 @@ struct Slot {
     blocks: wgpu::TextureView,
     links: Option<wgpu::TextureView>,
     show: wgpu::BindGroup,
+    image: Option<Image>,
+    /// this picture is that one, moved
+    again: bool,
+}
+/// an area as it was drawn, with what is around the paper
+struct Image {
+    size: [i32; 2],
+    view: wgpu::TextureView,
+    group: wgpu::BindGroup,
+    /// which area it shows, at how many pixels of the screen for one of the graph, in which colours, and from which pixel on the graph began; None: it is out of date
+    of: Option<(Arc<Area>, f32, bool, [f32; 2])>,
+}
+impl Image {
+    /// where the graph begins on it now, if it shows this area; whole pixels only
+    fn shift(&self, a: &Area, scale: f32, inverted: bool, seen: [f32; 2]) -> Option<[f32; 2]> {
+        let (o, s, i, begin) = self.of.as_ref()?;
+        if *s != scale || *i != inverted || o.looks() != a.looks() {
+            return None;
+        }
+        let by = [0, 1].map(|k| begin[k] + (a.offset[k] - o.offset[k]) * scale);
+        (0..2).all(|k| (by[k] - by[k].round()).abs() < 0.01 && by[k].round() >= 0.0 && by[k].round() + seen[k] <= self.size[k] as f32).then(|| by.map(f32::round))
+    }
 }
 /// the areas that were in the last picture
 pub struct Slots {
@@ -227,7 +274,7 @@ pub struct Slots {
     all: HashMap<u64, Slot>,
     /// what is only needed on the way, for all of one size: values, and links
     spare: Option<([i32; 2], wgpu::TextureView, Option<wgpu::TextureView>)>,
-    nothing: Option<wgpu::TextureView>,
+    nothing: Option<[wgpu::TextureView; 2]>,
 }
 /// uniforms of the second step stand so far behind those of the first
 const STEP: u32 = 256;
@@ -252,7 +299,7 @@ impl Slots {
     fn target(&self, size: [i32; 2], format: wgpu::TextureFormat) -> wgpu::TextureView {
         self.texture(size, format, wgpu::TextureUsages::RENDER_ATTACHMENT).create_view(&Default::default())
     }
-    fn group(&self, uniforms: &wgpu::Buffer, numbers: &wgpu::Texture, uint: [&wgpu::TextureView; 3]) -> wgpu::BindGroup {
+    fn group(&self, uniforms: &wgpu::Buffer, numbers: &wgpu::Texture, uint: [&wgpu::TextureView; 3], image: &wgpu::TextureView) -> wgpu::BindGroup {
         let view = numbers.create_view(&Default::default());
         let texture = |binding, v| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) };
         self.programs.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -260,12 +307,13 @@ impl Slots {
             layout: &self.programs.groups,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: uniforms, offset: 0, size: std::num::NonZeroU64::new(112) }) },
-                texture(1, &view), texture(2, uint[0]), texture(3, uint[1]), texture(4, uint[2]),
+                texture(1, &view), texture(2, uint[0]), texture(3, uint[1]), texture(4, uint[2]), texture(5, image),
             ],
         })
     }
-    /// Works out what is new in this picture. `left`: where the graph begins on the screen.
-    pub fn prepare(&mut self, queue: &wgpu::Queue, e: &mut wgpu::CommandEncoder, areas: &[Arc<Area>], scale: f32, inverted: bool, left: f32) {
+    /// Works out what is new in this picture. `left`: where the graph begins on the screen; `seen`: how large it is there.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare(&mut self, queue: &wgpu::Queue, e: &mut wgpu::CommandEncoder, areas: &[Arc<Area>], scale: f32, inverted: bool, left: f32, seen: [f32; 2]) {
         self.all.retain(|id, _| areas.iter().any(|a| a.id == *id));
         if areas.is_empty() {
             self.spare = None;
@@ -274,9 +322,9 @@ impl Slots {
         let programs = self.programs.clone();
         let Some(Some(common)) = programs.common.get() else { return };
         if self.nothing.is_none() {
-            self.nothing = Some(self.target([1, 1], CELLS));
+            self.nothing = Some([self.target([1, 1], CELLS), self.target([1, 1], programs.format)]);
         }
-        let nothing = self.nothing.clone().unwrap();
+        let [nothing, blank] = self.nothing.clone().unwrap();
         for a in areas {
             let Some(Some(formula)) = a.program.0.get() else { continue };
             let mut slot = self.all.remove(&a.id);
@@ -292,22 +340,22 @@ impl Slots {
             }
             let known = known && slot.is_some();
             let mut s = slot.unwrap_or_else(|| {
-                let uniforms = programs.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: STEP as u64 * 2, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+                let uniforms = programs.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: STEP as u64 * 4, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
                 let numbers = self.texture([ROW as i32, rows as i32], wgpu::TextureFormat::R32Float, wgpu::TextureUsages::COPY_DST);
                 let (cells, blocks) = (self.target(a.cells, CELLS), self.target(a.cells.map(|c| (c + 7) / 8), BLOCKS));
                 let links = a.dashed().then(|| self.target(a.cells, LINKS));
-                let show = self.group(&uniforms, &numbers, [&cells, links.as_ref().unwrap_or(&nothing), &blocks]);
-                Slot { area: a.clone(), uniforms, numbers: (numbers, rows), cells, blocks, links, show }
+                let show = self.group(&uniforms, &numbers, [&cells, links.as_ref().unwrap_or(&nothing), &blocks], &blank);
+                Slot { area: a.clone(), uniforms, numbers: (numbers, rows), cells, blocks, links, show, image: None, again: false }
             });
             for mode in 0..2 {
-                queue.write_buffer(&s.uniforms, mode as u64 * STEP as u64, bytemuck::cast_slice(&a.uniform(mode, scale, inverted, left)));
+                queue.write_buffer(&s.uniforms, mode as u64 * STEP as u64, bytemuck::cast_slice(&a.uniform(mode, a.offset, scale, inverted, left)));
             }
             if self.spare.as_ref().is_none_or(|p| p.0 != a.cells || a.dashed() && p.2.is_none()) {
                 self.spare = Some((a.cells, self.target(a.cells, CELLS), a.dashed().then(|| self.target(a.cells, LINKS))));
             }
             let (_, values, between) = self.spare.clone().unwrap();
             let mut step = |pipeline: &wgpu::RenderPipeline, uint: [&wgpu::TextureView; 3], mode: u32, to: &wgpu::TextureView| {
-                let group = self.group(&s.uniforms, &s.numbers.0, uint);
+                let group = self.group(&s.uniforms, &s.numbers.0, uint, &blank);
                 let mut pass = e.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: None,
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: to, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })],
@@ -317,6 +365,7 @@ impl Slots {
                 pass.set_bind_group(0, &group, &[mode * STEP]);
                 pass.draw(0..3, 0..1);
             };
+            let linked = linked && known;
             if !known {
                 let mut all = a.numbers.clone();
                 all.resize(rows as usize * ROW, 0.0);
@@ -325,14 +374,36 @@ impl Slots {
                 step(formula, [&values, &nothing, &nothing], 1, &s.cells);
                 step(&common.somewhere, [&s.cells, &nothing, &nothing], 0, &s.blocks);
             }
-            if let (false, Some(links), Some(between)) = (linked && known, &s.links, &between) {
-                step(&common.ways, [&s.cells, &nothing, &nothing], 0, links);
-                step(&common.follow_ways, [&s.cells, links, &nothing], 0, between);
+            if let (false, Some(links), Some(between)) = (linked, &s.links, &between) {
+                step(&common.ways, [&s.cells, &nothing, &nothing], 0, between);
                 step(&common.follow_ways, [&s.cells, between, &nothing], 0, links);
-                step(&common.links, [&s.cells, links, &nothing], 0, between);
-                step(&common.follow, [&s.cells, between, &nothing], 0, links);
+                step(&common.follow_ways, [&s.cells, links, &nothing], 0, between);
+                step(&common.links, [&s.cells, between, &nothing], 0, links);
                 step(&common.follow, [&s.cells, links, &nothing], 0, between);
                 step(&common.follow, [&s.cells, between, &nothing], 0, links);
+            }
+            // what only moves, or stays, is drawn once and then shown again
+            let same = known && (linked || !a.dashed());
+            if let (false, Some(i)) = (same, &mut s.image) { i.of = None }
+            let mut shift = s.image.as_ref().and_then(|i| i.shift(a, scale, inverted, seen));
+            if shift.is_none() && (same || a.loose) {
+                let begin = a.offset.map(|o| ((o - AROUND as f32) * scale).floor().max(0.0));
+                let size = a.cells.map(|c| ((c - 2 * AROUND) as f32 * scale).ceil() as i32);
+                if s.image.as_ref().is_none_or(|i| i.size != size) {
+                    let view = self.target(size, programs.format);
+                    let group = self.group(&s.uniforms, &s.numbers.0, [&nothing; 3], &view);
+                    s.image = Some(Image { size, view, group, of: None });
+                }
+                let there = [0, 1].map(|k| a.offset[k] - begin[k] / scale);
+                queue.write_buffer(&s.uniforms, 3 * STEP as u64, bytemuck::cast_slice(&a.uniform(0, there, scale, inverted, 0.0)));
+                step(&common.kept, [&s.cells, s.links.as_ref().unwrap_or(&nothing), &s.blocks], 3, &s.image.as_ref().unwrap().view);
+                let i = s.image.as_mut().unwrap();
+                i.of = Some((a.clone(), scale, inverted, begin));
+                shift = i.shift(a, scale, inverted, seen);
+            }
+            s.again = shift.is_some();
+            if let Some(by) = shift {
+                queue.write_buffer(&s.uniforms, 2 * STEP as u64, bytemuck::cast_slice(&a.uniform(0, by, scale, inverted, left)));
             }
             s.area = a.clone();
             self.all.insert(a.id, s);
@@ -340,8 +411,16 @@ impl Slots {
     }
     pub fn draw(&self, pass: &mut wgpu::RenderPass, area: &Area) {
         if let (Some(s), Some(Some(common))) = (self.all.get(&area.id), self.programs.common.get()) {
-            pass.set_pipeline(&common.picture);
-            pass.set_bind_group(0, &s.show, &[0]);
+            match &s.image {
+                Some(i) if s.again => {
+                    pass.set_pipeline(&common.again);
+                    pass.set_bind_group(0, &i.group, &[2 * STEP]);
+                }
+                _ => {
+                    pass.set_pipeline(&common.picture);
+                    pass.set_bind_group(0, &s.show, &[0]);
+                }
+            }
             pass.draw(0..3, 0..1);
         }
     }

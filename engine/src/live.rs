@@ -1,6 +1,6 @@
 //! Curves and areas in a window: a picture never waits for them. What they look like is worked out beside it, by other threads or (in a web page)
 //! a few milliseconds in every picture, and until that is done the last one is drawn moved and scaled as the paper is.
-use crate::areas::{Area, Program};
+use crate::areas::{Area, Part, Program};
 use crate::curves::{Drawn, Kept, Maker, Task};
 use crate::flat::Plan;
 use crate::frame::{Shown, What};
@@ -11,14 +11,14 @@ use std::sync::Arc;
 use web_time::{Duration, Instant};
 
 /// so much more than can be seen is worked out while the paper moves, in pixels of the graph: it is there already when it comes into sight
-const MORE: f64 = 128.0;
+pub const MORE: f64 = 128.0;
 /// what is ready in so many milliseconds is worked out at once
 const AT_ONCE: f64 = 3.0;
 /// in a page, in one picture
 #[cfg(target_arch = "wasm32")]
 const PART: Duration = Duration::from_millis(6);
 /// the paper stands still
-const STILL: Duration = Duration::from_millis(100);
+pub const STILL: Duration = Duration::from_millis(100);
 
 pub struct Job {
     card: Option<wgpu::Device>,
@@ -88,6 +88,12 @@ pub struct Card {
     pub areas: Vec<Arc<Area>>,
     /// for each element the steps and the view that it was looked at with, and how much would have been wrong
     pub wrong: Vec<(Arc<Plan>, View, f64)>,
+    /// the part of the grid that is worked out, for each element where its dashes begin, and whether that is for a paper that moves
+    pub part: Option<Part>,
+    pub sights: Vec<[f64; 4]>,
+    pub loose: bool,
+    /// the paper as it was in the last picture, and when it moved
+    pub at: Option<(View, Instant)>,
     /// a program is still being made
     pub waits: bool,
     /// it is drawn by the card now, and since when it looks like this
@@ -97,7 +103,7 @@ pub struct Card {
 }
 impl Default for Card {
     fn default() -> Card {
-        Card { steps: None, programs: vec![], grid: Grid::default(), areas: vec![], wrong: vec![], waits: false, draws: false, since: Instant::now(), known: false }
+        Card { steps: None, programs: vec![], grid: Grid::default(), areas: vec![], wrong: vec![], part: None, sights: vec![], loose: false, at: None, waits: false, draws: false, since: Instant::now(), known: false }
     }
 }
 
@@ -128,6 +134,9 @@ impl Item {
     /// it will be worked out once more, for a paper that stands still
     pub fn rough(&self) -> Option<Duration> {
         if let Some(c) = self.card.as_ref().filter(|c| c.draws) {
+            if let Some((_, at)) = c.at.filter(|_| c.loose) {
+                return Some(STILL.saturating_sub(at.elapsed()));
+            }
             return (!c.known).then(|| STILL.saturating_sub(c.since.elapsed()));
         }
         let since = self.at.as_ref()?.1.elapsed();

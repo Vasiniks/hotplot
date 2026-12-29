@@ -1,5 +1,7 @@
 //! From what a graph shows to triangles: everything a frame needs, in the order it is drawn. Places are in pixels from the upper left.
-use crate::areas::{Area, Looks, Programs};
+use crate::areas::{Area, Looks, Part, Programs};
+use crate::live::{MORE, STILL};
+use web_time::Instant;
 use crate::curves::{Drawn, Shape};
 use crate::frame::{Corners, Place, What};
 use crate::graph::{Graph, Kind};
@@ -963,10 +965,25 @@ impl Scene {
         }
         let unit = [view.unit / self.scale, view.unit_y / self.scale];
         let under = view.under(0.0, 0.0);
+        let moved = card.at.is_some_and(|a| a.0 != *view);
+        if moved || card.at.is_none() {
+            card.at = Some((*view, Instant::now()));
+        }
+        // while the paper is dragged more than can be seen is worked out, and only moved then
+        card.loose = (moved || card.loose) && card.at.unwrap().1.elapsed() < STILL;
         let away = card.grid.away(under, unit, view.log).unwrap_or_else(|| {
             card.grid = Grid { from: under, unit, log: view.log };
+            (card.part, card.loose) = (None, false);
             [0.0; 2]
         });
+        let part = match card.part {
+            Some(p) if card.loose && p.holds(away, g.size) => p,
+            _ => { card.sights.clear(); Part::new(away, g.size, if card.loose { MORE as i32 } else { 0 }) }
+        };
+        card.part = Some(part);
+        if part.cells.iter().any(|&c| c as f64 * self.scale.max(1.0) > programs.widest() as f64) {
+            return None;
+        }
         let mut areas = vec![];
         for k in 0..many {
             let (fill, line, wide) = style.each[k];
@@ -977,17 +994,23 @@ impl Scene {
             if drawn && width > crate::areas::WIDEST {
                 return None;
             }
+            let beyond = [if wide > 3.0 { wide } else { 0.0 }, width + 3.0];
+            let seen = [away[0] - beyond[0], away[1] - beyond[1], away[0] + g.size.0 + beyond[0], away[1] + g.size.1 + beyond[1]];
+            let more = if card.loose { MORE } else { 0.0 };
+            if card.sights.len() <= k {
+                card.sights.push([seen[0] - more, seen[1] - more, seen[2] + more, seen[3] + more]);
+            }
             let looks = Looks {
                 fill: if how != crate::parse::Cmp::Eq && fill[3] > 0.0 { fill } else { [0.0; 4] },
                 line: if drawn { line } else { [0.0; 4] },
                 width: if drawn { width } else { 0.0 },
                 dash,
-                beyond: [if wide > 3.0 { wide } else { 0.0 }, width + 3.0],
+                sight: card.sights[k],
             };
             let mut id = std::hash::DefaultHasher::new();
             (&g.items[i].id, k).hash(&mut id);
-            let a = Area::new(id.finish(), program(k)?, &steps.plan(k).flat, k, matches!(how, crate::parse::Cmp::Lt | crate::parse::Cmp::Le), &card.grid, away, g.size, looks);
-            self.room = self.room.checked_sub(a.room())?;
+            let a = Area::new(id.finish(), program(k)?, &steps.plan(k).flat, k, matches!(how, crate::parse::Cmp::Lt | crate::parse::Cmp::Le), &card.grid, away, part, card.loose, looks);
+            self.room = self.room.checked_sub(a.room(self.scale))?;
             areas.push(Arc::new(a));
         }
         let size = g.size;
