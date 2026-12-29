@@ -33,12 +33,23 @@ pub struct Options {
     pub file: Option<std::path::PathBuf>,
 }
 
-pub fn shot(g: &mut Graph, folder: &Path, file: &str, scale: f64, times: usize, mouse: &[Json]) -> Result<(), String> {
-    let (mut gpu, _) = block_on(Gpu::new(&wgpu::Instance::default(), None))?;
+/// WGPU_BACKEND (vulkan, dx12, gl) chooses how the card is spoken to
+fn instance() -> wgpu::Instance {
+    wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+}
+/// `live`: as a window shows it once everything is worked out
+pub fn shot(g: &mut Graph, folder: &Path, file: &str, scale: f64, times: usize, mouse: &[Json], live: bool) -> Result<(), String> {
+    let (mut gpu, _) = block_on(Gpu::new(&instance(), None))?;
     let p = Pictures::new(folder.into(), None).of(g, &mut gpu, None);
     let mut scene = Scene::new(g, p, scale);
     let mut sheet = Sheet::default();
+    if live { scene.for_window(&gpu) }
     scene.draw(g, &mut sheet);
+    while let Some(ms) = scene.due().filter(|_| live) {
+        std::thread::sleep(Duration::from_secs_f64(ms / 1e3));
+        scene.draw(g, &mut sheet);
+    }
+    if live { println!("{} areas drawn by the card itself", sheet.areas.len()) }
     if !mouse.is_empty() {
         let mut player = crate::mouse::Player::new(scene);
         std::mem::swap(&mut player.sheet, &mut sheet);
@@ -57,10 +68,77 @@ pub fn shot(g: &mut Graph, folder: &Path, file: &str, scale: f64, times: usize, 
     }
     save(&mut gpu, &mut sheet, None, w, h, file)
 }
+/// How long a picture takes while the paper is dragged, while it is zoomed, and while time goes by (sliders between two ends and the ticker):
+/// `times` pictures of each, 60 a second, as tools/smooth.mjs moves Desmos. Printed: the median and the worst twentieth, what the processor did
+/// of it, and in how many pictures a curve was still an older one, moved.
+/// `seconds`: each movement takes so long, with as many pictures as there can be, as a browser without a screen shows them.
+pub fn smooth(g: &mut Graph, folder: &Path, scale: f64, times: usize, seconds: Option<f64>) -> Result<(), String> {
+    let (mut gpu, _) = block_on(Gpu::new(&instance(), None))?;
+    let p = Pictures::new(folder.into(), None).of(g, &mut gpu, None);
+    let mut scene = Scene::new(g, p, scale);
+    scene.for_window(&gpu);
+    let mut sheet = Sheet::default();
+    let (size, home) = (g.size, g.viewport);
+    let (w, h) = ((size.0 * scale).round() as u32, (size.1 * scale).round() as u32);
+    let view = gpu.canvas(w, h).create_view(&Default::default());
+    println!("{} at {w} x {h}; milliseconds: median, worst twentieth", gpu.name);
+    // those between two ends
+    let sliders: Vec<_> = (0..g.items.len()).filter_map(|i| if g.items[i].json["slider"]["hardMin"] == true { g.slider(i) } else { None }).filter(|s| s.def != u32::MAX).collect();
+    let mut picture = |g: &mut Graph| -> ([f64; 2], bool, Vec<u64>) {
+        let start = Instant::now();
+        scene.draw(g, &mut sheet);
+        let made = start.elapsed().as_secs_f64() * 1e3;
+        gpu.draw(&mut sheet, None, &view, w, h);
+        gpu.wait();
+        ([start.elapsed().as_secs_f64() * 1e3, made], scene.behind(), sheet.meshes.iter().map(|m| m.0.id).chain(sheet.areas.iter().map(|a| a.stamp())).collect())
+    };
+    let settled = |g: &mut Graph, picture: &mut dyn FnMut(&mut Graph) -> ([f64; 2], bool, Vec<u64>)| -> f64 {
+        let start = Instant::now();
+        while picture(g).1 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        start.elapsed().as_secs_f64() * 1e3
+    };
+    println!("the first picture was whole after {:.1}", settled(g, &mut picture));
+    for what in ["still", "dragged", "zoomed", "time"] {
+        let mut all: Vec<[f64; 2]> = vec![];
+        let (mut late, mut new, mut last) = (0, 0, vec![]);
+        let start = Instant::now();
+        for k in 1.. {
+            let begun = Instant::now();
+            let t = seconds.map_or(k as f64 / times as f64, |s| (start.elapsed().as_secs_f64() / s).min(1.0));
+            if let Some(v) = crate::play::moved(what, home, size, t) {
+                g.see(v, size);
+            }
+            if what == "time" {
+                g.now += 1;
+                for s in &sliders {
+                    g.set_value(s.def, crate::value::Val::Num(crate::num::float(s.from + (s.to - s.from) * t)), crate::value::Ty::Num);
+                }
+                g.tick(1000.0 / 60.0);
+            }
+            let before = begun.elapsed().as_secs_f64() * 1e3;
+            let (took, old, shows) = picture(g);
+            all.push(took.map(|t| t + before));
+            late += old as usize;
+            if last != shows { new += 1 }
+            last = shows;
+            if t >= 1.0 { break }
+            if seconds.is_none() { std::thread::sleep(Duration::from_secs_f64(1.0 / 60.0).saturating_sub(begun.elapsed())) }
+        }
+        let most = all.iter().map(|a| a[0]).fold(0.0, f64::max);
+        let of = |k: usize| { let mut t: Vec<f64> = all.iter().map(|a| a[k]).collect(); t.sort_by(f64::total_cmp); [t[t.len() / 2], t[(t.len() * 19 / 20).min(t.len() - 1)]] };
+        let ([a, b], [c, d]) = (of(0), of(1));
+        println!("{what:8} {a:7.2} {b:7.2}   processor {c:7.2} {d:7.2}   longest {most:.1}, {} pictures, new curves {new} times, {late} older ones, whole again after {:.1}", all.len(), settled(g, &mut picture));
+        g.see(home, size);
+        settled(g, &mut picture);
+    }
+    Ok(())
+}
 /// The whole window as `run` would show it, the list and a graph of g.size beside it, on a screen with this scaling, after the steps of a script.
 /// {"picture": "name"} and {"state": "name"} in it write name.png and name.json beside `file`.
 pub fn shot_of_window(g: &mut Graph, state: &Json, folder: &Path, file: &str, window: Option<(f64, f64)>, scale: f64, script: &[Json]) -> Result<(), String> {
-    let (mut gpu, _) = block_on(Gpu::new(&wgpu::Instance::default(), None))?;
+    let (mut gpu, _) = block_on(Gpu::new(&instance(), None))?;
     let mut pictures = Pictures::new(folder.into(), None);
     let mut desk = Desk::new(state, g, true);
     let (w, h) = window.unwrap_or_else(|| (beside(g.size.0), g.size.1));
@@ -197,7 +275,7 @@ impl App<'_> {
         // times are only told with everything there
         let pictures = Pictures::new(self.o.folder.clone(), if self.measuring() { None } else { Some(Arc::new(move || again.request_redraw())) });
         let screen = Screen::new(self.g, &mut self.stage.desk, surface, card, pictures, window.scale_factor());
-        eprintln!("drawing with {}; {} pictures ready in {:.0} ms", screen.gpu.name, screen.pictures(), start.elapsed().as_secs_f64() * 1e3);
+        eprintln!("drawing with {}; {} pictures ready in {:.0} ms", screen.gpu.name, screen.pictures().len(), start.elapsed().as_secs_f64() * 1e3);
         window.set_visible(true);
         (self.stage.screen, self.window) = (Some(screen), Some(window));
         Ok(())

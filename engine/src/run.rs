@@ -1,16 +1,17 @@
 //! Working out values. A definition is only computed when something needs it, and again only when something it READ last time
 //! has a new value (`Graph::fresh`): a picture that is hidden never asks for its size, so nothing behind the size runs.
+use crate::row::{Part, Row};
 use crate::code::{Bin, Code, Draw, Fold, Id, Map, Node, Run, Un};
 use crate::graph::Graph;
 use crate::num::{self, float, Num, NAN, ONE, ZERO};
 use crate::parse::{Big, Cmp};
 use crate::things::Rows;
-use crate::value::{Point, Ty, Val, NO_POINT};
+use crate::value::{Data, Fact, Point, Ty, Val, NO_POINT};
 use std::rc::Rc;
 
 pub const LONGEST: usize = 10_000;
 /// so many calls of functions that call themselves may be open at once, as in Desmos
-const DEEPEST: usize = 10_000;
+pub const DEEPEST: usize = 10_000;
 /// so many one inside the other at once, with what the stack takes. A browser's is small: what lies deeper is worked out first there (`inner_first`)
 pub const STEP: usize = if cfg!(target_arch = "wasm32") { 150 } else { DEEPEST };
 /// a call that has to wait for the stack: the function, what it is given, that as a key, and how many calls are open around it
@@ -19,6 +20,39 @@ pub struct Waits {
     args: Vec<Val>,
     key: Vec<u64>,
     around: usize,
+}
+
+/// what is given back where counting in floats only ends (num.rs)
+trait Settle: Sized {
+    fn settled(self) -> Self { self }
+}
+impl Settle for () {}
+impl Settle for bool {}
+impl Settle for Num {
+    fn settled(self) -> Self { Num::settled(self) }
+}
+impl Settle for Point {
+    fn settled(self) -> Self { self.map(Num::settled) }
+}
+impl Settle for Val {
+    fn settled(self) -> Self { counted(self, Num::is_plain, Num::settled) }
+}
+/// a value with its numbers changed; the same one where there is nothing to change
+fn counted(v: Val, ask: fn(Num) -> bool, f: fn(Num) -> Num) -> Val {
+    match v {
+        Val::Num(n) => Val::Num(f(n)),
+        Val::Point(p) => Val::Point(p.map(f)),
+        Val::Nums(l) if l.iter().any(|&n| ask(n)) => Val::Nums(Row::new(l.iter().map(|&n| f(n)).collect())),
+        Val::Points(l) if l.iter().any(|p| p.iter().any(|&n| ask(n))) => Val::Points(Row::new(l.iter().map(|p| p.map(f)).collect())),
+        Val::Thing(d) => match &*d {
+            Data::Facts(kind, l) if l.iter().any(|n| matches!(n, Fact::One(n) if ask(*n))) => {
+                Val::Thing(Rc::new(Data::Facts(*kind, l.iter().map(|n| match n { Fact::One(n) => Fact::One(f(*n)), n => n.clone() }).collect())))
+            }
+            Data::Matrix { wide, cells } if cells.iter().any(|&n| ask(n)) => Val::Thing(Rc::new(Data::Matrix { wide: *wide, cells: cells.iter().map(|&n| f(n)).collect() })),
+            _ => Val::Thing(d),
+        },
+        v => v,
+    }
 }
 
 pub fn un(op: Un, a: Num) -> Num {
@@ -32,19 +66,19 @@ pub fn un(op: Un, a: Num) -> Num {
         Un::Sqrt => a.sqrt(),
         _ => {
             let x = a.v();
-            float(match op {
-                Un::Exp => libm::exp(x),
-                Un::Ln => libm::log(x),
+            a.gives(match op {
+                Un::Exp => crate::js::exp(x),
+                Un::Ln => crate::js::ln(x),
                 Un::Log => num::log10(x),
                 Un::Sin => num::sin(x),
                 Un::Cos => num::cos(x),
                 Un::Tan => num::tan(x),
-                Un::Arcsin => libm::asin(x),
-                Un::Arccos => libm::acos(x),
-                Un::Arctan => libm::atan(x),
-                Un::Sinh => libm::sinh(x),
-                Un::Cosh => libm::cosh(x),
-                Un::Tanh => libm::tanh(x),
+                Un::Arcsin => crate::js::asin(x),
+                Un::Arccos => crate::js::acos(x),
+                Un::Arctan => crate::js::atan(x),
+                Un::Sinh => crate::js::sinh(x),
+                Un::Cosh => crate::js::cosh(x),
+                Un::Tanh => crate::js::tanh(x),
                 Un::Csc => 1.0 / num::sin(x),
                 Un::Sec => 1.0 / num::cos(x),
                 Un::Cot => 1.0 / num::tan(x),
@@ -64,17 +98,17 @@ pub fn bin(op: Bin, a: Num, b: Num) -> Num {
         Bin::Mod => a.modulo(b),
         Bin::Min | Bin::Max => {
             let (x, y) = (a.v(), b.v());
-            float(if x.is_nan() || y.is_nan() { f64::NAN } else if (x < y) == (op == Bin::Min) { x } else { y })
+            a.add(b).gives(if x.is_nan() || y.is_nan() { f64::NAN } else if (x < y) == (op == Bin::Min) { x } else { y })
         }
         Bin::RoundTo => a.round_to(b),
         Bin::LogBase => {
             if b.v() == 0.0 {
                 return NAN;
             }
-            let r = libm::log(a.v()) / libm::log(b.v());
-            float(if (r - r.round()).abs() < 1e-12 && b.v().powi(r.round() as i32) == a.v() { r.round() } else { r })
+            let r = if b.v() == 2.0 { crate::js::log2(a.v()) } else { crate::js::ln(a.v()) / crate::js::ln(b.v()) };
+            a.add(b).gives(if (r - r.round()).abs() < 1e-12 && b.v().powi(r.round() as i32) == a.v() { r.round() } else { r })
         }
-        Bin::Arctan2 => float(libm::atan2(a.v(), b.v())),
+        Bin::Arctan2 => a.add(b).gives(crate::js::atan2(a.v(), b.v())),
         Bin::Gcd | Bin::Lcm => {
             let (x, y) = (a.v().round().abs(), b.v().round().abs());
             if !(x + y < num::MAX) {
@@ -172,17 +206,19 @@ impl Graph {
             return;
         };
         self.count += 1;
-        let before = (self.reader, self.failed.take(), self.reading.len(), self.loop_key, std::mem::take(&mut self.acting));
+        let before = (self.reader, self.failed.take(), self.reading.len(), self.loop_key, std::mem::take(&mut self.acting), std::mem::take(&mut self.plain));
         let calls = (std::mem::take(&mut self.depth), std::mem::take(&mut self.too_deep), std::mem::take(&mut self.around), self.waits.take());
         self.reader = self.count;
         self.loop_key = 0;
-        let start = self.watch.then(web_time::Instant::now);
+        let start = self.watch.then(|| (web_time::Instant::now(), std::mem::take(&mut self.inside)));
         let v = self.run(&code, &[]);
         let failed = self.failed.take();
         let def = &mut self.defs[k];
-        if let Some(s) = start {
-            def.spent += s.elapsed().as_nanos() as u64;
+        if let Some((s, before)) = start {
+            let all = s.elapsed().as_nanos() as u64;
+            def.spent += all.saturating_sub(self.inside);
             def.runs += 1;
+            self.inside = before + all;
         }
         let v = if failed.is_some() { Val::undefined(def.ty) } else { v };
         if def.val != v || def.failed != failed {
@@ -193,7 +229,7 @@ impl Graph {
         def.checked = self.now;
         def.reads.clear();
         def.reads.extend(self.reading.drain(before.2..));
-        (self.reader, self.failed, self.loop_key, self.acting) = (before.0, before.1, before.3, before.4);
+        (self.reader, self.failed, self.loop_key, self.acting, self.plain) = (before.0, before.1, before.3, before.4, before.5);
         (self.depth, self.too_deep, self.around, self.waits) = calls;
     }
 
@@ -228,7 +264,7 @@ impl Graph {
     }
     /// `or`: what stands for a value when a function called itself too often
     #[inline]
-    fn call<T>(&mut self, c: &Code, code: u32, args: &[Id], or: T, f: impl FnOnce(&mut Self, &Code) -> T) -> T {
+    fn call<T: Settle>(&mut self, c: &Code, code: u32, args: &[Id], or: T, f: impl FnOnce(&mut Self, &Code) -> T) -> T {
         if !self.codes[code as usize].again {
             return self.called(c, code, args, f);
         }
@@ -236,35 +272,54 @@ impl Graph {
             self.too_deep = false;
         }
         // (three times STEP: there are things that can't be kept for later, as actions)
-        if self.too_deep || self.around + self.depth >= DEEPEST || self.depth >= self.step.saturating_mul(3) {
+        if self.too_deep || self.around + self.depth >= DEEPEST + self.codes[code as usize].last as usize || self.depth >= self.step.saturating_mul(3) {
             self.too_deep = true;
             return or;
         }
         self.depth += 1;
         let v = self.called(c, code, args, f);
         self.depth -= 1;
-        if self.too_deep { or } else { v }
+        if self.too_deep { or } else if self.plain { v } else { v.settled() }
     }
     /// a function that calls itself in several places: what it gave for the same numbers is remembered, as in Desmos
     fn value_of(&mut self, c: &Code, code: u32, args: &[Id]) -> Option<Val> {
         let of = &self.codes[code as usize];
-        if !of.again || !(of.remember || self.step < DEEPEST) {
+        if !of.again {
             return None;
         }
+        if let Some(place) = of.climb.as_ref().map(|c| c.place) {
+            let n = self.num(c, args[place]).v();
+            let y = self.climbed_before(code, n).or_else(|| {
+                // (short ones call themselves as all others do)
+                (n.abs() + 1.0 >= DEEPEST as f64).then(|| {
+                    let args = args.iter().map(|&a| self.val(c, a)).collect();
+                    self.climb(code, args)
+                })?
+            });
+            if let Some(v) = y {
+                return Some(if self.plain { v } else { v.settled() });
+            }
+        }
+        let of = &self.codes[code as usize];
+        if !(of.remember || self.step < DEEPEST) {
+            return None;
+        }
+        let deepest = DEEPEST + of.last as usize;
         let ty = of.tys[of.root as usize];
         let mut key = Vec::with_capacity(args.len() * 2);
         for &a in args {
             match c.tys[a as usize] {
                 Ty::Num => {
                     let n = self.num(c, a);
-                    key.extend([n.n.to_bits(), n.d.to_bits()]);
+                    key.extend([n.v().to_bits(), 0]);
                 }
-                Ty::Point => key.extend(self.point(c, a).iter().flat_map(|n| [n.n.to_bits(), n.d.to_bits()])),
+                Ty::Point => key.extend(self.point(c, a).iter().flat_map(|n| [n.v().to_bits(), 0])),
+                Ty::Thing(crate::value::Thing::Space) => key.extend(self.val(c, a).space().iter().flat_map(|n| [n.v().to_bits(), 0])),
                 // lists only where the stack asks for it
                 Ty::Nums if self.step < DEEPEST => {
                     let v = self.val(c, a);
                     key.push(v.len() as u64);
-                    key.extend(v.nums().iter().flat_map(|n| [n.n.to_bits(), n.d.to_bits()]));
+                    key.extend(v.nums().iter().flat_map(|n| [n.v().to_bits(), 0]));
                 }
                 _ => return None,
             }
@@ -275,9 +330,9 @@ impl Graph {
         }
         let key = (code, key);
         if let Some(v) = self.known.get(&key) {
-            return Some(v.clone());
+            return Some(if self.plain { v.clone() } else { v.clone().settled() });
         }
-        if self.step < DEEPEST && self.depth >= self.step && self.around + self.depth < DEEPEST {
+        if self.step < DEEPEST && self.depth >= self.step && self.around + self.depth < deepest {
             if !std::mem::replace(&mut self.too_deep, true) {
                 let args = args.iter().map(|&a| self.val(c, a)).collect();
                 self.waits = Some(Waits { code, args, key: key.1, around: self.around + self.depth });
@@ -302,14 +357,13 @@ impl Graph {
         todo.extend(self.waits.take());
         while let Some(w) = todo.pop() {
             (self.draws, self.too_deep, self.around, self.depth) = (draws, false, w.around, 1);
-            let (code, from, key) = (self.codes[w.code as usize].clone(), self.slots.len(), std::mem::take(&mut self.loop_key));
-            self.slots.extend_from_slice(&w.args);
-            let v = self.framed(&code, from, |g, c| g.val(c, c.root));
-            (self.loop_key, self.around, self.depth) = (key, 0, 0);
+            let code = self.codes[w.code as usize].clone();
+            let v = self.of_itself(&code, w.args.clone());
+            (self.around, self.depth) = (0, 0);
             match self.waits.take() {
                 Some(inner) => todo.extend([w, inner]),
                 None if self.too_deep => break,
-                None if todo.is_empty() => return v,
+                None if todo.is_empty() => return if self.plain { v } else { v.settled() },
                 // what was drawn by chance would be another number the next time
                 None if self.draws != draws => break,
                 None => {
@@ -324,23 +378,46 @@ impl Graph {
         self.too_deep = true;
         nothing
     }
+    /// what a function gives for these values: nothing around it plays a part
+    pub fn of_itself(&mut self, code: &Rc<Code>, args: Vec<Val>) -> Val {
+        let (from, key, plain) = (self.slots.len(), std::mem::take(&mut self.loop_key), std::mem::replace(&mut self.plain, true));
+        self.slots.extend(args.into_iter().map(|v| counted(v, |n| !n.is_plain(), Num::plain)));
+        let v = self.framed(code, from, |g, c| g.val(c, c.root));
+        (self.loop_key, self.plain) = (key, plain);
+        v
+    }
+    /// the value of a definition that is a number
+    pub fn number_of(&mut self, d: u32) -> Option<f64> {
+        self.defs.get(d as usize)?.code.as_ref()?;
+        self.touch(d);
+        match &self.defs[d as usize].val { Val::Num(n) => Some(n.v()), _ => None }
+    }
     fn called<T>(&mut self, c: &Code, code: u32, args: &[Id], f: impl FnOnce(&mut Self, &Code) -> T) -> T {
-        let from = self.slots.len();
+        let (from, plain) = (self.slots.len(), self.plain);
+        let again = self.codes[code as usize].again;
         for &a in args {
-            let v = self.val(c, a);
+            let mut v = self.val(c, a);
+            // (lists from inside stay as they are: they are long, and share their places)
+            if again && (!plain || matches!(v, Val::Num(_) | Val::Point(_))) {
+                v = counted(v, |n| !n.is_plain(), Num::plain);
+            }
             self.slots.push(v);
         }
         let code = self.codes[code as usize].clone();
         let key = std::mem::take(&mut self.loop_key);
+        self.plain = plain || again;
         let v = self.framed(&code, from, f);
-        self.loop_key = key;
+        (self.loop_key, self.plain) = (key, plain);
         v
     }
 
     /// what an action definition or a click would set, in order
     pub fn act_of(&mut self, d: u32) -> Result<Vec<Write>, Rc<str>> {
         self.ready(d);
-        let Some(code) = self.defs[d as usize].code.clone() else { return Err("this action is in error".into()) };
+        let Some(code) = self.defs[d as usize].code.clone() else {
+            let d = &self.defs[d as usize];
+            return Err(d.error.as_ref().map_or("it can't be worked out".into(), |e| e.text.as_str().into()));
+        };
         self.count += 1;
         let before = (self.reader, self.failed.take(), self.reading.len(), std::mem::replace(&mut self.acting, true));
         self.reader = self.count;
@@ -518,6 +595,10 @@ impl Graph {
         k
     }
 
+    fn now(&self, n: Num) -> Num {
+        if self.plain { n.plain() } else { n }
+    }
+
     fn num(&mut self, c: &Code, n: Id) -> Num {
         match &c.nodes[n as usize] {
             Node::Num(k) => *k,
@@ -527,7 +608,7 @@ impl Graph {
             }
             Node::Un(op, a) => un(*op, self.num(c, *a)),
             Node::Slot(s) => self.slot(*s).num(),
-            Node::Element(s) => self.slot(*s).nums().get(self.ix).copied().unwrap_or(NAN),
+            Node::Element(s) => { let n = self.slot(*s).nums().get(self.ix).copied().unwrap_or(NAN); self.now(n) }
             Node::Lazy(s, x) => {
                 let k = self.lazy(c, *s, *x);
                 self.slots[k].num()
@@ -538,7 +619,8 @@ impl Graph {
             }
             Node::If(q, a, b) => {
                 let x = if self.cond(c, *q) { *a } else { *b };
-                self.num(c, x)
+                let n = self.num(c, x);
+                self.now(n)
             }
             Node::X(p) => self.point(c, *p)[0],
             Node::Y(p) => self.point(c, *p)[1],
@@ -546,9 +628,13 @@ impl Graph {
                 let (a, b) = (self.point(c, *a), self.point(c, *b));
                 a[0].mul(b[0]).add(a[1].mul(b[1]))
             }
+            Node::Far(a, b) => {
+                let (a, b) = (self.point(c, *a), self.point(c, *b));
+                a[0].add(b[0]).gives(crate::js::hypot(a[0].v() - b[0].v(), a[1].v() - b[1].v()))
+            }
             Node::Norm(a) => {
                 let a = self.point(c, *a);
-                float(a[0].v().hypot(a[1].v()))
+                a[0].add(a[1]).gives(crate::js::hypot(a[0].v(), a[1].v()))
             }
             Node::At(l, i) => {
                 let i = place_in(self.num(c, *i));
@@ -556,7 +642,8 @@ impl Graph {
                     return self.one_of(c, m, i, |g, b| g.num(c, b)).unwrap_or(NAN);
                 }
                 let h = self.held(c, *l);
-                self.look(&h).nums().get(i).copied().unwrap_or(NAN)
+                let n = self.look(&h).nums().get(i).copied().unwrap_or(NAN);
+                self.now(n)
             }
             Node::Length(l) => {
                 if let Node::Map(m) = &c.nodes[*l as usize] {
@@ -594,28 +681,27 @@ impl Graph {
             Node::Slider(p) => {
                 let [Some(v), least, most, step] = p.map(|x| x.map(|x| self.num(c, x))) else { return NAN };
                 if [least, most, step].iter().flatten().any(|x| x.v().is_nan()) {
-                    self.fail("Invalid slider limits. Try using any number.");
+                    return v;
                 }
-                self.slide(v, least, most, step)
+                let [least, most, step] = [least, most, step].map(|x| x.filter(|x| x.v().is_finite()));
+                Self::slide(v, least, most, step)
             }
             _ => NAN,
         }
     }
 
     /// what a slider makes of a number: on its steps, between its hard ends
-    fn slide(&mut self, v: Num, least: Option<Num>, most: Option<Num>, step: Option<Num>) -> Num {
+    fn slide(v: Num, least: Option<Num>, most: Option<Num>, step: Option<Num>) -> Num {
         let mut v = v;
         // at an end or past it: the end, though it may be no step
         if least.is_some_and(|a| v.v() < a.v()) || most.is_some_and(|b| v.v() > b.v()) {
-        } else if let Some(s) = step.filter(|s| s.v() > 0.0) {
+        } else if let Some(s) = step.map(|s| if s.v() < 0.0 { s.neg() } else { s }).filter(|s| s.v() > 0.0) {
             let from = least.unwrap_or(ZERO);
             v = v.sub(from).div(s).round().mul(s).add(from);
         }
         match (least, most) {
-            (Some(a), Some(b)) if a.v() > b.v() => {
-                self.fail("Invalid slider limits. Min should be less than max.");
-                v
-            }
+            // (the wrong way round: the least counts; the list says what is wrong)
+            (Some(a), Some(b)) if a.v() > b.v() => a,
             (Some(a), _) if v.v() < a.v() => a,
             (_, Some(b)) if v.v() > b.v() => b,
             _ => v,
@@ -656,7 +742,8 @@ impl Graph {
             }
             Node::If(q, a, b) => {
                 let x = if self.cond(c, *q) { *a } else { *b };
-                self.point(c, x)
+                let p = self.point(c, x);
+                if self.plain { p.map(Num::plain) } else { p }
             }
             Node::At(l, i) => {
                 let i = place_in(self.num(c, *i));
@@ -793,7 +880,7 @@ impl Graph {
 
     fn fail(&mut self, text: &str) -> Val {
         self.failed = Some(text.into());
-        Val::Nums(Rc::default())
+        Val::Nums(Row::default())
     }
 
     /// what a regression has found, read by a definition
@@ -809,9 +896,9 @@ impl Graph {
         let Some(crate::value::Data::Fitted(f)) = found.as_deref() else {
             let text = self.free_text(name);
             self.fail(&text);
-            return if k == usize::MAX { Val::Nums(Rc::default()) } else { Val::Num(NAN) };
+            return if k == usize::MAX { Val::Nums(Row::default()) } else { Val::Num(NAN) };
         };
-        if k == usize::MAX { Val::Nums(Rc::new(f.residuals.iter().map(|&r| float(r)).collect())) } else { Val::Num(float(f.params[k])) }
+        if k == usize::MAX { Val::Nums(Row::new(f.residuals.iter().map(|&r| float(r)).collect())) } else { Val::Num(float(f.params[k])) }
     }
 
     pub(crate) fn val(&mut self, c: &Code, n: Id) -> Val {
@@ -867,7 +954,7 @@ impl Graph {
                 Val::Polygon(Rc::new(v))
             }
             Node::PolygonOf(l) => match self.val(c, *l) {
-                Val::Points(p) => Val::Polygon(p),
+                Val::Points(p) => Val::Polygon(Rc::new(p.to_vec())),
                 _ => Val::undefined(ty),
             },
             Node::PolygonMove(q, p) => {
@@ -894,7 +981,7 @@ impl Graph {
                     for &x in xs.iter() {
                         v.push(self.num(c, x));
                     }
-                    Val::Nums(Rc::new(v))
+                    Val::Nums(Row::new(v))
                 }
                 _ => {
                     let v: Vec<Val> = xs.iter().map(|&x| self.val(c, x)).collect();
@@ -931,7 +1018,7 @@ impl Graph {
                 if count > LONGEST as f64 {
                     return self.fail("Lists may not have more than 10,000 elements.");
                 }
-                Val::Nums(Rc::new((0..count as usize).map(|i| a.add(step.mul(num::int(i)))).collect()))
+                Val::Nums(Row::new((0..count as usize).map(|i| a.add(step.mul(num::int(i)))).collect()))
             }
             Node::Map(m) => {
                 let ix = self.ix;
@@ -992,36 +1079,39 @@ impl Graph {
                 Val::collect(ty.element(), std::iter::repeat_n(v, n))
             }
             Node::Join(parts) => {
-                let mut nums = vec![];
+                if ty == Ty::Points {
+                    let mut all = Vec::with_capacity(parts.len());
+                    for &p in parts.iter() {
+                        all.push(match self.val(c, p) { Val::Point(p) => Part::One(p), Val::Points(l) => Part::Many(l), _ => continue });
+                    }
+                    return self.short_enough(Val::Points(Row::joined(&all)));
+                }
+                if ty == Ty::Nums {
+                    let mut all = Vec::with_capacity(parts.len());
+                    for &p in parts.iter() {
+                        all.push(if c.tys[p as usize] == Ty::Num { Part::One(self.num(c, p)) } else {
+                            let h = self.held(c, p);
+                            match self.look(&h) { Val::Nums(l) => Part::Many(l.clone()), _ => continue }
+                        });
+                    }
+                    return self.short_enough(Val::Nums(Row::joined(&all)));
+                }
                 let mut other = vec![];
                 for &p in parts.iter() {
-                    if ty == Ty::Nums {
-                        if c.tys[p as usize] == Ty::Num {
-                            let x = self.num(c, p);
-                            nums.push(x);
-                        } else {
-                            let h = self.held(c, p);
-                            nums.extend_from_slice(self.look(&h).nums());
-                        }
+                    let v = self.val(c, p);
+                    if !c.tys[p as usize].is_list() && c.tys[p as usize] != Ty::Empty {
+                        other.push(v);
                     } else {
-                        let v = self.val(c, p);
-                        if !c.tys[p as usize].is_list() && c.tys[p as usize] != Ty::Empty {
-                            other.push(v);
-                        } else {
-                            other.extend((0..v.len()).map(|i| v.at(i)));
-                        }
+                        other.extend((0..v.len()).map(|i| v.at(i)));
                     }
                 }
-                if nums.len().max(other.len()) > LONGEST {
-                    return self.fail("Lists may not have more than 10,000 elements.");
-                }
-                if ty == Ty::Nums { Val::Nums(Rc::new(nums)) } else { Val::collect(ty.element(), other.into_iter()) }
+                self.short_enough(Val::collect(ty.element(), other.into_iter()))
             }
             Node::Sort(l) => {
                 let h = self.held(c, *l);
                 let mut v = self.look(&h).nums().to_vec();
                 v.sort_by(|a, b| order(a.v(), b.v()));
-                Val::Nums(Rc::new(v))
+                Val::Nums(Row::new(v))
             }
             Node::SortBy(l, k) => {
                 let l = self.val(c, *l);
@@ -1096,7 +1186,7 @@ impl Graph {
         let key = self.loop_key;
         let set = |g: &mut Self, x: Num, i: u64| {
             let k = g.base + b.slot as usize;
-            g.slots[k] = Val::Num(x);
+            g.slots[k] = Val::Num(if b.kind == Big::Integral { x } else { x.plain() });
             for &s in &b.lazy {
                 let k = g.base + s as usize;
                 g.slots[k] = Val::None;
@@ -1118,6 +1208,7 @@ impl Graph {
                     let (a, b) = (one(self, &|v| crate::complex::of(v).0), one(self, &|v| crate::complex::of(v).1));
                     crate::complex::val((a.v(), b.v()))
                 }
+                Ty::Thing(crate::value::Thing::Space) => Val::of_space([0, 1, 2].map(|k| one(self, &|v| v.space()[k].v()))),
                 Ty::Thing(_) => {
                     set(self, float((from + to) / 2.0), 0);
                     let like = Rows::of(&self.val(c, b.body));
@@ -1127,25 +1218,32 @@ impl Graph {
                 _ => {
                     set(self, float((from + to) / 2.0), 0);
                     let n = self.val(c, b.body).len();
-                    if ty == Ty::Nums {
-                        Val::Nums(Rc::new((0..n).map(|i| one(self, &|v| v.at(i).num().v())).collect()))
+                    if ty == Ty::Things(crate::value::Thing::Space) {
+                        Val::collect(ty.element(), (0..n).map(|i| Val::of_space([0, 1, 2].map(|k| one(self, &|v| v.at(i).space()[k].v())))).collect::<Vec<_>>().into_iter())
+                    } else if ty == Ty::Nums {
+                        Val::Nums(Row::new((0..n).map(|i| one(self, &|v| v.at(i).num().v())).collect()))
                     } else {
-                        Val::Points(Rc::new((0..n).map(|i| [0, 1].map(|k| one(self, &|v| v.at(i).point()[k].v()))).collect()))
+                        Val::Points(Row::new((0..n).map(|i| [0, 1].map(|k| one(self, &|v| v.at(i).point()[k].v()))).collect()))
                     }
                 }
             }
         } else if (!from.is_finite() || !to.is_finite()) && self.failed.is_some() {
             Val::undefined(ty)
         } else if !from.is_finite() || !to.is_finite() {
-            self.fail("Summation bounds must be finite numbers.")
+            self.fail(if b.kind == Big::Product { "Product bounds must be finite numbers." } else { "Summation bounds must be finite numbers." })
         } else {
             let (from, to) = ((from + 0.5).floor(), (to + 0.5).floor());
             let count = if to < from { 0 } else { (to - from) as u64 + 1 };
             let product = b.kind == Big::Product;
             let join = |a: Num, b: Num| if product { a.mul(b) } else { a.add(b) };
-            if let (Node::Num(x), false) = (&c.nodes[b.body as usize], product) {
+            let plain = self.plain;
+            self.plain = plain || !b.still;
+            let y = if b.still && ty == Ty::Num && count > 0 {
                 // the same number each time
-                Val::Num(if x.d == 1.0 { x.mul(float(count as f64)) } else { float(x.v() * count as f64) })
+                set(self, float(from), 0);
+                let x = self.num(c, b.body);
+                let count = float(count as f64);
+                Val::Num(if product { x.pow(count) } else { x.mul(count) })
             } else if ty == Ty::Num {
                 let mut y = if product { ONE } else { ZERO };
                 for i in 0..count {
@@ -1159,13 +1257,21 @@ impl Graph {
                 if count == 0 {
                     // nothing to add, but as many of it as the body has
                     set(self, float(from), 0);
-                    let n = self.val(c, b.body).len();
+                    let like = self.val(c, b.body);
+                    let n = like.len();
                     let one = if product { ONE } else { ZERO };
                     y = Some(match ty {
-                        Ty::Nums => Val::Nums(Rc::new(vec![one; n])),
-                        Ty::Points => Val::Points(Rc::new(vec![[ZERO, ZERO]; n])),
+                        Ty::Nums => Val::Nums(Row::new(vec![one; n])),
+                        Ty::Points => Val::Points(Row::new(vec![[ZERO, ZERO]; n])),
                         Ty::Point => Val::Point([ZERO, ZERO]),
+                        Ty::Thing(crate::value::Thing::Space) => Val::of_space([ZERO; 3]),
+                        Ty::Things(crate::value::Thing::Space) => Val::collect(ty.element(), (0..n).map(|_| Val::of_space([ZERO; 3]))),
                         Ty::Thing(crate::value::Thing::Complex) => crate::complex::val((one.v(), 0.0)),
+                        Ty::Thing(crate::value::Thing::Matrix) => {
+                            let m = Rows::of(&like);
+                            let wide = m.wide.max(1);
+                            Rows { wide, cells: (0..m.cells.len()).map(|i| if product && i / wide == i % wide { ONE } else { ZERO }).collect() }.val()
+                        }
                         _ => Val::undefined(ty),
                     });
                 }
@@ -1173,29 +1279,38 @@ impl Graph {
                     set(self, float(from + i as f64), i);
                     let x = self.val(c, b.body);
                     if y.as_ref().is_some_and(|y| y.len() != x.len()) {
-                        self.loop_key = key;
-                        return self.fail("Can't sum a list whose length depends on the summation index.");
+                        (self.loop_key, self.plain) = (key, plain);
+                        return self.fail(&format!("Can't sum a list whose length depends on summation index '{}'.", b.name));
                     }
                     y = Some(match (y, x) {
                         (None, x) => x,
                         (Some(Val::Point(a)), Val::Point(b)) => Val::Point([a[0].add(b[0]), a[1].add(b[1])]),
-                        (Some(Val::Nums(a)), Val::Nums(b)) => Val::Nums(Rc::new(a.iter().zip(b.iter()).map(|(&a, &b)| join(a, b)).collect())),
-                        (Some(Val::Points(a)), Val::Points(b)) => Val::Points(Rc::new(a.iter().zip(b.iter()).map(|(a, b)| [a[0].add(b[0]), a[1].add(b[1])]).collect())),
+                        (Some(Val::Nums(a)), Val::Nums(b)) => Val::Nums(Row::new(a.iter().zip(b.iter()).map(|(&a, &b)| join(a, b)).collect())),
+                        (Some(Val::Points(a)), Val::Points(b)) => Val::Points(Row::new(a.iter().zip(b.iter()).map(|(a, b)| [a[0].add(b[0]), a[1].add(b[1])]).collect())),
                         (Some(a @ Val::Thing(_)), x) => match crate::things::joined(&a, &x, product) {
                             Ok(v) => v,
                             Err(e) => {
-                                self.loop_key = key;
+                                (self.loop_key, self.plain) = (key, plain);
                                 return self.fail(&e);
                             }
                         },
+                        (Some(Val::Things(a)), Val::Things(b)) if ty == Ty::Things(crate::value::Thing::Space) => Val::collect(ty.element(), a.iter().zip(b.iter()).map(|(a, b)| {
+                            crate::things::joined(&Val::Thing(a.clone()), &Val::Thing(b.clone()), false).unwrap_or(Val::None)
+                        })),
                         (_, x) => x,
                     });
                 }
                 y.unwrap_or(Val::undefined(ty))
-            }
+            };
+            self.plain = plain;
+            if plain { counted(y, |n| !n.is_plain(), Num::plain) } else { y.settled() }
         };
         self.loop_key = key;
         y
+    }
+
+    fn short_enough(&mut self, l: Val) -> Val {
+        if l.len() > LONGEST { self.fail("Lists may not have more than 10,000 elements.") } else { l }
     }
 
     /// a function of extra.rs
@@ -1220,7 +1335,7 @@ impl Graph {
                     step(self, i);
                     v.push(self.num(c, body));
                 }
-                Val::Nums(Rc::new(v))
+                Val::Nums(Row::new(v))
             }
             Ty::Point => {
                 let mut v = Vec::with_capacity(n);
@@ -1228,7 +1343,7 @@ impl Graph {
                     step(self, i);
                     v.push(self.point(c, body));
                 }
-                Val::Points(Rc::new(v))
+                Val::Points(Row::new(v))
             }
             _ => {
                 let mut v = Vec::with_capacity(n);
@@ -1295,7 +1410,7 @@ impl Graph {
         let Some(from) = d.from else {
             return match count {
                 None => Val::Num(float(dice.next())),
-                Some(n) => Val::Nums(Rc::new((0..n as usize).map(|_| float(dice.next())).collect())),
+                Some(n) => Val::Nums(Row::new((0..n as usize).map(|_| float(dice.next())).collect())),
             };
         };
         let l = self.val(c, from);
@@ -1303,13 +1418,16 @@ impl Graph {
             let s = s.clone();
             return match count {
                 None => Val::Num(float(s.inverse(dice.next()))),
-                Some(n) => Val::Nums(Rc::new((0..n as usize).map(|_| float(s.inverse(dice.next()))).collect())),
+                Some(n) => Val::Nums(Row::new((0..n as usize).map(|_| float(s.inverse(dice.next()))).collect())),
             };
         }
         let n = l.len();
         match count {
             None => l.at(if n == 0 { usize::MAX } else { (dice.next() * n as f64) as usize }),
             Some(k) => {
+                if matches!(l, Val::Nums(_)) && n == 0 {
+                    return Val::Nums(Row::new(vec![NAN; k as usize]));
+                }
                 let at: Vec<usize> = (0..k as usize).map(|_| if n == 0 { usize::MAX } else { (dice.next() * n as f64) as usize }).collect();
                 choose(&l, &at)
             }
@@ -1353,10 +1471,11 @@ fn order(a: f64, b: f64) -> std::cmp::Ordering {
 /// the elements at these places; undefined outside the list
 pub fn choose(l: &Val, at: &[usize]) -> Val {
     match l {
-        Val::Nums(l) => Val::Nums(Rc::new(at.iter().map(|&i| l.get(i).copied().unwrap_or(NAN)).collect())),
-        Val::Points(l) => Val::Points(Rc::new(at.iter().map(|&i| l.get(i).copied().unwrap_or(NO_POINT)).collect())),
+        Val::Nums(l) => Val::Nums(Row::new(at.iter().map(|&i| l.get(i).copied().unwrap_or(NAN)).collect())),
+        Val::Points(l) => Val::Points(Row::new(at.iter().map(|&i| l.get(i).copied().unwrap_or(NO_POINT)).collect())),
         Val::Polygons(l) => Val::Polygons(Rc::new(at.iter().map(|&i| l.get(i).cloned().unwrap_or_default()).collect())),
         Val::Colors(_) => Val::collect(Ty::Color, at.iter().map(|&i| l.at(i))),
+        Val::Things(s) if s.first().is_some_and(|d| d.space().is_some()) => Val::collect(Ty::Thing(crate::value::Thing::Space), at.iter().map(|&i| l.at(i))),
         Val::Things(l) => Val::Things(Rc::new(at.iter().map(|&i| l.get(i).cloned().unwrap_or(Rc::new(crate::value::Data::None))).collect())),
         v => v.clone(),
     }

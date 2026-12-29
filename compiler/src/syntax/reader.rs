@@ -1,5 +1,6 @@
 //! One line of a source: the formula, option or action in it.
 use super::file::flat_group;
+use super::lines::looks_defined;
 use super::token::{Token, What, colored, marked};
 use super::words::*;
 use super::write::flat;
@@ -7,7 +8,7 @@ use super::{Mistake, Result};
 use crate::declaration::{Decl, Field};
 use crate::json;
 use crate::room::{self, TOO_DEEP};
-use crate::tree::{self, Binds, Held, Node, Sign, Str, Tree, builtin, name, num};
+use crate::tree::{self, Binds, Held, Node, Sign, Str, Tree, builtin, name, num, word};
 use Node::*;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -31,9 +32,13 @@ pub struct Reader {
     depth: usize,
 }
 
-/// y = ..., x = ...: Desmos draws it; r = ... with theta in it, too
+/// y = ..., x = ..., y(t) = ...: Desmos draws it; r = ... with theta in it, too
 pub fn is_curve(tokens: &[Token]) -> bool {
-    tokens.len() > 1 && tokens[1].is("=") && (tokens[0].is_any(&["x", "y"]) || tokens[0].is("r") && tokens.iter().any(|t| t.is("theta")))
+    let [first, second, ..] = tokens else { return false };
+    if second.is("(") && first.is_any(&["x", "y"]) && looks_defined(tokens) {
+        return true;
+    }
+    second.is("=") && (first.is_any(&["x", "y"]) || first.is("r") && tokens.iter().any(|t| t.is("theta")))
 }
 
 /// sell.spot as one word
@@ -147,6 +152,11 @@ impl Reader {
         Ok(v)
     }
 
+    /// a name for a loop, a sum or a parameter: theta may be one
+    pub fn own(&mut self, what: &str) -> Result<Str> {
+        if self.take("theta") { Ok("theta".into()) } else { self.ident(what) }
+    }
+
     pub fn string(&mut self) -> Result<String> {
         if self.what() != What::Text {
             return self.fail("expected a text in quotes");
@@ -193,7 +203,7 @@ impl Reader {
     }
 
     pub fn binding(&mut self, is_for: bool) -> Result<(Str, Tree)> {
-        let n = self.ident("a name")?;
+        let n = self.own("a name")?;
         if is_for && self.take("in") {
             // for k in [1, 2]: read, but Tidy up writes `=`
             self.loops.borrow_mut().push(self.t[self.i - 1].line);
@@ -370,7 +380,7 @@ impl Reader {
         let mut a = self.atom()?;
         loop {
             if self.take("[") {
-                a = Tree::new(At(a, self.items("]")?));
+                a = Tree::new(At(a, self.places()?));
             } else if self.take(".") {
                 let v = self.t[self.i].text.clone();
                 if let (What::Text, Name(table)) = (self.what(), &*a) {
@@ -381,6 +391,11 @@ impl Reader {
                     return self.fail("expected x, y, length, total ... after the point");
                 }
                 self.i += 1;
+                if self.sees("(") && (is_builtin(&v) || yields(&v)) && !self.properties_next() {
+                    self.i += 1; // bell.cdf(0, 1). A part may have a function of that name, too (parts.rs, Dots)
+                    a = Tree::new(Dot(a, v, self.items(")")?));
+                    continue;
+                }
                 if self.sees("(") && matches!(*a, Name(_) | Member(..)) && !self.properties_next() {
                     self.i += 1; // sell.size(2): a function of a part
                     a = Tree::new(Call(format!("{}.{v}", flat(&a)).into(), self.items(")")?, Held(false)));
@@ -400,17 +415,89 @@ impl Reader {
                 return Ok(out);
             }
             loop {
-                let mut x = r.value()?;
-                if r.take("...") {
-                    let last = if r.sees(end) { None } else { Some(r.sum()?) };
-                    x = Tree::new(Range(x, last));
-                }
-                out.push(x);
+                out.push(r.item(&[end])?);
                 if r.take(end) {
                     return Ok(out);
                 }
                 r.need(",")?;
             }
+        })
+    }
+
+    fn item(&mut self, ends: &[&str]) -> Result<Tree> {
+        let x = self.value()?;
+        if !self.take("...") {
+            return Ok(x);
+        }
+        let last = if self.sees_any(ends) { None } else { Some(self.sum()?) };
+        Ok(Tree::new(Range(x, last)))
+    }
+
+    /// behind a [: the places in a list, or the rows ; columns of a matrix (none: all of them)
+    fn places(&mut self) -> Result<Vec<Tree>> {
+        self.down(LEVEL, |r| {
+            let (mut found, mut rows) = (vec![], None);
+            while !r.take("]") {
+                if r.take(";") {
+                    if rows.is_some() {
+                        return r.fail("a matrix has rows and columns, nothing more: A[row; column]");
+                    }
+                    rows = Some(std::mem::take(&mut found));
+                    continue;
+                }
+                if !found.is_empty() {
+                    r.need(",")?;
+                }
+                found.push(r.item(&[";", "]"])?);
+            }
+            Ok(if let Some(rows) = rows { vec![Tree::new(Cell(rows, found))] } else { found })
+        })
+    }
+
+    /// behind a [: a list 1, 2], a matrix 1, 2; 3, 4] or one that is worked out: i * j for i = [1...3]; j = [1...4]]
+    fn square(&mut self) -> Result<Tree> {
+        self.down(LEVEL, |r| {
+            let (mut rows, mut row, mut is_list) = (vec![], vec![], true); // is_list: no ; yet
+            if r.take("]") {
+                return Ok(Tree::new(List(row)));
+            }
+            loop {
+                let at = r.i;
+                row.push(r.item(&[";", "]"])?);
+                if r.sees(";")
+                    && rows.is_empty()
+                    && let [x] = &row[..]
+                    && let For(body, binds) = &**x
+                {
+                    r.i += 1;
+                    let mut binds = binds.clone();
+                    binds.push(r.binding(true)?);
+                    if binds.len() != 2 || !r.take("]") {
+                        return r.fail("a matrix has two loops, one for its rows and one for its columns: [i * j for i = [1...3]; j = [1...4]]");
+                    }
+                    return Ok(Tree::new(Grid(bind(true, body.clone(), binds))));
+                }
+                is_list &= !r.sees(";");
+                if !is_list && row.iter().any(|y| matches!(**y, Range(..) | For(..) | With(..))) {
+                    r.i = at;
+                    return r.fail("in a matrix every cell stands by itself: no ... and no loop");
+                }
+                if r.take(";") {
+                    rows.push(std::mem::take(&mut row));
+                    if r.take("]") {
+                        break; // [1, 2;] has one row
+                    }
+                } else if r.take("]") {
+                    if is_list {
+                        return Ok(Tree::new(List(row)));
+                    }
+                    rows.push(row);
+                    break;
+                } else {
+                    r.need(",")?;
+                }
+            }
+            Ok(Tree::new(Matrix(rows)))
         })
     }
 
@@ -425,7 +512,7 @@ impl Reader {
             return Ok(if xs.len() == 1 { held(xs.remove(0)) } else { Tree::new(Group(xs)) });
         }
         if self.take("[") {
-            return Ok(Tree::new(List(self.items("]")?)));
+            return self.square();
         }
         if self.what() == What::Name {
             return self.named(v);
@@ -494,7 +581,7 @@ impl Reader {
 
     /// k = 1, where a sum starts
     pub fn first(&mut self) -> Result<(Str, Tree)> {
-        let n = self.ident("a name")?;
+        let n = self.own("a name")?;
         self.need("=")?;
         Ok((n, self.sum()?))
     }
@@ -523,9 +610,15 @@ impl Reader {
                 let low = self.sum()?;
                 self.need("to")?;
                 let ends = [low, self.sum()?];
-                d.slider.splice(0..0, ends);
+                let before = d.slider.len().min(2);
+                d.slider.splice(..before, ends);
             }
-            "step" => d.slider.push(self.sum()?),
+            "step" => {
+                if d.slider.is_empty() {
+                    d.slider = vec![Tree::new(Neg(word("infinity"))), word("infinity")]; // no ends
+                }
+                d.slider.push(self.sum()?);
+            }
             "click" => {
                 if self.what() != What::End {
                     d.fields.insert(option, Field::Tree(self.actions()?)); // else: a block under it
@@ -538,6 +631,10 @@ impl Reader {
                     Field::Json(json)
                 } else {
                     Field::Tree(self.value()?)
+                };
+                let value = match value {
+                    Field::Tree(from) if RANGES.contains(&&*option) && self.take("to") => Field::Tree(Tree::new(List(vec![from, self.sum()?]))),
+                    value => value,
                 };
                 d.fields.insert(option, value);
             }

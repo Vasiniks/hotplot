@@ -1,4 +1,5 @@
 //! Values and their kinds.
+use crate::row::Row;
 use crate::num::{Num, NAN};
 use std::rc::Rc;
 
@@ -149,8 +150,8 @@ pub enum Val {
     Point(Point),
     Polygon(Rc<Vec<Point>>),
     Color(Rc<Color>),
-    Nums(Rc<Vec<Num>>),
-    Points(Rc<Vec<Point>>),
+    Nums(Row<Num>),
+    Points(Row<Point>),
     Polygons(Rc<Vec<Rc<Vec<Point>>>>),
     Colors(Rc<Vec<Color>>),
     Thing(Rc<Data>),
@@ -182,8 +183,9 @@ impl PartialEq for Val {
             (Val::Num(a), Val::Num(b)) => a == b,
             (Val::Point(a), Val::Point(b)) => a == b,
             (Val::Color(a), Val::Color(b)) => a == b,
-            (Val::Nums(a), Val::Nums(b)) => Rc::ptr_eq(a, b) || a == b,
-            (Val::Points(a), Val::Points(b)) | (Val::Polygon(a), Val::Polygon(b)) => Rc::ptr_eq(a, b) || a == b,
+            (Val::Nums(a), Val::Nums(b)) => a == b,
+            (Val::Points(a), Val::Points(b)) => a == b,
+            (Val::Polygon(a), Val::Polygon(b)) => Rc::ptr_eq(a, b) || a == b,
             (Val::Polygons(a), Val::Polygons(b)) => Rc::ptr_eq(a, b) || a == b,
             (Val::Colors(a), Val::Colors(b)) => Rc::ptr_eq(a, b) || a == b,
             (Val::Thing(a), Val::Thing(b)) => a == b,
@@ -212,7 +214,8 @@ impl Val {
             Val::Point(p) => p.iter().all(ok),
             Val::Color(p) => p.iter().all(ok),
             Val::Nums(l) => l.iter().all(ok),
-            Val::Points(l) | Val::Polygon(l) => l.iter().flatten().all(ok),
+            Val::Points(l) => l.iter().flatten().all(ok),
+            Val::Polygon(l) => l.iter().flatten().all(ok),
             Val::Polygons(l) => l.iter().all(|p| p.iter().flatten().all(ok)),
             Val::Colors(l) => l.iter().flatten().all(ok),
             Val::Thing(d) => d.is_defined(),
@@ -228,6 +231,7 @@ impl Val {
             Val::Colors(l) => Val::Color(Rc::new(l.get(i).copied().unwrap_or(NO_COLOR))),
             Val::Things(l) => match l.get(i) {
                 Some(d) => Val::Thing(d.clone()),
+                None if l.first().is_some_and(|d| d.space().is_some()) => Val::undefined(Ty::Thing(Thing::Space)),
                 None if l.first().is_some_and(|d| d.is_complex()) => Val::undefined(Ty::Thing(Thing::Complex)),
                 None => Val::Thing(Rc::new(Data::None)),
             },
@@ -240,15 +244,24 @@ impl Val {
             Ty::Point => Val::Point(NO_POINT),
             Ty::Polygon | Ty::Turn | Ty::Segment => Val::Polygon(Rc::default()),
             Ty::Color => Val::Color(Rc::new(NO_COLOR)),
-            Ty::Nums | Ty::Empty => Val::Nums(Rc::default()),
-            Ty::Points => Val::Points(Rc::default()),
+            Ty::Nums | Ty::Empty => Val::Nums(Row::default()),
+            Ty::Points => Val::Points(Row::default()),
             Ty::Polygons | Ty::Turns | Ty::Segments => Val::Polygons(Rc::default()),
             Ty::Colors => Val::Colors(Rc::default()),
             Ty::Thing(Thing::Complex) => crate::complex::val((f64::NAN, f64::NAN)),
+            Ty::Thing(Thing::Space) => Val::of_space([NAN; 3]),
+            Ty::Thing(Thing::Matrix) => Val::Thing(Rc::new(Data::Matrix { wide: 1, cells: vec![NAN] })),
+            Ty::Thing(Thing::Tone) => Val::Thing(Rc::new(Data::Facts(Thing::Tone, vec![Fact::One(NAN); 2]))),
             Ty::Thing(_) => Val::Thing(Rc::new(Data::None)),
             Ty::Things(_) => Val::Things(Rc::default()),
             _ => Val::Num(NAN),
         }
+    }
+    pub fn of_space(p: [Num; 3]) -> Val {
+        Val::Thing(Rc::new(Data::Facts(Thing::Space, p.map(Fact::One).into())))
+    }
+    pub fn space(&self) -> [Num; 3] {
+        if let Val::Thing(d) = self { d.space().unwrap_or([NAN; 3]) } else { [NAN; 3] }
     }
     pub fn num(&self) -> Num {
         if let Val::Num(n) = self { *n } else { NAN }
@@ -262,16 +275,20 @@ impl Val {
     /// several values of one kind as a list
     pub fn collect(ty: Ty, items: impl Iterator<Item = Val>) -> Val {
         match ty {
-            Ty::Point => Val::Points(Rc::new(items.map(|v| v.point()).collect())),
+            Ty::Point => Val::Points(Row::new(items.map(|v| v.point()).collect())),
             Ty::Polygon | Ty::Turn | Ty::Segment => Val::Polygons(Rc::new(items.filter_map(|v| if let Val::Polygon(p) = v { Some(p) } else { None }).collect())),
             Ty::Color => Val::Colors(Rc::new(items.filter_map(|v| if let Val::Color(p) = v { Some(*p) } else { None }).collect())),
             Ty::Thing(_) => Val::Things(Rc::new(items.filter_map(|v| if let Val::Thing(d) = v { Some(d) } else { None }).collect())),
-            _ => Val::Nums(Rc::new(items.map(|v| v.num()).collect())),
+            _ => Val::Nums(Row::new(items.map(|v| v.num()).collect())),
         }
     }
 }
 
 impl Data {
+    /// a point in space; None if it is none
+    pub fn space(&self) -> Option<[Num; 3]> {
+        matches!(self, Data::Facts(Thing::Space, _)).then(|| [0, 1, 2].map(|k| self.fact(k)))
+    }
     pub fn is_complex(&self) -> bool {
         matches!(self, Data::Facts(Thing::Complex, _))
     }

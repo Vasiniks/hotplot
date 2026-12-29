@@ -395,7 +395,7 @@ fn polynomial(a: &Ast, list: Name) -> bool {
         a if !has(a) => true,
         Ast::Name(_) => true,
         Ast::Neg(a) => polynomial(a, list),
-        Ast::Op(Op::Add | Op::Sub | Op::Mul | Op::Beside, a, b) => polynomial(a, list) && polynomial(b, list),
+        Ast::Op(Op::Add | Op::Sub | Op::Mul | Op::Cross | Op::Beside, a, b) => polynomial(a, list) && polynomial(b, list),
         Ast::Op(Op::Div, a, b) => polynomial(a, list) && !has(b),
         Ast::Op(Op::Pow, a, b) => polynomial(a, list) && matches!(**b, Ast::Num(n) if n.v() >= 0.0 && n.v().fract() == 0.0),
         _ => false,
@@ -766,7 +766,7 @@ mod tests {
         for c in &all {
             let state = json!({ "graph": { "viewport": { "xmin": -10, "xmax": 10, "ymin": -6.25, "ymax": 6.25 } }, "expressions": { "list": c["list"] } });
             let mut g = Graph::load(&state, (800.0, 500.0)).unwrap();
-            let lines: Vec<Vec<[f64; 2]>> = g.curves(c["item"].as_u64().unwrap() as usize, &mut vec![]).unwrap_or_default().into_iter().flat_map(|d| d.lines).filter(|l| l.len() > 1).collect();
+            let lines: Vec<Vec<[f64; 2]>> = g.curves(c["item"].as_u64().unwrap() as usize, &mut vec![]).unwrap_or_default().iter().flat_map(|d| d.lines.clone()).filter(|l| l.len() > 1).collect();
             let through = c["through"].as_array().unwrap();
             assert_eq!(lines.is_empty(), through.is_empty(), "{}", c["name"]);
             for p in through {

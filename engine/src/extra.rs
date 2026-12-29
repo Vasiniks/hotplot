@@ -1,7 +1,8 @@
 //! Functions that are only looked up when a graph uses them: Desmos's hidden ones (plugin/skills/hotplot/manual/functions.md), statistics, chances, colours.
 //! Each was compared with the real Desmos (tests/formulas.json).
+use crate::row::Row;
 use crate::complex;
-use crate::num::{float, int, ZERO};
+use crate::num::{float, int, Num, ZERO};
 use crate::things::{self, Chance, Spread};
 use crate::value::{Point, Thing, Ty, Val, NO_POINT};
 use std::f64::consts::PI;
@@ -39,6 +40,8 @@ pub fn fits(letter: u8, name: &str, ty: Ty) -> bool {
         b'm' => one == Ty::Thing(Thing::Matrix),
         b'z' => one == Ty::Thing(Thing::Complex),
         b'Z' => ty == Ty::Things(Thing::Complex),
+        b's' => one == Ty::Thing(Thing::Space),
+        b'S' => ty == Ty::Things(Thing::Space),
         b'a' => one == Ty::Thing(Thing::Angle),
         _ => matches!(one, Ty::Thing(t) if things::tells(name, t)),
     }
@@ -68,10 +71,18 @@ fn pairs(v: &[Val]) -> (Vec<f64>, Vec<f64>) {
     list(&v[0]).into_iter().zip(list(&v[1])).unzip()
 }
 fn whole(l: impl Iterator<Item = usize>) -> Y {
-    Ok(Val::Nums(Rc::new(l.map(int).collect())))
+    Ok(Val::Nums(Row::new(l.map(int).collect())))
 }
 fn corners(v: &Val) -> &[Point] {
     if let Val::Polygon(p) = v { p } else { &[] }
+}
+
+fn beside(v: &[Val], f: impl Fn(Num, Num) -> Num) -> Val {
+    let (a, b) = (v[0].space(), v[1].space());
+    Val::of_space([0, 1, 2].map(|k| f(a[k], b[k])))
+}
+fn in_all(l: &Val) -> [Num; 3] {
+    (0..l.len()).map(|i| l.at(i).space()).fold([ZERO; 3], |a, b| [0, 1, 2].map(|k| a[k].add(b[k])))
 }
 
 /// in the polygon or on its outline
@@ -104,6 +115,7 @@ const FIT: Option<Ty> = Some(Ty::Thing(Thing::Fit));
 const INDEP: Option<Ty> = Some(Ty::Thing(Thing::Independence));
 const TONE: Option<Ty> = Some(Ty::Thing(Thing::Tone));
 const Z: Option<Ty> = Some(Ty::Thing(Thing::Complex));
+const SP: Option<Ty> = Some(Ty::Thing(Thing::Space));
 const ZS: Option<Ty> = Some(Ty::Things(Thing::Complex));
 const RANGE: Option<Ty> = Some(Ty::Thing(Thing::Interval));
 
@@ -113,26 +125,26 @@ macro_rules! all {
 const SAME: Option<Ty> = None;
 all! {
     // numbers
-    "hypot" "nn" 2 N |v| y(x(v, 0).hypot(x(v, 1)));
-    "rtxsqpone" "n" 1 N |v| y(x(v, 0).hypot(1.0));
+    "hypot" "nn" 2 N |v| y(crate::js::hypot(x(v, 0), x(v, 1)));
+    "rtxsqpone" "n" 1 N |v| y(crate::js::hypot(x(v, 0), 1.0));
     "rtxsqmone" "n" 1 N |v| { let a = x(v, 0).abs(); y((a - 1.0).sqrt() * (a + 1.0).sqrt()) };
-    "logbase" "nn" 2 N |v| y(if x(v, 1) <= 0.0 { f64::NAN } else { x(v, 0).ln() / x(v, 1).ln() });
+    "logbase" "nn" 2 N |v| y(if x(v, 1) <= 0.0 { f64::NAN } else { crate::js::ln(x(v, 0)) / crate::js::ln(x(v, 1)) });
     "factorial" "n" 1 N |v| Ok(Val::Num(crate::run::un(crate::code::Un::Fact, v[0].num())));
     "polyGamma" "nn" 2 N |v| y(poly_gamma(x(v, 0), x(v, 1)));
     "nCr" "nn" 2 N |v| y(choose(x(v, 0), x(v, 1)));
     "nPr" "nn" 2 N |v| y(fall(x(v, 0), x(v, 1)));
-    "sech" "n" 1 N |v| y(1.0 / x(v, 0).cosh());
-    "csch" "n" 1 N |v| y(1.0 / x(v, 0).sinh());
-    "coth" "n" 1 N |v| y(1.0 / x(v, 0).tanh());
-    "arcsinh" "n" 1 N |v| y(x(v, 0).asinh());
-    "arccosh" "n" 1 N |v| y(x(v, 0).acosh());
-    "arctanh" "n" 1 N |v| y(x(v, 0).atanh());
-    "arcsech" "n" 1 N |v| y((1.0 / x(v, 0)).acosh());
-    "arccsch" "n" 1 N |v| y((1.0 / x(v, 0)).asinh());
-    "arccoth" "n" 1 N |v| y((1.0 / x(v, 0)).atanh());
-    "arcsec" "n" 1 N |v| y((1.0 / x(v, 0)).acos());
-    "arccsc" "n" 1 N |v| y((1.0 / x(v, 0)).asin());
-    "arccot" "n" 1 N |v| y(std::f64::consts::FRAC_PI_2 - x(v, 0).atan());
+    "sech" "n" 1 N |v| y(1.0 / crate::js::cosh(x(v, 0)));
+    "csch" "n" 1 N |v| y(1.0 / crate::js::sinh(x(v, 0)));
+    "coth" "n" 1 N |v| y(1.0 / crate::js::tanh(x(v, 0)));
+    "arcsinh" "n" 1 N |v| y(crate::js::asinh(x(v, 0)));
+    "arccosh" "n" 1 N |v| y(crate::js::acosh(x(v, 0)));
+    "arctanh" "n" 1 N |v| y(crate::js::atanh(x(v, 0)));
+    "arcsech" "n" 1 N |v| y(crate::js::acosh(1.0 / x(v, 0)));
+    "arccsch" "n" 1 N |v| y(crate::js::asinh(1.0 / x(v, 0)));
+    "arccoth" "n" 1 N |v| y(crate::js::atanh(1.0 / x(v, 0)));
+    "arcsec" "n" 1 N |v| y(crate::js::acos(1.0 / x(v, 0)));
+    "arccsc" "n" 1 N |v| y(crate::js::asin(1.0 / x(v, 0)));
+    "arccot" "n" 1 N |v| { let a = x(v, 0); y(if a > 0.0 { crate::js::atan(1.0 / a) } else { std::f64::consts::FRAC_PI_2 - crate::js::atan(a) }) };
     "erf" "n" 1 N |v| y(libm::erf(x(v, 0)));
 
     // lists
@@ -202,7 +214,7 @@ all! {
     "uniformpdf" "nnn" 1 N |v| { let (a, b) = (or(v, 1, 0.0), or(v, 2, 1.0)); y(if a > b { f64::NAN } else if (a..=b).contains(&x(v, 0)) { 1.0 / (b - a) } else { 0.0 }) };
     "uniformcdf" "nnnn" 2 N |v| { let (a, b) = (or(v, 2, 0.0), or(v, 3, 1.0)); let (from, to) = order(x(v, 0), x(v, 1)); y(if a > b { f64::NAN } else { (to.clamp(a, b) - from.clamp(a, b)) / (b - a) }) };
     "invUniform" "nnn" 3 N |v| { let (c, a, b) = (x(v, 0), x(v, 1), x(v, 2)); y(if !(0.0..=1.0).contains(&c) || a > b { f64::NAN } else { a + c * (b - a) }) };
-    "chisqIndependenceExpectedValues" "LL" 2 L |v| { let (r, c) = (list(&v[0]), list(&v[1])); let all: f64 = r.iter().sum(); Ok(Val::Nums(Rc::new(c.iter().flat_map(|c| r.iter().map(move |r| float(r * c / all))).collect()))) };
+    "chisqIndependenceExpectedValues" "LL" 2 L |v| { let (r, c) = (list(&v[0]), list(&v[1])); let all: f64 = r.iter().sum(); Ok(Val::Nums(Row::new(c.iter().flat_map(|c| r.iter().map(move |r| float(r * c / all))).collect()))) };
     "validateSampleCount" "n" 1 N |v| if x(v, 0) >= 0.0 && x(v, 0).is_finite() { Ok(v[0].clone()) } else { Err("Sample size must be a finite, non-negative number.".into()) };
 
     // distributions
@@ -259,7 +271,7 @@ all! {
         if !(1.0..=10_000.0).contains(&count) || l.windows(2).any(|w| (w[1] - w[0] - step).abs() > 1e-9 * step.abs().max(w[1].abs())) {
             return Err("Ranges must be arithmetic sequences.".into());
         }
-        Ok(Val::Nums(Rc::new((0..count as usize).map(|i| float(l[0] + step * i as f64)).collect())))
+        Ok(Val::Nums(Row::new((0..count as usize).map(|i| float(l[0] + step * i as f64)).collect())))
     };
     " contains" "gp" 2 N |v| { let (p, at) = (corners(&v[0]), v[1].point()); Ok(Val::Num(int(holds(p, at[0].v(), at[1].v()) as usize))) };
     // [... for i=L;j=K]
@@ -286,9 +298,28 @@ all! {
     " m/n" "mn" 2 M |v| things::matrices("m/n", v);
     " m^n" "mn" 2 M |v| things::matrices("m^n", v);
     " m*p" "mp" 2 P |v| things::matrices("m*p", v);
+    " m*s" "ms" 2 SP |v| things::matrices("m*s", v);
     " m*g" "mg" 2 G |v| things::matrices("m*g", v);
     " cell" "mnn" 3 N |v| things::matrices("cell", v);
     " part" "mLL" 3 M |v| things::matrices("part", v);
+
+    // points in space
+    " space" "nnn" 3 SP |v| Ok(Val::of_space([0, 1, 2].map(|k| v[k].num())));
+    " s+s" "ss" 2 SP |v| Ok(beside(v, |a, b| a.add(b)));
+    " s-s" "ss" 2 SP |v| Ok(beside(v, |a, b| a.sub(b)));
+    " s*n" "sn" 2 SP |v| Ok(Val::of_space(v[0].space().map(|a| a.mul(v[1].num()))));
+    " s/n" "sn" 2 SP |v| Ok(Val::of_space(v[0].space().map(|a| a.div(v[1].num()))));
+    " s.s" "ss" 2 N |v| { let (a, b) = (v[0].space(), v[1].space()); Ok(Val::Num(a[0].mul(b[0]).add(a[1].mul(b[1])).add(a[2].mul(b[2])))) };
+    " sxs" "ss" 2 SP |v| { let (a, b) = (v[0].space(), v[1].space()); let part = |i: usize, j: usize| a[i].mul(b[j]).sub(a[j].mul(b[i])); Ok(Val::of_space([part(1, 2), part(2, 0), part(0, 1)])) };
+    " cr" "c" 1 N |v| Ok(Val::Num(part_of_colour(&v[0], 0)));
+    " cg" "c" 1 N |v| Ok(Val::Num(part_of_colour(&v[0], 1)));
+    " cb" "c" 1 N |v| Ok(Val::Num(part_of_colour(&v[0], 2)));
+    " sx" "s" 1 N |v| Ok(Val::Num(v[0].space()[0]));
+    " sy" "s" 1 N |v| Ok(Val::Num(v[0].space()[1]));
+    " sz" "s" 1 N |v| Ok(Val::Num(v[0].space()[2]));
+    " snorm" "s" 1 N |v| { let p = v[0].space().map(|a| a.v()); y(p[0].hypot(p[1]).hypot(p[2])) };
+    " stotal" "S" 1 SP |v| Ok(Val::of_space(in_all(&v[0])));
+    " smean" "S" 1 SP |v| { let n = int(v[0].len()); Ok(Val::of_space(in_all(&v[0]).map(|a| a.div(n)))) };
 
     // angles
     " radians" "a" 1 N |v| y(things::degrees(&v[0]).v().to_radians());
@@ -377,6 +408,9 @@ all! {
     // colours
     "okhsv" "nnn" 3 C |v| Ok(color(crate::colour::okhsv(x(v, 0), x(v, 1), x(v, 2))));
     "oklab" "nnn" 3 C |v| Ok(color(crate::colour::oklab(x(v, 0), x(v, 1), x(v, 2))));
+    "okhsv" "s" 1 C |v| { let p = v[0].space().map(|a| a.v()); Ok(color(crate::colour::okhsv(p[0], p[1], p[2]))) };
+    "oklab" "s" 1 C |v| { let p = v[0].space().map(|a| a.v()); Ok(color(crate::colour::oklab(p[0], p[1], p[2]))) };
+    "oklch" "s" 1 C |v| { let p = v[0].space().map(|a| a.v()); let (c, h) = (p[1].max(0.0), p[2].to_radians()); Ok(color(crate::colour::oklab(p[0], c * h.cos(), c * h.sin()))) };
     "oklch" "nnn" 3 C |v| { let (c, h) = (x(v, 1).max(0.0), x(v, 2).to_radians()); Ok(color(crate::colour::oklab(x(v, 0), c * h.cos(), c * h.sin()))) };
 }
 
@@ -544,16 +578,31 @@ pub(crate) fn squares(z: f64, k: f64) -> f64 {
 pub(crate) fn nearest(x: f64) -> f64 {
     (x + 0.5).floor()
 }
+/// C.r, C.g, C.b
+fn part_of_colour(c: &Val, k: usize) -> Num {
+    if let Val::Color(c) = c { c[k] } else { crate::num::NAN }
+}
 fn choose(n: f64, k: f64) -> f64 {
+    if n.is_infinite() {
+        return f64::NAN;
+    }
     let whole = k.fract() == 0.0;
     if whole && k < 0.0 {
         // as in Pascal's triangle, continued upwards
         return if n.fract() == 0.0 && n < 0.0 && k <= n { (if (n - k) % 2.0 == 0.0 { 1.0 } else { -1.0 }) * choose(-k - 1.0, n - k) } else { 0.0 };
     }
+    if whole && n.fract() == 0.0 && n >= k && k.min(n - k) < 1e6 {
+        // every step is a whole number, and exact up to 2^53
+        let k = k.min(n - k);
+        return (1..=k as u64).fold(1.0, |s, i| s * (n - k + i as f64) / i as f64);
+    }
     let y = fall(n, k) / libm::tgamma(k + 1.0);
     if whole && k < 1e6 && !y.is_finite() { (0..k as u64).fold(1.0, |s, i| s * (n - i as f64) / (i as f64 + 1.0)) } else { y }
 }
 fn fall(n: f64, k: f64) -> f64 {
+    if n.is_infinite() {
+        return f64::NAN;
+    }
     if n < 0.0 && n.fract() == 0.0 && k <= n {
         return f64::INFINITY;
     }
@@ -712,13 +761,36 @@ fn poly_gamma(n: f64, x: f64) -> f64 {
 
 // ---------------------------------------------------------------- integrals
 
-const PLACES: [f64; 8] = [0.991455371120812639206854697526329, 0.949107912342758524526189684047851, 0.864864423359769072789712788640926, 0.741531185599394439863864773280788,
-    0.586087235467691130294144691693013, 0.405845151377397166906606412076961, 0.207784955007898467600689403773245, 0.0];
-const FINE: [f64; 8] = [0.022935322010529224963732008058970, 0.063092092629978553290700663189204, 0.104790010322250183839876322541518, 0.140653259715525918745189590510238,
-    0.169004726639267902826583426598550, 0.190350578064785409913256402421014, 0.204432940075298892414161999234649, 0.209482141084727828012999174891714];
-const COARSE: [f64; 4] = [0.129484966168869693270611432679082, 0.279705391489276667901467771423780, 0.381830050505118944950369775488975, 0.417959183673469387755102040816327];
+/// from one place to the next, in the t of x = tanh(pi / 2 sinh(t))
+const STEP: f64 = 0.09856311095410077;
+/// how far a place is from the end of [-1, 1], and its weight
+fn places() -> &'static [(f64, f64); 33] {
+    static ALL: std::sync::OnceLock<[(f64, f64); 33]> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| std::array::from_fn(|k| {
+        let t = k as f64 * STEP;
+        let u = PI / 2.0 * t.sinh();
+        (2.0 / (1.0 + (2.0 * u).exp()), STEP * PI / 2.0 * t.cosh() / u.cosh().powi(2))
+    }))
+}
+/// a part of the way
+struct Part {
+    a: f64,
+    b: f64,
+    area: f64,
+    /// how far off the area may be, and whether that is near enough
+    off: f64,
+    good: bool,
+    /// the length on which f has no value
+    lost: f64,
+    /// f grows at an end as fast as 1/x or faster: no area
+    endless: bool,
+}
 
-/// The area under f, by Gauss and Kronrod, halving where it isn't exact yet. Desmos has a method of its own: the last digits differ.
+/// The area under f with 65 places that crowd at both ends ("tanh-sinh"), so that an end where f has no value or grows without end does no harm.
+/// Sums over each second and each fourth place tell how fast it comes near, and so how far off it still is. Where that is too much the worst
+/// part is halved. Found out by asking Desmos for the integrals of small steps: places, weights and limits are the same, also when the answer is
+/// "undefined": f without a value on more than 2^-26 of the way, or growing faster than about x^-0.963 at an end. Desmos gives up after 30
+/// halvings (the sine from 0 to 1000 is -26.99 there); here it goes on.
 pub fn integral(a: f64, b: f64, f: &mut dyn FnMut(f64) -> f64) -> f64 {
     if a.is_nan() || b.is_nan() {
         return f64::NAN;
@@ -736,46 +808,79 @@ pub fn integral(a: f64, b: f64, f: &mut dyn FnMut(f64) -> f64) -> f64 {
         return integral(-b, f64::INFINITY, &mut |x| f(-x));
     }
     if b.is_infinite() {
+        // the same height for ever
+        let far = [1e3, 1e10, 1e100, 1e200].map(|x| f(x));
+        if far[0].is_finite() && far[0] != 0.0 && far.iter().all(|y| *y == far[0]) {
+            return far[0] * f64::INFINITY;
+        }
         // x = a + (1 - s) / s: the far end comes to 0, where numbers are finest
         return integral(0.0, 1.0, &mut |s| f(a + (1.0 - s) / s) / s / s);
     }
-    let mut piece = |a: f64, b: f64| {
-        let (m, h) = ((a + b) / 2.0, (b - a) / 2.0);
-        let (mut fine, mut coarse) = (0.0, 0.0);
-        for i in 0..8 {
-            let y = if i == 7 { f(m) } else { f(m - h * PLACES[i]) + f(m + h * PLACES[i]) };
-            fine += FINE[i] * y;
-            if i % 2 == 1 {
-                coarse += COARSE[i / 2] * y;
+    let whole = b - a;
+    let mut part = |a: f64, b: f64| -> Part {
+        let (h, m) = ((b - a) / 2.0, (a + b) / 2.0);
+        let middle = f(m);
+        let hole = !middle.is_finite();
+        let middle = if hole { 0.0 } else { middle };
+        let mut lost = 0.0;
+        let mut at = |x: f64, weight: f64| {
+            let y = f(x);
+            if y.is_finite() { y } else { lost += weight * h; 0.0 }
+        };
+        let mut most = 0f64;
+        let mut sums = [1.0, 2.0, 4.0].map(|s| s * places()[0].1 * middle);
+        let mut ends = [[0f64; 2]; 2];
+        for (k, (away, weight)) in places().iter().enumerate().skip(1) {
+            if k == 32 && most == 0.0 && middle == 0.0 {
+                break;
+            }
+            let y = [at(a + h * away, *weight), at(b - h * away, *weight)];
+            most = most.max(y[0].abs()).max(y[1].abs());
+            if k == 20 || k == 24 {
+                ends[k / 4 - 5] = y.map(f64::abs);
+            }
+            for (i, s) in [1usize, 2, 4].into_iter().enumerate() {
+                if k % s == 0 {
+                    sums[i] += s as f64 * weight * (y[0] + y[1]);
+                }
             }
         }
-        (fine * h, ((fine - coarse) * h).abs())
+        let [area, half, quarter] = sums.map(|s| s * h);
+        let (last, before) = ((area - half).abs(), (half - quarter).abs());
+        let off = if before == 0.0 { last / 4.0 } else { last * (last / before).powi(2) };
+        let nearer = (places()[20].0 / places()[24].0).ln();
+        let endless = (0..2).any(|i| ends[0][i] > 0.0 && (ends[1][i] / ends[0][i]).ln() / nearer > 0.9635);
+        // no value in the middle: only what cancels to nothing (1/x from -1 to 1) may stay whole
+        if hole && (area != 0.0 || b - a < whole) {
+            return Part { a, b, area, off: f64::INFINITY, good: false, lost: lost + places()[0].1 * h, endless };
+        }
+        Part { a, b, area, off, good: off <= 2f64.powi(-49) * (1.81708 * most * (b - a)).max(1.0), lost, endless }
     };
-    let (whole, off) = piece(a, b);
-    let mut open = vec![(a, b, whole, off)];
-    let (mut sum, mut count) = (0.0, 0);
-    let mut size = whole.abs();
-    while let Some((a, b, y, off)) = open.pop() {
-        if !y.is_finite() {
-            return f64::NAN;
-        }
-        let m = (a + b) / 2.0;
-        if (m <= a || m >= b) && off > 1e-9 * size {
-            return f64::NAN;
-        }
-        if off <= 1e-14 * size.max(1e-300) || off <= 1e-15 * y.abs() || m <= a || m >= b {
-            sum += y;
+    let mut open = vec![part(a, b)];
+    let mut done: Vec<Part> = vec![];
+    let mut poles = vec![];
+    for _ in 0..4000 {
+        let Some(k) = (0..open.len()).filter(|&k| !open[k].good).max_by(|&i, &j| open[i].off.total_cmp(&open[j].off)) else { break };
+        let p = open.swap_remove(k);
+        let m = (p.a + p.b) / 2.0;
+        if m <= p.a || m >= p.b || p.b - p.a < whole * 2f64.powi(-60) {
+            // a place inside where f grows without end: as fast as 1/x beside it?
+            poles.push(m);
+            done.push(p);
             continue;
         }
-        count += 1;
-        if count > 4000 {
-            return if off < 1e-7 * size.max(1.0) { sum + y + open.iter().map(|o| o.2).sum::<f64>() } else { f64::NAN };
-        }
-        for (a, b) in [(a, m), (m, b)] {
-            let (y, off) = piece(a, b);
-            size = size.max(y.abs());
-            open.push((a, b, y, off));
+        for p in [part(p.a, m), part(m, p.b)] {
+            if p.good { done.push(p) } else { open.push(p) }
         }
     }
-    sum
+    done.extend(open);
+    let pole = poles.iter().any(|m| [-1.0, 1.0].iter().any(|side| {
+        let y = [20, 30].map(|k| f(m + side * whole * 2f64.powi(-k)).abs());
+        y[0] > 0.0 && (y[1] / y[0]).log2() / 10.0 > 0.9635
+    }));
+    if pole || done.iter().any(|p| p.endless) || done.iter().map(|p| p.lost).sum::<f64>() > whole * 2f64.powi(-26) {
+        return f64::NAN;
+    }
+    done.sort_by(|a, b| a.a.total_cmp(&b.a));
+    done.iter().map(|p| p.area).sum()
 }

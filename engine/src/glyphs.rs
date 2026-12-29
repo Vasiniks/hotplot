@@ -49,6 +49,8 @@ pub enum Ink {
     Shadow { w: f32, h: f32, r: f32, blur: f32 },
     /// a small picture in a circle, by its number in `thumbs`; its middle is the place
     Thumb { which: u16, size: f32 },
+    /// the same in a square with round corners, by its upper left one
+    Tile { which: u16, size: f32 },
     /// drawn as wide and high as asked for; its upper left corner is the place (that of an integral: its foot)
     Stretched { shape: Shape, w: f32, h: f32 },
     /// What comes after it is cut to this width from the place on, and fades out over so much at its sides.
@@ -348,7 +350,9 @@ impl Glyphs {
         }
         let (size, part, tall) = (key.size as f32 / 4.0, key.part as f32 / 4.0, key.tall as f32 / 64.0);
         let drawn = if key.font == ICONS {
-            let mut d = icons::draw(key.glyph, size, key.tall - 64);
+            // (a part of a pixel to the right and lower)
+            let by = if key.part >= 2 { [(key.part - 2) % 4, (key.part - 2) / 4].map(|v| v as f32 / 4.0) } else { [0.0; 2] };
+            let mut d = icons::draw(key.glyph, size, key.tall - 64, by);
             if let (1, Some((off, wide, pixels))) = (key.part, &mut d) {
                 let (r, middle) = (size * 14.5 / 35.0, size / 2.0);
                 for (k, p) in pixels.chunks_exact_mut(4).enumerate() {
@@ -365,7 +369,7 @@ impl Glyphs {
         } else if key.font == SHADOWS {
             boxes::shadow(size, key.tall as f32 / 4.0)
         } else if key.font == THUMBS {
-            self.thumbs.get(key.glyph as usize).and_then(|(w, h, p)| boxes::thumb(*w, *h, p, size))
+            self.thumbs.get(key.glyph as usize).and_then(|(w, h, p)| boxes::thumb(*w, *h, p, size, part * 4.0))
         } else {
             let f = font(key.font)?;
             let s = size / f.units_per_em().unwrap_or(1000.0);
@@ -413,11 +417,13 @@ impl Glyphs {
                     continue;
                 }
                 Ink::Stretched { shape, w, h } => {
-                    let ((px, part), (py, down)) = (quarter(mx), if shape == Shape::Integral { (my.round(), 0) } else { quarter(my) });
+                    // (a browser draws such a picture from the nearest pixel on)
+                    let ((px, part), (py, down)) = if shape == Shape::Integral { (quarter(mx), (my.round(), 0)) } else { ((mx.round(), 0), (my.round(), 0)) };
                     (Key { font: SHAPES, glyph: shape as u16 | down << 6, size: (w * s * 4.0).round() as u16, part: part as u8, tall: (h * s * 4.0).round() as u16 }, px, py)
                 }
                 Ink::Box { w, h } => {
-                    let side = |a: f32, l: f32| { let from = a.round(); (from, (a + l).round().max(from + 1.0)) };
+                    // a line of one pixel is whole pixels of the screen, never more than asked for
+                    let side = |a: f32, l: f32| if l == s { let from = a.round(); (from, from + s.floor().max(1.0)) } else { let from = a.round(); (from, (a + l).round().max(from + 1.0)) };
                     let ((x0, x1), (y0, y1)) = (side(mx, w * s), side(my, h * s));
                     quad(out, [x0, y0, x1, y1], [1.0, 1.0, 2.0, 2.0], m.color);
                     if let Some(i) = &within {
@@ -436,6 +442,10 @@ impl Glyphs {
                 Ink::Thumb { which, size } => {
                     let size = (size * s).round();
                     (Key { font: THUMBS, glyph: which, size: (size * 4.0) as u16, part: 0, tall: 64 }, (mx - size / 2.0).round(), (my - size / 2.0).round())
+                }
+                Ink::Tile { which, size } => {
+                    let side = (size * s).round();
+                    (Key { font: THUMBS, glyph: which, size: (side * 4.0) as u16, part: (10.0 * s) as u8, tall: 64 }, mx.round(), my.round())
                 }
                 Ink::Letter { face, c, size, tall } => {
                     let (font, glyph, _) = find(face, c);
@@ -457,8 +467,14 @@ impl Glyphs {
                     (Key { font: ICONS, glyph: icon as u16, size: (size * 4.0) as u16, part: 0, tall: 64 + by % 360 }, (mx - size / 2.0).round(), (my - size / 2.0).round())
                 }
                 Ink::Sign { icon, size } => {
-                    let size = (size * s).round();
-                    (Key { font: ICONS, glyph: icon as u16, size: (size * 4.0) as u16, part: 0, tall: 64 }, (mx - size / 2.0).round(), (my - size / 2.0).round())
+                    // in Desmos signs are the letters of a font that goes up 15/16 of its size: a browser puts the foot of a line on a whole pixel, and across to a quarter of one
+                    let size = size * s;
+                    let (up, down) = ((0.9375 * size).round(), (0.0625 * size).round());
+                    // (one that stands alone has a line as high as its size around it, which begins at a whole pixel above; the others stand in a line of letters)
+                    let above = (size - up - down) / 2.0;
+                    let foot = (my - size / 2.0 + if icon.in_a_line() { above } else { above.floor() } + up + 0.001).round();
+                    let ((px, right), (py, lower)) = (quarter(mx - size / 2.0), quarter(foot - 0.9375 * size));
+                    (Key { font: ICONS, glyph: icon as u16, size: (size * 4.0).round() as u16, part: 2 + (right + 4 * lower) as u8, tall: 64 }, px, py)
                 }
             };
             let Some(c) = self.cell(key) else { continue };

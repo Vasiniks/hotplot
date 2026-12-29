@@ -9,6 +9,31 @@ pub fn in_braces(text: &str, with_index: bool, f: &mut dyn FnMut(&str) -> Option
     }
 }
 
+/// `${` and `$\\{` in a formula of Desmos, where `${name}` is a name: one backslash more, and (`from_braces`) one less
+pub fn to_braces(text: &str) -> String {
+    between_braces(text, |slashes| format!("$\\{slashes}{{"))
+}
+
+pub fn from_braces(text: &str) -> String {
+    between_braces(text, |slashes| format!("${}{{", slashes.strip_prefix('\\').unwrap_or(slashes)))
+}
+
+fn between_braces(text: &str, f: impl Fn(&str) -> String) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(at) = rest.find('$') {
+        out += &rest[..at];
+        rest = &rest[at + 1..];
+        let after = rest.trim_start_matches('\\');
+        if let Some(end) = after.strip_prefix('{') {
+            out += &f(&rest[..rest.len() - after.len()]);
+            rest = end;
+        } else {
+            out.push('$');
+        }
+    }
+    out + rest
+}
+
 /// `in_braces` with an f that can fail
 pub fn try_in_braces<E>(text: &str, with_index: bool, f: &mut dyn FnMut(&str) -> Result<Option<String>, E>) -> Result<String, E> {
     let (mut out, mut rest) = (String::new(), text);

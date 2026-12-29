@@ -44,8 +44,8 @@ class Locals:
         self.taken, self.given, self.numbers = {*taken, "e"}, {}, {}
 
     def __call__(self, key, name):
-        if name in ("x", "y", "t"):
-            return name
+        if name in ("x", "y", "t", "theta"):
+            return "θ" if name == "theta" else name
         if key not in self.given:
             g = desmos(name)
             while g in self.taken:
@@ -64,6 +64,8 @@ def guess(old):
 
 def guess_local(old):
     """the same for a parameter or loop name, without the number Locals gave it: s_{lot12} -> slot"""
+    if old == "θ":
+        return "theta"
     return guess(re.sub(r"(?<=[A-Za-z])\d+(?=\}$)", "", old) if old[0].islower() else old)
 
 

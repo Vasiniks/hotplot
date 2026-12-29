@@ -18,28 +18,35 @@ from .check import both_ways, check, overwritten, rings, slow
 from .formula import normal, read, show
 from .fragile import FRAGILE
 from .functions import about
-from .graphs import FORMULAS, Kinds, save, spots
+from .graphs import FORMULAS, MOVES, Kinds, save, spots
 from .groups import apart, doings, joined
 from .names import Locals, desmos
-from .parts import put_in_place
+from .parts import NAMED, put_in_place
+from .parts import walk as within
 from .project import Project, data_address
 from .rename import rename
-from .short import expand_all, writes
+from .short import ONE, expand_all, writes
 from .steps import Cannot, late, merged, nested
-from .tree import Held, children, each_formula, is_action, names_in, over
+from .tree import Held, bound_in, children, curve_of, each_formula, is_action, names_in, over, transposed
 from .tree import rename as rename_tree
 
 FIELD_OF = {"color": "colorLatex", "hideFromStudents": "secret", "showInFront": "inFrontOfEverything"}                            # the property of the source that Desmos calls otherwise
 WORD = re.compile(r"\$\[([A-Za-z][A-Za-z0-9]*)\]|\$([A-Za-z][A-Za-z0-9]*)")            # names in notes
 IN_LABEL = re.compile(rf"\$\{{([{LETTER}][A-Za-z0-9]*)\}}")                                 # names in labels and in json
+ESCAPED = re.compile(r"\$\\(\\*)\{")                            # $\{ in json is ${ itself, and $\\{ is $\{
+LOOPS = ("LOOP_FORWARD_REVERSE", "LOOP_FORWARD", "PLAY_ONCE", "PLAY_INDEFINITELY")
 LOOK = ("color", "pointSize", "lineWidth", "pointStyle", "lineStyle", "fill")
 FREE = set("exytr")                                           # letters that mean something to Desmos by themselves
 
 
+def is_complex(rest):
+    """does a graph calculate with complex numbers? Then i is their unit everywhere"""
+    return bool(((rest or {}).get("graph") or {}).get("complex"))
+
+
 def bound(x):
-    """the names of the loops, steps and `with` in a formula"""
-    out = {n for n, _ in x[2]} if x[0] in ("for", "with") else set()
-    return out.union(*map(bound, children(x)))
+    """the names of the loops, steps, `with` and curves in a formula"""
+    return {n for _, n in bound_in(x)}
 
 
 def products(x, values):
@@ -63,18 +70,25 @@ def products(x, values):
     return go(x)
 
 
-def unseen(decls):
+def unseen(decls, names):
     """notes: a look for something that isn't shown, and the old way to say that it is"""
     out = [f"{d['file']}:{d['line']}: {d['name']} has a {k}, but isn't shown: `show: yes` under it shows it" for d in decls
            if d["kind"] == "define" and not d.get("shown") and "label" not in d["fields"] for k in LOOK if k in d["fields"]]
     out += [f"{d['file']}:{d['line']}: Desmos ignores the click of a point that can be dragged: leave out dragMode" for d in decls
             if d["kind"] in ("define", "draw") and "click" in d["fields"] and d["body"][0] == "group" and d["fields"].get("dragMode", "NONE") != "NONE"]
+    for d in (d for d in decls if "fields" in d):
+        if "click" in d["fields"] and "description" in d["fields"]:
+            out.append(f"{d['file']}:{d['line']}: a screen reader says the clickDescription of what can be clicked, not its description")
+        for n in re.findall(r"\$\{([^{}]*)\}", d["fields"]["label"]) if isinstance(d["fields"].get("label"), str) else ():
+            if n.replace("_", "") not in names and not re.fullmatch(r"(\\[A-Za-z]+|\w)(_[A-Za-z0-9]+)?", n):  # m_up is a name as Desmos has it
+                out.append(f"{d['file']}:{d['line']}: ${{{n}}} in a label takes the name of a number: this is shown as it is written")
     return out + [f"{d['file']}:{d['line']}: instead of `draw`, write `show: yes` under the name (Tidy up does it)" for d in decls if d.get("old")][:1]
 
 
 def lost(decls):
     """what compiles, but can't be meant: a formula with x or y in it is a curve and no value, and yes is no place in a list"""
     out = [told(d, f"{n or 'a yes/no value'} stands in list[ ] as a place, 1 or 0. To pick those that are yes, write list[{n or '...'} == 1]") for d in decls for n in d.get("yesPlaces", ())]
+    out += [told(d, m) for d, m, wrong in matrices(decls) if wrong]
     known = {d["name"] for d in decls if d["kind"] == "define"}
     for d in decls:
         if d["kind"] != "define" or not named(d) or d.get("params") is not None or not isinstance(d.get("body"), tuple) or d["body"][0] == "latex":
@@ -84,6 +98,67 @@ def lost(decls):
             n, own = free[0], d.get("own") or d["name"]
             out.append(told(d, f"{own} has no value: nothing defines r" if n == "r" else f"{own} has no value of its own: with {n} in it, it is a curve. For a curve write y = ... without a name, for a function fcn {own}({n}) = ..."))
     return once(out)
+
+
+MOST, BY_HAND = 32, 9                                         # so many rows or columns a matrix can have in Desmos (API v1.13), and so many Desmos's own handle gives it
+
+
+def matrices(decls):
+    """[(declaration, what is odd about a matrix in it, does Desmos refuse it)]"""
+    those = [d for d in decls if d["kind"] in ("define", "action", "draw") and isinstance(d.get("body"), tuple)]
+    kinds = Kinds({d["name"]: d["body"] for d in those if named(d)}, {d["name"]: d.get("params") for d in those if named(d)})
+    out = []
+
+    def size(x):
+        """(rows, columns) where they can be seen, else (0, 0)"""
+        if x[0] == "matrix":
+            return (len(x[1]), max(map(len, x[1]))) if all(kinds.kind(y) == "number" for y in children(x)) else (0, 0)      # not of blocks
+        ends = [v[1][0][1:] if v[0] == "list" and len(v[1]) == 1 and v[1][0][0] == "range" else () for _, v in x[1][2]]
+        return tuple(int(e[1][1]) if len(e) == 2 and e[0] == ONE and e[1] and e[1][0] == "num" and e[1][1].isdigit() else 0 for e in ends)
+
+    def look(x, d, own):
+        k = x[0]
+        if k in ("matrix", "grid"):
+            a, b = size(x)
+            if max(a, b) > MOST:
+                out.append((d, f"a matrix of {a} by {b}: Desmos takes no more than {MOST} rows or columns", True))
+            elif max(a, b) > BY_HAND:
+                out.append((d, f"a matrix of {a} by {b} works, and its cells can be edited in Desmos, but by hand nobody can make one of this size there: Desmos's own handle ends at {BY_HAND} by {BY_HAND}", False))
+        if k == "list" and len(x[1]) > 1 and all(y[0] == "list" for y in x[1]):
+            out.append((d, "Desmos has no lists of lists. A matrix has ; between its rows: [1, 2; 3, 4]", True))
+        if k == "at" and not (x[2] and x[2][0][0] == "cell") and not own & set(names_in(x[1])) and not kinds.unsure(x[1]) and kinds.kind(x[1]) == "matrix" and not kinds.many(x[1]):
+            s = syntax.show(x[1])
+            out.append((d, f"{s if len(s) < 40 else 'this'} is a matrix: one cell of it is {s if len(s) < 40 else 'matrix'}[row; column], a row [row;], a column [; column]", True))
+        if k == "call" and x[1] == "\\inverse" and len(x[2]) == 1 and not own & set(names_in(x[2][0])) and kinds.kind(x[2][0]) == "matrix":
+            out.append((d, "inverse is for turns and stretches (rotation, dilation). Of a matrix write A^(-1)", True))
+        own = own | {n for n, _ in x[2]} if k in ("for", "with") else own
+        for y in children(x):
+            look(y, d, own)
+        return x
+    for d in decls:
+        each_formula(d, lambda x, d=d: look(x, d, set(d.get("params") or ())))
+    return out
+
+
+def called_curves(decls):
+    """notes: y(3) beside a curve y(t) = 2 * t"""
+    those = {d["body"][1][0][1] for d in decls if d["kind"] == "draw" and isinstance(d.get("body"), tuple) and curve_of(unbound(d["body"]))}
+    out = []
+
+    def look(x, d, first=False):
+        if x[0] == "call" and x[1] in those and not first:
+            s = syntax.show(x)
+            out.append(told(d, f"{s} is {x[1]} times what stands in the brackets: Desmos draws the curve {x[1]}(...) = ..., but no formula can call it. Write a function (fcn height(t) = ...) and draw that"))
+        for n, y in enumerate(children(x)):
+            look(y, d, bool(curve_of(x)) and n == 0)
+        return x
+    for d in decls if those else ():
+        each_formula(d, lambda x, d=d: look(x, d))
+    return once(out)
+
+
+def unbound(x):
+    return unbound(x[1]) if x[0] in ("for", "with") else x
 
 
 INSTEAD = {"circle": "write (x - 1)^2 + (y - 2)^2 = 9", "triangle": "write polygon(P, Q, R)", **dict.fromkeys(("segment", "line", "vector"), "write \"side\": [P, Q] with `lines: yes` under it")}
@@ -155,6 +230,35 @@ def written_in(x):
     return out.union(*map(written_in, children(x)))
 
 
+def given_back(items):
+    """rank(3) is Desmos's rank, unless the program itself calls something so: a definition, a parameter, a name of a loop"""
+    def names(ds):
+        return {n for d in within(ds) for n in [d.get("name")] * (d["kind"] in NAMED and not d.get("nameless")) + list(d.get("defines", ()))}
+
+    def go(x, own):
+        k = x[0]
+        if k in ("for", "with"):
+            return (k, go(x[1], own | {n for n, _ in x[2]}), [(n, go(v, own)) for n, v in x[2]])
+        x = over(x, lambda y: go(y, own))
+        return type(x)((k, x[1][1:], x[2])) if k == "call" and x[1][0] == "\\" and x[1][1:] in own and x[1][1:] in syntax.YIELDS else x
+
+    def all_of(ds, own):
+        for d in within(ds):
+            mine = own | set(d["params"] if d["kind"] != "part" else ()) if d.get("params") else own
+            f = lambda x: x and go(x, mine)  # noqa: E731, B023
+            each_formula(d, f)
+            if d["kind"] == "part":
+                d["params"] = [(n, f(v)) for n, v in d["params"]]
+                all_of(d["items"], own | names(d["items"]) | {n for n, _ in d["params"]})
+            if "args" in d:
+                d["args"] = [(n, f(v)) for n, v in d["args"]]
+            if "steps" in d:
+                d["steps"] = [(f(w), f(b)) for w, b in d["steps"]]
+            if d.get("repeat"):
+                d["repeat"] = f(d["repeat"])
+    all_of(items, names(items))
+
+
 def load(project):
     """every declaration of the source in order (d["home"]: its folder or None); the ticker or None; graph.json; its parts (parts.py)"""
     decls, tickers = [], []
@@ -190,6 +294,7 @@ def load(project):
         items = file("main.plot", "project")
         loops = sorted({(d["file"], n) for d in items for n in d.get("loops", ())})
         words = sorted({(d["file"], n, w) for d in items for n, w in d.get("words", ())})
+        given_back(items)
         items, parts = put_in_place(items)
         parts.loops, parts.words = loops, words
         walk([y for d in items for y in apart(d)], None)
@@ -207,6 +312,9 @@ def load(project):
         c = d.get("fields", {}).get("color")
         if c and c[0] == "name" and c[1] in syntax.COLORS and c[1] not in defined:
             d["fields"]["color"] = syntax.COLORS[c[1]]
+    if "T" not in defined:                                    # A^T
+        for d in decls + tickers:
+            each_formula(d, lambda x, own=frozenset(d.get("params") or ()): transposed(x, defined, own))
     words = syntax.COLORS.keys() - defined
 
     def paint(x, own):                                        # and inside a formula, too: if hot then red else blue
@@ -246,8 +354,10 @@ def load(project):
 class Builder:
     """declarations -> items of the graph, with the names and ids memory.json has for them"""
 
-    def __init__(self, project, decls, memory):
+    def __init__(self, project, decls, memory, rest=None):
         self.project, self.memory, self.decls = project, memory, decls
+        self.complex = is_complex(rest)
+        self.free = FREE | {"i"} if self.complex else FREE
         self.was = {x["key"]: x for x in memory["items"] if "key" in x}
         self.names, self.locals = {}, {}
         for d in decls:
@@ -255,7 +365,7 @@ class Builder:
                 self.names[n] = memory["names"].get(n) or desmos(n)
         self.fns = {self.names[d["name"]] for d in decls if d.get("params") is not None}
         self.count, self.ids = {}, {}
-        self.local = Locals({*self.names.values(), *(old for own in memory["locals"].values() for old in own.values())})
+        self.local = Locals({*self.names.values(), *(self.free - FREE), *(old for own in memory["locals"].values() for old in own.values())})
 
     def key(self, d):
         """what memory.json knows a declaration by"""
@@ -291,7 +401,7 @@ class Builder:
                 return mine[n]
             if n in self.names:
                 return self.names[n]
-            if n in FREE:
+            if n in self.free:
                 return n
             used[n] = self.local((key, n), n)
             return used[n]
@@ -315,8 +425,23 @@ class Builder:
         """json from the source: ${name} in its formulas"""
         where = json.loads(json.dumps(where))
         for d, k in spots(where):
-            d[k] = IN_LABEL.sub(lambda m: f(m.group(1)), d[k])
+            d[k] = ESCAPED.sub(r"$\1{", IN_LABEL.sub(lambda m: f(m.group(1)), d[k]))
         return where
+
+    def moving(self, x, v, f, at):
+        """how a slider moves, as Desmos has it; None: as it is in the beginning"""
+        if x in ("playing", "reversed"):
+            if v not in (("json", True), ("json", False)):
+                raise Refused(f"{at}: {x} is yes or no")
+            return (-1 if x == "reversed" else True) if v[1] else None
+        if x == "loopMode":
+            if v not in LOOPS:
+                raise Refused(f"{at}: loopMode is one of {', '.join(LOOPS)}, in quotes")
+            return v
+        if isinstance(v, str) or v[0] == "json":
+            raise Refused(f"{at}: period is a number: so many milliseconds from one end to the other")
+        t = show(rename_tree(v, f))
+        return t if not re.fullmatch(r"[0-9]*\.?[0-9]+", t) else float(t) if "." in t else int(t)
 
     def item(self, d, key):
         k, w, f = d["kind"], self.was.get(key, {}), self.old(key)
@@ -347,7 +472,7 @@ class Builder:
                 if isinstance(v, str) or v[0] != "json" or v[1] not in (True, False, None):
                     raise Refused(f"{at}: inert is yes or no")
                 v = v[1]
-                if v is not None:
+                if v or v is False and "disableGraphInteractions" in w.get("order", "").split(","):
                     e["disableGraphInteractions"] = v
         else:
             head = self.names[d["name"]] if named(d) else ""
@@ -363,6 +488,9 @@ class Builder:
                     if not endless:
                         s[x] = show(rename_tree(v, f))
                 e["slider"] = {a: s[a] for a in ("hardMin", "hardMax", "min", "max", "step") if a in s}
+            moves = {MOVES[x]: self.moving(x, fields.pop(x), f, at) for x in MOVES if x in fields}
+            if moves or "slider" in w:                        # a drawing, too: Desmos keeps what a row was before y = x was typed over it
+                e["slider"] = {**w.get("slider", {}), **e.get("slider", {}), **{a: b for a, b in moves.items() if b is not None}}
             if named(d) and not d.get("shown") and w.get("hidden", True) or "hidden" in w and w["hidden"]:
                 e["hidden"] = True
             if "label" in fields and "showLabel" not in fields:
@@ -371,6 +499,8 @@ class Builder:
             if k in ("define", "draw") and d["body"][0] == "group" and "dragMode" not in fields and "order" not in w:
                 e["dragMode"] = "NONE"                        # Desmos lets a point written as (a, b) be dragged, and then ignores its click
             e["clickableInfo"] = {"enabled": True, "latex": show(rename_tree(fields.pop("click"), f))}
+        if "clickDescription" in fields and isinstance(fields["clickDescription"], str):
+            e.setdefault("clickableInfo", {"enabled": True})["description"] = fields.pop("clickDescription")
         for x, into in (("clickOptions", "clickableInfo"), ("sliderOptions", "slider")):
             if x in fields:
                 v = fields.pop(x)
@@ -384,6 +514,8 @@ class Builder:
                 e[x] = self.label(v) if x == "label" else v
             elif v[0] == "json":
                 e[x] = self.inside({x: v[1]}, f)[x]
+            elif x in syntax.RANGES and v[0] == "list" and len(v[1]) == 2:
+                e[x] = {end: show(rename_tree(y, f)) for end, y in zip(("min", "max"), v[1])}
             elif x in FORMULAS:
                 e[x] = show(rename_tree(v, f))
             else:
@@ -466,9 +598,12 @@ class Builder:
             t = {**({} if "ticker" in rest else {"playing": True, "open": True}), **t}
             every = ticker["fields"].get("minStep", ("num", "0"))
             made = {"handlerLatex": show(rename_tree(ticker["body"], f)), "minStepLatex": show(rename_tree(every, f))}
-            for k, v in self.memory["spelling"].get("ticker", {}).items():
-                if show(read(v, self.fns)) == made[k]:
+            spelled = self.memory["spelling"].get("ticker", {})
+            for k, v in spelled.items():
+                if show(read(v or "0", self.fns)) == made[k]:
                     made[k] = v
+            if spelled and "minStepLatex" not in spelled and made["minStepLatex"] == "0":
+                made.pop("minStepLatex")                      # Desmos leaves it out, too
             t = {**made, **t}
         state["expressions"] = for_desmos({"list": out, **({"ticker": t} if t else {})})
         return state, order
@@ -669,7 +804,7 @@ def compile_(project, memory=None):
     long = [told(d, "this formula is too long: give its parts names of their own, or use sum") for d in decls + ([ticker] if ticker else []) if too_deep(d)]
     if long:
         raise SystemExit("\n".join(long))
-    b = Builder(project, decls, memory)
+    b = Builder(project, decls, memory, rest)
     b.parts, b.loops, b.old_words = parts, parts.loops, parts.words
     b.folder_ids = {x["id"]: x for x in memory["items"] if x.get("key", "").startswith("folder:")}
     new_names = project.set["graphNames"] == "source"
@@ -693,7 +828,7 @@ def compile_(project, memory=None):
         for d in every:
             one_with(d)
     b.slow = [] if bad else slow(every)
-    b.notes = [] if bad else overwritten(every) + unseen(b.decls) + lost(b.decls) + geometry(b.decls) + once(
+    b.notes = [] if bad else overwritten(every) + unseen(b.decls, b.names) + lost(b.decls) + once([told(d, m) for d, m, wrong in matrices(b.decls) if not wrong]) + geometry(b.decls) + called_curves(b.decls) + once(
         told(d, f"{d.get('own') or d.get('name') or 'this'} sets {n} in two `if`s after each other. If both hold at once, Desmos refuses the whole action and says nothing: `else if` makes sure that only one does")
         for d, n in both)
     b.notes += [] if bad else parts.notes()
@@ -703,7 +838,7 @@ def compile_(project, memory=None):
         raise Refused("\n".join(bad) + f"\n{len(bad)} mistake" + "s" * (len(bad) > 1))
     state, order = b.build(ticker, rest)
     if wrong := b.wrong_types():
-        raise Refused("\n".join(wrong))
+        raise Refused("\n".join(once([told(d, m) for d, m, refused in matrices(b.decls) if refused]) or wrong))       # A[1] of a matrix: its type isn't what is wrong
     state = project.hook("after", state)
 
     def finish(old_names=False):

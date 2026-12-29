@@ -22,12 +22,13 @@ export async function start({ width = 1440, height = 900 } = {}) {
   if (process.platform === 'win32' && /cs2\.exe/i.test(execSync('tasklist /FI "IMAGENAME eq cs2.exe"').toString())) throw new Error('cs2.exe is running: no browser now');
   const profile = mkdtempSync(join(tmpdir(), 'hotplot-e2e-')), executablePath = program();
   const context = await chromium.launchPersistentContext(profile, {
+    // no switches for graphics: with --enable-unsafe-webgpu a computer without a graphics card gets a WebGPU that shows nothing
     ...(executablePath ? { executablePath } : { channel: 'chromium' }), headless: false, viewport: { width, height },
-    args: ['--headless=new', `--disable-extensions-except=${dist}`, `--load-extension=${dist}`, '--enable-unsafe-webgpu', '--use-angle=default'],
+    args: ['--headless=new', `--disable-extensions-except=${dist}`, `--load-extension=${dist}`],
   });
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   const page = context.pages()[0] ?? await context.newPage(), log = [];
-  page.on('pageerror', e => log.push(`page error: ${e.message}`));
+  page.on('pageerror', e => log.push(`page error: ${e.message}${(e.stack ?? '').split('\n').slice(1, 4).join('')}`));
   page.on('console', m => { if ((m.type() === 'error' || process.env.LOUD) && /extension:|hotplot/i.test(m.text() + m.location().url)) log.push(`console: ${m.text()} (${m.location().url})`); });
   const open = async (path = '/calculator') => {
     await page.goto(`https://www.desmos.com${path}`, { timeout: 60000 });

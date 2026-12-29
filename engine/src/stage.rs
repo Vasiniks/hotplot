@@ -2,6 +2,7 @@
 use crate::desk::Desk;
 use crate::gpu::Gpu;
 use crate::graph::{Graph, Kind};
+use crate::numbers::{Numbers, Of};
 use crate::pictures::Picture;
 use crate::play::Done;
 use crate::scene::{Scene, Sheet};
@@ -29,6 +30,8 @@ pub struct Pictures {
     pub tells: bool,
     come: Arc<Mutex<Vec<(String, Result<Picture, String>)>>>,
     failed: Vec<String>,
+    /// so many are still on their way
+    waits: usize,
 }
 impl Pictures {
     pub fn new(folder: PathBuf, wake: Option<Wake>) -> Pictures {
@@ -56,6 +59,7 @@ impl Pictures {
             let far: Vec<String>;
             (far, urls) = urls.into_iter().partition(|u| crate::pictures::far(u, &self.folder));
             self.known.extend(far.iter().map(|u| (u.clone(), None)));
+            self.waits = (self.waits + far.len()).saturating_sub(come.len());
             let (come, wake) = (self.come.clone(), wake.clone());
             crate::pictures::later(far, &self.folder, move |url, p| {
                 come.lock().unwrap().push((url, p));
@@ -65,7 +69,7 @@ impl Pictures {
         let mut small = vec![];
         let here: Vec<(String, Result<Picture, String>)> = urls.iter().cloned().zip(crate::pictures::all(&urls, &self.folder)).collect();
         for (url, p) in here.into_iter().chain(come) {
-            let at = match p.and_then(|p| gpu.add_picture(&p).map(|_| p)) {
+            let at = match p.map(|p| p.within(gpu.device.limits().max_texture_dimension_2d)).and_then(|p| gpu.add_picture(&p).map(|_| p)) {
                 Ok(p) => {
                     self.sizes.push((p.width, p.height));
                     if desk.is_some() {
@@ -119,10 +123,18 @@ impl Screen {
         surface.configure(&gpu.device, &config);
         desk.panel.new_card();
         let p = pictures.of(g, &mut gpu, Some(desk));
-        Screen { surface, config, gpu, scene: Scene::new(g, p, scale), pictures }
+        let mut scene = Scene::new(g, p, scale);
+        scene.for_window(&gpu);
+        Screen { surface, config, gpu, scene, pictures }
     }
-    pub fn pictures(&self) -> usize {
-        self.pictures.sizes.len()
+    /// how large they are
+    pub fn pictures(&self) -> &[(u32, u32)] {
+        &self.pictures.sizes
+    }
+    /// some haven't come yet
+    #[cfg(target_arch = "wasm32")]
+    pub fn waits(&self) -> bool {
+        self.pictures.waits > 0
     }
 }
 
@@ -143,6 +155,8 @@ pub struct Stage {
     last_tick: Option<Instant>,
     last_frame: Option<Instant>,
     told: String,
+    /// somebody wants to know what it costs
+    pub numbers: Option<Box<Numbers>>,
 }
 
 /// a picture this much before a tick is due is the one that gets it, in milliseconds
@@ -150,7 +164,7 @@ const SOONER: f64 = 8.0;
 
 impl Stage {
     pub fn new(desk: Desk) -> Stage {
-        Stage { desk, screen: None, sheet: Sheet::default(), last: Sheet::default(), last_tick: None, last_frame: None, told: String::new() }
+        Stage { desk, screen: None, sheet: Sheet::default(), last: Sheet::default(), last_tick: None, last_frame: None, told: String::new(), numbers: None }
     }
     /// the window has another size, in pixels of the screen
     pub fn fit(&mut self, g: &mut Graph, (width, height): (u32, u32), scale: f64) {
@@ -169,10 +183,18 @@ impl Stage {
         self.last_frame = None;
         self.desk.again = true;
     }
+    /// Another graph takes the place of this one, for a film, or this one comes back: the ticker's clock begins anew
+    #[cfg(target_arch = "wasm32")]
+    pub fn change(&mut self, desk: &mut Desk) {
+        std::mem::swap(&mut self.desk, desk);
+        self.last_tick = None;
+        self.desk.other = true;
+        self.refresh();
+    }
     /// an action in error writes nothing: told once
     pub fn say(&mut self, error: Option<std::rc::Rc<str>>) {
         if let Some(e) = error.filter(|e| **e != *self.told) {
-            crate::tell(&format!("the action is in error: {e}"));
+            crate::tell(&e);
             self.told = e.to_string();
         }
     }
@@ -187,7 +209,8 @@ impl Stage {
     }
     /// how long until there is something to do; a picture that was shown has waited for the screen already
     pub fn rest(&mut self, g: &mut Graph) -> f64 {
-        if self.desk.again || !self.desk.wants.is_empty() { 1.0 } else { self.due(g).min(self.desk.due()).max(1.0) }
+        let curves = self.screen.as_ref().and_then(|s| s.scene.due()).unwrap_or(f64::INFINITY);
+        if self.desk.again || !self.desk.wants.is_empty() { 1.0 } else { self.due(g).min(self.desk.due()).min(curves).max(1.0) }
     }
     /// the ticker, if it is due; what the tick did and how many milliseconds that took
     pub fn tick(&mut self, g: &mut Graph) -> Option<(Done, f64)> {
@@ -201,12 +224,18 @@ impl Stage {
         self.desk.again = true;
         // the first one only starts the clock
         let last = self.last_tick.replace(now)?;
+        let mut numbers = self.numbers.as_mut().filter(|_| g.watch);
+        if let Some(n) = &mut numbers { n.begin(g.count) }
         let done = g.tick(((now - last).as_secs_f64() * 1e3).round());
-        Some((done, now.elapsed().as_secs_f64() * 1e3))
+        self.desk.panel.ui.idle = Some(done.writes.is_empty() && done.error.is_none());
+        let ms = now.elapsed().as_secs_f64() * 1e3;
+        if let Some(n) = &mut numbers { n.note(Of::Tick, ms) }
+        Some((done, ms))
     }
 
     /// Draws if something changed. `wait`: until the card is done; `shown`: just before it comes to the screen
     pub fn draw(&mut self, g: &mut Graph, wait: bool, shown: impl FnOnce()) -> Option<Took> {
+        self.desk.again |= self.screen.as_mut().is_some_and(|s| s.scene.arrived());
         if !std::mem::take(&mut self.desk.again) {
             return None;
         }
@@ -218,9 +247,17 @@ impl Stage {
             r.scene.renew(g, p);
         }
         self.desk.marks(g, &mut r.scene);
+        // apart from drawing only while somebody looks (a film doesn't count)
+        let mut numbers = self.numbers.as_mut().filter(|_| g.watch);
+        let work = numbers.as_mut().map(|n| {
+            let ms = g.screen();
+            n.note(Of::Work, ms);
+            ms
+        });
         r.scene.draw(g, &mut self.sheet);
         self.desk.drawn(&r.scene);
         let list = self.desk.update(g);
+        if let Some(n) = &mut numbers { n.end(g.count) }
         if !list && self.sheet.same(&self.last) && self.last_frame.is_some() && self.sheet.new_words.is_empty() {
             return Some(Took { made: start.elapsed().as_secs_f64() * 1e3, drawn: None });
         }
@@ -242,6 +279,7 @@ impl Stage {
         let card = Instant::now();
         r.gpu.draw(&mut self.sheet, Some(self.desk.side()), &texture.texture.create_view(&Default::default()), r.config.width, r.config.height);
         let sent = (made + card.elapsed()).as_secs_f64() * 1e3;
+        if let (Some(n), Some(work)) = (&mut numbers, work) { n.note(Of::Draw, sent - work) }
         if wait {
             r.gpu.wait();
         }

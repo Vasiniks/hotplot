@@ -10,7 +10,7 @@ from pathlib import Path
 from hotplot import functions
 from hotplot.build import compile_project
 from hotplot.project import Project
-from hotplot.syntax import BUILTINS
+from hotplot.syntax import BUILTINS, YIELDS
 from hotplot.tidy import tidy
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,7 +52,7 @@ class Manual(unittest.TestCase):
 
     def test_page_of_functions(self):
         self.assertEqual(read(SKILL / "manual" / "functions.md"), functions.page(), "python -m hotplot.functions > plugin/skills/hotplot/manual/functions.md")
-        self.assertEqual([n for n in sorted(BUILTINS) if f"`{n}`" not in functions.page() and f"`{n}(" not in functions.page()], [])
+        self.assertEqual([n for n in sorted(BUILTINS | YIELDS) if f"`{n}`" not in functions.page() and f"`{n}(" not in functions.page()], [])
 
     def test_links(self):
         named = {f"manual/{p.name}" for p in PAGES[1:]}

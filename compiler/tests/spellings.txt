@@ -1,0 +1,376 @@
+How Desmos reads formulas nobody writes the way Hotplot does: LaTeX | the code an import makes of it (latex: it stays as it is, because Desmos refuses it, or because Hotplot has no words for it).
+Each was asked in the real Desmos (API v1.13, 2026-12-28). tests/test_spellings.py imports them and builds the same graph again; documented.py --spellings compiles the code and asks Desmos whether it is worth the same.
+
+== given
+b=0.7 | num b = 0.7
+c=1.3 | num c = 1.3
+g\left(q\right)=q^{2} | fcn g(q) = q^2
+L=\left[1,2,3\right] | list L = [1, 2, 3]
+P=\left(3,4\right) | point P = (3, 4)
+c_{1}=3 | num c1 = 3
+x_{0}=2 | num x0 = 2
+
+== formulas
+\cos bc | cos(b * c)
+\cos b\cdot c | cos(b * c)
+\cos b\cdot c+1 | cos(b * c) + 1
+\cos b\frac{c}{2} | cos(b * (c / 2))
+\cos\frac{b}{2}c | cos(b / 2 * c)
+\cos b^{2}c | cos(b^2 * c)
+\cos b^{2} | cos(b^2)
+\cos bc^{2} | cos(b * c^2)
+\cos2b | cos(2 * b)
+\cos2bc+1 | cos(2 * b * c) + 1
+\cos-b | latex
+\cos-bc | latex
+\cos b\cdot-c | latex
+\cos b\left(c\right) | latex
+\cos b\left(c+1\right) | latex
+\cos2\left(c+1\right) | cos(2 * (c + 1))
+\cos\left(b\right)c | cos(b) * c
+\cos\left(b\right)^{2} | cos(b)^2
+\cos\left(b\right)\left(c\right) | cos(b) * c
+\cos\left(b\right)\cdot c | cos(b) * c
+\sin b\cos b | latex
+\sin b\cos\left(b\right) | latex
+\sin b\sqrt{c} | latex
+\sin\sqrt{c} | latex
+\sin g\left(b\right) | latex
+\sin L | sin(L)
+\sin L\left[1\right] | latex
+\sin2L | sin(2 * L)
+\sin P.x | latex
+\sin b! | latex
+\sin2\pi c | sin(2 * pi * c)
+\sin\pi | sin(pi)
+\sin\pi b | sin(pi * b)
+\sin\cos b | latex
+\sin\ln b | latex
+\sin b\pi | sin(b * pi)
+\ln16 | ln(16)
+\ln16b | ln(16 * b)
+\ln16+2\pi | ln(16) + 2 * pi
+\ln b\ln c | latex
+\log b | log(b)
+\log bc | log(b * c)
+\log_{2}8 | log(8, 2)
+\log_28 | log(8, 2)
+\log_{2}8b | log(8 * b, 2)
+\log_{2}bc | log(b * c, 2)
+\log_{2}b\cdot c | log(b * c, 2)
+\log_{2}\left(b\right)c | log(b, 2) * c
+\sin^{2}b | sin(b)^2
+\sin^{2}bc | sin(b * c)^2
+\sin^{2}2b | sin(2 * b)^2
+\sin^{2}\left(b\right) | sin(b)^2
+\sin^{2}\left(b\right)c | sin(b)^2 * c
+\sin^{2}\left(b\right)^{3} | (sin(b)^2)^3
+\sin^{-1}b | arcsin(b)
+\sin^{-1}bc | arcsin(b * c)
+\sin^{-1}\left(b\right) | arcsin(b)
+\cos^{-1}\left(b\right) | arccos(b)
+\tan^{-1}\left(b\right) | arctan(b)
+\sec^{-1}\left(3\right) | arcsec(3)
+\sinh^{-1}\left(b\right) | arcsinh(b)
+\ln^{2}\left(b\right) | ln(b)^2
+\ln^{-1}\left(b\right) | latex
+\log^{2}\left(b\right) | log(b)^2
+\log^{-1}\left(b\right) | latex
+\log_{2}^{2}\left(b\right) | log(b, 2)^2
+\sin^{3}\left(b\right) | latex
+\sin^{b}\left(b\right) | latex
+\sin^{-2}\left(b\right) | latex
+\exp b | latex
+\exp bc | latex
+\max b | latex
+\min b | latex
+\operatorname{floor}b | latex
+\operatorname{floor}bc | latex
+\operatorname{sech}b | sech(b)
+\operatorname{total}L | latex
+\operatorname{sgn}\left(b\right) | sign(b)
+\operatorname{sin}b | sin(b)
+\operatorname{arcsinh}b | arcsinh(b)
+\operatorname{csch}bc | csch(b * c)
+\arcsin b | arcsin(b)
+\sinh bc | sinh(b * c)
+b^2 | b^2
+2^28 | 2^2 * 8
+b^2.5 | b^2 * .5
+b^c1 | b^c * 1
+b^cb | b^c * b
+b^\pi | b^pi
+b^-1 | latex
+\frac12 | 1 / 2
+\frac123 | 1 / 2 * 3
+\frac1{2} | 1 / 2
+\frac{1}2 | 1 / 2
+\frac bc | b / c
+\frac\pi2 | pi / 2
+\sqrt2 | sqrt(2)
+\sqrt23 | sqrt(2) * 3
+\sqrt b | sqrt(b)
+\sqrt bc | sqrt(b) * c
+\sqrt\pi | sqrt(pi)
+\sqrt[3]8 | nthroot(8, 3)
+\pi^2 | pi^2
+\pi^{2} | pi^2
+2\pi^2 | 2 * pi^2
+5! | factorial(5)
+5!! | factorial(factorial(5))
+b+5! | b + factorial(5)
+2\cdot3! | 2 * factorial(3)
+2^{3}! | factorial(2^3)
+3!^{2} | factorial(3)^2
+\left(2+1\right)! | factorial(2 + 1)
+2\cdot-3! | 2 * (-factorial(3))
+-3! | -factorial(3)
+\operatorname{factorial}\left(5\right) | factorial(5)
+L! | factorial(L)
+P.x! | factorial(P.x)
+g\left(2\right)! | factorial(g(2))
+L\left[2\right]! | factorial(L[2])
+\left[3!,2\right] | [factorial(3), 2]
+2 3!b | latex
+\sin3! | latex
+3!b | factorial(3) * b
+b^\frac12 | b^(1 / 2)
+b^\frac{1}{2} | b^(1 / 2)
+b^c_{1} | latex
+b^c_1 | latex
+b^{c_1} | b^c1
+b^\left(2\right) | latex
+b^(2) | latex
+b^{2}^{3} | latex
+b^2^3 | latex
+b^{-1} | b^(-1)
+b^\sqrt2 | latex
+\frac\sqrt2 3 | latex
+\sqrt\frac12 | sqrt(1 / 2)
+\frac{}{2} | latex
+\int_0^1xdx | integral(x = 0, 1, x)
+\int_{0}^{1}xdx | integral(x = 0, 1, x)
+\int_{0}^{1}x+1dx | latex
+\int_{0}^{1}x^{2}dx\cdot3 | integral(x = 0, 1, x^2) * 3
+3\int_{0}^{1}x^{2}dx | 3 * integral(x = 0, 1, x^2)
+\int_{0}^{1}x^{2}dx+1 | integral(x = 0, 1, x^2) + 1
+\int_{0}^{1}\left(x^{2}\right)dx | integral(x = 0, 1, x^2)
+\int_{0}^{1}dx | latex
+\int_{0}^{1}\frac{x}{2}dx | integral(x = 0, 1, x / 2)
+\int_{0}^{1}-xdx | integral(x = 0, 1, -x)
+\int_{0}^{1}qdq | integral(q = 0, 1, q)
+\int_{0}^{1}q\ dq | integral(q = 0, 1, q)
+\int_{0}^{1}td t | integral(t = 0, 1, t)
+\int_{0}^{1}x_{1}dx_{1} | integral(x1 = 0, 1, x1)
+\int_{0}^{b}\int_{0}^{y}xdxdy | integral(y = 0, b, integral(x = 0, y, x))
+\int_{0}^{1}\frac{dx}{x+1} | latex
+\int_{0}^{1}b | latex
+\sum_{n=1}^3n | sum(n = 1, 3, n)
+\sum_{n=1}^{3}n^{2} | sum(n = 1, 3, n^2)
+\sum_{n=1}^{3}n+1 | sum(n = 1, 3, n) + 1
+\sum_{n=1}^{3}n\cdot2 | sum(n = 1, 3, n * 2)
+\sum_{n=1}^{3}n b | sum(n = 1, 3, n * b)
+\sum_{n=1}^{3}-n | sum(n = 1, 3, -n)
+\sum_{n=1}^{3}n-1 | sum(n = 1, 3, n) - 1
+2\sum_{n=1}^{3}n | 2 * sum(n = 1, 3, n)
+\sum_{n=1}^{3}n\sum_{m=1}^{2}m | sum(n = 1, 3, n * sum(m = 1, 2, m))
+\sum_{n=1}^{3}\left(n\right)b | sum(n = 1, 3, n * b)
+\sum_{n=1}^{3}\frac{n}{2} | sum(n = 1, 3, n / 2)
+\sum_{n=1}^{3}\sin n | sum(n = 1, 3, sin(n))
+\sum_{n=1}^{g\left(2\right)}n | sum(n = 1, g(2), n)
+\prod_{n=1}^{3}n | product(n = 1, 3, n)
+\prod_{n=1}^4n | product(n = 1, 4, n)
+\sum_{n=1}^{3} | latex
+\sum_{n=1}^{3}n^{2}^{2} | latex
+\sum_{n=b}^{3}n | sum(n = b, 3, n)
+\sum_{b=1}^{3}b | sum(b2 = 1, 3, b2)
+\sum_{n=1}^{3}n! | sum(n = 1, 3, factorial(n))
+\sum_{n=1}^{3}\int_{0}^{1}nxdx | sum(n = 1, 3, integral(x = 0, 1, n * x))
+\left(\sum_{n=1}^{3}n\right)^{2} | sum(n = 1, 3, n)^2
+\sum_{n=1}^{3}n>5 | latex
+\sum^{3}_{n=1}n | latex
+\int^{1}_{0}xdx | latex
+\frac{d}{dc}c^{2} | derivative(c^2, c)
+\frac{d}{dc}c^{2}+1 | derivative(c^2, c) + 1
+\frac{d}{dc}c\cdot c | derivative(c * c, c)
+\frac{d}{dc}-c^{2} | derivative(-c^2, c)
+\frac{d}{dc}\left(c^{2}+c\right) | derivative(c^2 + c, c)
+2\frac{d}{dc}c^{2} | 2 * derivative(c^2, c)
+\frac{d}{dc}g\left(c\right) | derivative(g(c), c)
+\frac{d}{dc}\frac{d}{dc}c^{3} | derivative(derivative(c^3, c), c)
+\frac{d}{dx_{0}}x_{0}^{2} | derivative(x0^2, x0)
+\frac{d}{dq}q^{2} | latex
+\left(\frac{d}{dc}c^{2}\right)^{2} | derivative(c^2, c)^2
+\frac{d}{dc}c^{2}\cdot3 | derivative(c^2 * 3, c)
+\frac{d}{dc} | latex
+\frac{d}{dc}\sin c | derivative(sin(c), c)
+\frac{d}{dc}\sum_{n=1}^{3}nc | derivative(sum(n = 1, 3, n * c), c)
+\frac{d}{dc}c! | derivative(factorial(c), c)
+g'\left(c\right) | g'(c)
+\int_{0}^{1}\theta d\theta | integral(theta = 0, 1, theta)
+\int_{0}^{1}\theta d_{1} | latex
+\left[\theta\operatorname{for}\theta=\left[1,2\right]\right] | [theta for theta = [1, 2]]
+\theta+1\operatorname{with}\theta=2 | theta + 1 with theta = 2
+\sum_{\theta=1}^{3}\theta | sum(theta = 1, 3, theta)
+\frac{d}{d\theta}\theta^{2}\operatorname{with}\theta=2 | derivative(theta^2, theta) with theta = 2
+g\left(\theta\right)\operatorname{with}\theta=2 | g(theta) with theta = 2
+\sin\pi^{2} | sin(pi^2)
+\sin b\pi c | sin(b * pi * c)
+\sin b\frac{\sin\left(c\right)}{2} | latex
+\sin2\left(g\left(b\right)\right) | latex
+\sin2\left(c+1\right)b | sin(2 * (c + 1) * b)
+\sin\left(b\right)^{2}c | sin(b)^2 * c
+\cos2\ 3 | latex
+2 3 | latex
+2\ 3 | latex
+2\cdot3\ 4 | latex
+\sin2^{b} | sin(2^b)
+\sin b^{\sin\left(c\right)} | latex
+\sin\infty | sin(infinity)
+\sin\operatorname{width} | sin(width)
+\sin b\operatorname{for}b=\left[1,2\right] | latex
+b\sin c+1 | b * sin(c) + 1
+\sin b,1 | latex
+\log_{b}^{2}c | log(c, b)^2
+\ln^{2}bc | ln(b * c)^2
+\sin b:1 | latex
+\left\{b>0:\sin b,0\right\} | if b > 0 then sin(b) else 0
+\cos b\cdot | latex
+\operatorname{real}b | latex
+\cot^{-1}2 | arccot(2)
+\operatorname{sech}^{-1}\left(b\right) | arcsech(b)
+\operatorname{arcsinh}^{2}b | arcsinh(b)^2
+\arcsin^{2}b | arcsin(b)^2
+\arcsin^{-1}b | sin(b)
+\operatorname{sech}^{2}\left(b\right) | sech(b)^2
+\operatorname{sgn}b | latex
+\operatorname{erf}b | latex
+b^{+2} | b^2
++b | b
+\sqrt[3]b | nthroot(b, 3)
+\sqrt[3]{8}^{2} | nthroot(8, 3)^2
+\sqrt{b}^{2} | sqrt(b)^2
+\frac12^{2} | (1 / 2)^2
+\frac{1}{2}^{2} | (1 / 2)^2
+2\frac12b | (2 + 1 / 2) * b
+b^{2}! | factorial(b^2)
+-b^{2} | -b^2
+2^-1 | latex
+b' | latex
+\sin'\left(b\right) | latex
+L^2\left[1\right] | (L^2)[1]
+L\left[1\right]^2 | L[1]^2
+P.x^2 | P.x^2
+b^2c^2 | b^2 * c^2
+x_{1}^2 | latex
+\int_{0}^{1}x^2dx | integral(x = 0, 1, x^2)
+\int_0^bx^2dx | integral(x = 0, b, x^2)
+\sum_{n=1}^bn | sum(n = 1, b, n)
+\sum_{n=0}^2b^n | sum(n = 0, 2, b^n)
+b^n\operatorname{with}n=2 | b^n with n = 2
+g\left(b\right)^2 | g(b)^2
+\pi r^2 | pi * r^2
+\log b^{2} | log(b^2)
+\log_{2}b^{2} | log(b^2, 2)
+\cos b\left[1\right] | latex
+\exp\left(b\right)^2 | exp(b)^2
+\sin\frac12 | sin(1 / 2)
+\sin b!+1 | latex
+\int_{0}^{1}\sin xdx | integral(x = 0, 1, sin(x))
+\int_{0}^{1}\sin\left(x\right)dx | integral(x = 0, 1, sin(x))
+\int_{0}^{1}\cos2xdx | integral(x = 0, 1, cos(2 * x))
+\sum_{n=1}^{3}\cos nb | sum(n = 1, 3, cos(n * b))
+\frac{d}{dc}\cos bc | derivative(cos(b * c), c)
+\ln e | ln(e)
+\ln e^2 | ln(e^2)
+\ln\left(e\right)^{2} | ln(e)^2
+\sin\frac{b\left(c+1\right)}{2} | latex
+\cos b\cdot\left(c\right) | cos(b * c)
+\cos b\cdot\left(c+1\right) | cos(b * (c + 1))
+\sin2\left(c\right) | sin(2 * c)
+\sin\frac{b!}{2} | latex
+\sin2\left(b+c\right)^{2} | sin(2 * (b + c)^2)
+\sin b^{-1} | sin(b^(-1))
+\sin2\left(-c\right) | latex
+\sin\frac{\sqrt{b}}{2} | latex
+\sin\frac{L}{2} | sin(L / 2)
+\sin2\cdot\left(c+1\right) | sin(2 * (c + 1))
+\sin2\left(\left(b\right)\right) | sin(2 * b)
+\sin2\left(c+1\right)\left(b\right) | sin(2 * (c + 1) * b)
+\sin2\cdot b\left(c\right) | latex
+\sin2b\left(c+1\right) | latex
+\sin2\left(b\left(c+1\right)\right) | latex
+\sin2\frac{b}{c}\left(b\right) | sin(2 * (b / c) * b)
+\sin b^{2}\left(c\right) | sin(b^2 * c)
+\sin b^{c+1} | sin(b^(c + 1))
+\sin2^{b\left(c+1\right)} | latex
+\sin\frac{P.x}{2} | latex
+\sin\frac{L\left[2\right]}{2} | latex
+\sin2\left(L\left[2\right]\right) | latex
+\sin\frac{-b}{2} | latex
+\sin\frac{b-1}{2} | sin((b - 1) / 2)
+\sin\left(b\right)! | factorial(sin(b))
+\sin2\left(c-1\right) | sin(2 * (c - 1))
+\sin2bL | sin(2 * b * L)
+\ln2\pi b | ln(2 * pi * b)
+\log_{2}\left(b\right)^{2} | log(b, 2)^2
+\sum_{n=1}^{3}n^{2}n | sum(n = 1, 3, n^2 * n)
+\sum_{n=1}^{3}\left(n^{2}\right) | sum(n = 1, 3, n^2)
+\int_{0}^{1}\left(x^{2}+1\right)dx | integral(x = 0, 1, x^2 + 1)
+\int_{0}^{1}2^{x}dx | integral(x = 0, 1, 2^x)
+\int_{0}^{1}\int_{0}^{1}xydxdy | integral(y = 0, 1, integral(x = 0, 1, x * y))
+\int_{0}^{1}\frac{1}{x+1}dx | integral(x = 0, 1, 1 / (x + 1))
+\int_{0}^{1}bxdx | integral(x = 0, 1, b * x)
+\int_{0}^{1}\left(\int_{0}^{x}tdt\right)dx | integral(x = 0, 1, integral(t = 0, x, t))
+\int_{0}^{1}x\int_{0}^{x}tdtdx | integral(x = 0, 1, x * integral(t = 0, x, t))
+\cos b\cos c | latex
+c\cos b | c * cos(b)
+2\frac{1}{2} | 2 + 1 / 2
+2\frac{1}{2}b | (2 + 1 / 2) * b
+b2\frac{1}{2} | latex
+2\frac{3}{2} | 2 + 3 / 2
+2\frac{b}{2} | 2 * (b / 2)
+2\frac{1}{b} | 2 * (1 / b)
+2.5\frac{1}{2} | 2.5 * (1 / 2)
+2\frac{1.5}{2} | 2 * (1.5 / 2)
+2\frac{-1}{2} | 2 * ((-1) / 2)
+2\frac{1}{2}^{2} | (2 + 1 / 2)^2
+-2\frac{1}{2} | -(2 + 1 / 2)
+3\cdot2\frac{1}{2} | 3 * (2 + 1 / 2)
+2\frac{1}{2}\frac{1}{2} | latex
+b\cdot2\frac{1}{2} | b * (2 + 1 / 2)
+2^{2}\frac{1}{2} | 2^2 * (1 / 2)
+\left(2\right)\frac{1}{2} | 2 * (1 / 2)
+2\frac{1+1}{2} | 2 * ((1 + 1) / 2)
+0\frac{1}{2} | 0 + 1 / 2
+2\frac{0}{2} | 2 + 0 / 2
+2\frac{2}{1} | 2 + 2 / 1
+2\frac{10}{12} | 2 + 10 / 12
+\sin2\frac{1}{2} | latex
+2\frac{\pi}{2} | 2 * (pi / 2)
+2\frac{1}{\pi} | 2 * (1 / pi)
+2\frac{\left(1\right)}{2} | 2 * (1 / 2)
+2\ \frac{1}{2} | 2 + 1 / 2
+4^{2}2\frac{1}{2} | latex
+2\frac{1}{0} | 2 + 1 / 0
+\left(+-3\right) | -3
++-3 | -3
++3 | 3
+\left\{b<3:+.36,0\right\} | if b < 3 then .36 else 0
+\left[+3,+b\right] | [3, b]
+\left\{+b=0.7:1,2\right\} | if b == 0.7 then 1 else 2
+g\left(+3\right) | g(3)
+\left\{b=+0.7:1,2\right\} | if b == 0.7 then 1 else 2
+\frac{+3}{+2} | 3 / 2
+++3 | 3
+-+3 | -3
+3-+2 | 3 - 2
+3++2 | 3 + 2
+3\cdot+2 | 3 * 2
+\left[+1...+3\right] | [1...3]
++3b | 3 * b
++2\frac{1}{2} | 2 + 1 / 2
+-\left(+3\right) | -3
+\sin\left(+b\right) | sin(b)
+\sin+b | latex
+\sum_{n=+1}^{+3}+n | latex

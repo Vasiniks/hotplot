@@ -1,4 +1,5 @@
 //! Values in and out: for people, and as JSON the way the comparison with Desmos reads them.
+use crate::row::Row;
 use crate::graph::Graph;
 use crate::num::{float, literal, Num};
 use crate::parse::{Ast, Names};
@@ -29,9 +30,8 @@ pub fn code_of(ty: Ty) -> u32 {
         Ty::Things(t) => of_thing(t) + 1,
     }
 }
-const THINGS: [(Thing, u32); 19] = [(Thing::Complex, 38), (Thing::Matrix, 42), (Thing::Angle, 46), (Thing::Tone, 50), (Thing::Spread, 58), (Thing::Interval, 60), (Thing::MeanT, 62), (Thing::MeansT, 64),
-    (Thing::MeanZ, 66), (Thing::MeansZ, 68), (Thing::PartZ, 70), (Thing::PartsZ, 72), (Thing::Fit, 78), (Thing::Independence, 80), (Thing::ZTest, 82), (Thing::TTest, 84), (Thing::SlopeT, 76), (Thing::Space, 100),
-    (Thing::Space, 100)];
+const THINGS: [(Thing, u32); 18] = [(Thing::Complex, 38), (Thing::Matrix, 42), (Thing::Angle, 46), (Thing::Tone, 50), (Thing::Spread, 58), (Thing::Interval, 60), (Thing::MeanT, 62), (Thing::MeansT, 64),
+    (Thing::MeanZ, 66), (Thing::MeansZ, 68), (Thing::PartZ, 70), (Thing::PartsZ, 72), (Thing::Fit, 78), (Thing::Independence, 80), (Thing::ZTest, 82), (Thing::TTest, 84), (Thing::SlopeT, 76), (Thing::Space, 100)];
 fn of_thing(t: Thing) -> u32 {
     THINGS.iter().find(|x| x.0 == t).map_or(0, |x| x.1)
 }
@@ -50,7 +50,8 @@ pub fn to_json(v: &Val) -> Json {
         Val::Point(p) => p.iter().map(|&n| number(n)).collect(),
         Val::Color(p) => p.iter().map(|&n| number(n)).collect(),
         Val::Nums(l) => l.iter().map(|&n| number(n)).collect(),
-        Val::Points(l) | Val::Polygon(l) => points(l),
+        Val::Points(l) => points(l),
+        Val::Polygon(l) => points(l),
         Val::Polygons(l) => l.iter().map(|p| points(p)).collect(),
         Val::Colors(l) => l.iter().map(|p| p.iter().map(|&n| number(n)).collect::<Json>()).collect(),
         Val::Thing(d) => thing_to_json(d),
@@ -87,7 +88,7 @@ pub fn literal_or_float(x: f64) -> Num {
 // ---------------------------------------------------------------- what an action writes
 
 /// A number as Desmos writes it into a formula: like JavaScript, 2e21 as 2\\cdot 10^{21}.
-fn number_text(n: Num) -> String {
+pub fn number_text(n: Num) -> String {
     let x = n.v();
     if x == 0.0 {
         return "0".into();
@@ -142,6 +143,8 @@ pub fn latex(v: &Val) -> String {
 fn thing_text(d: &Data) -> String {
     match d {
         Data::Facts(Thing::Angle, _) => format!("{}\\degree", number_text(d.fact(0))),
+        Data::Facts(Thing::Space, _) => format!("\\left({}\\right)", [0, 1, 2].map(|k| number_text(d.fact(k))).join(",")),
+        Data::Facts(Thing::Tone, _) => format!("\\operatorname{{tone}}\\left({},{}\\right)", number_text(d.fact(0)), number_text(d.fact(1))),
         Data::Facts(Thing::Complex, _) => complex_text(d.fact(0).v(), d.fact(1).v(), &|x| number_text(float(x))),
         Data::Matrix { wide, cells } => {
             let rows: Vec<String> = cells.chunks((*wide).max(1)).map(|r| r.iter().map(|&n| number_text(n)).collect::<Vec<_>>().join("&")).collect();
@@ -216,11 +219,13 @@ pub fn as_written(v: Val) -> (Val, Ty) {
             if l.iter().all(|n| n.d == 1.0) {
                 return (Val::Nums(l), Ty::Nums);
             }
-            (Val::Nums(Rc::new(l.iter().map(|&n| number_again(n)).collect())), Ty::Nums)
+            (Val::Nums(Row::new(l.iter().map(|&n| number_again(n)).collect())), Ty::Nums)
         }
-        Val::Points(l) => (Val::Points(Rc::new(points(&l))), Ty::Points),
+        Val::Points(l) => (Val::Points(Row::new(points(&l))), Ty::Points),
         Val::Polygons(l) => (Val::Polygons(Rc::new(l.iter().map(|p| Rc::new(points(p))).collect())), Ty::Polygons),
         Val::Colors(l) => (Val::Colors(Rc::new(l.iter().map(color).collect())), Ty::Colors),
+        Val::Thing(d) if d.space().is_some() => (written_again(&d), Ty::Thing(Thing::Space)),
+        Val::Things(l) if l[0].space().is_some() => (Val::collect(Ty::Thing(Thing::Space), l.iter().map(|d| written_again(d))), Ty::Things(Thing::Space)),
         Val::Thing(d) => {
             let ty = Ty::Thing(kind_of_data(&d));
             (Val::Thing(d), ty)
@@ -232,6 +237,9 @@ pub fn as_written(v: Val) -> (Val, Ty) {
     }
 }
 
+fn written_again(d: &Data) -> Val {
+    Val::of_space(d.space().unwrap_or([crate::num::NAN; 3]).map(number_again))
+}
 fn kind_of_data(d: &Data) -> Thing {
     match d { Data::Facts(t, _) => *t, Data::Spread(_) => Thing::Spread, _ => Thing::Matrix }
 }
@@ -245,9 +253,11 @@ pub fn from_json(code: u64, j: &Json) -> Option<(Ty, Val)> {
     Some(match code {
         1 => (Ty::Num, Val::Num(read_number(j))),
         3 => (Ty::Point, Val::Point(two(j))),
-        7 => (Ty::Nums, Val::Nums(Rc::new(list().iter().map(read_number).collect()))),
-        9 => (Ty::Points, Val::Points(Rc::new(list().iter().map(two).collect()))),
+        7 => (Ty::Nums, Val::Nums(Row::new(list().iter().map(read_number).collect()))),
+        9 => (Ty::Points, Val::Points(Row::new(list().iter().map(two).collect()))),
         11 => (Ty::Empty, Val::undefined(Ty::Empty)),
+        100 => (Ty::Thing(Thing::Space), Val::of_space(three(j))),
+        101 => (Ty::Things(Thing::Space), Val::collect(Ty::Thing(Thing::Space), list().iter().map(|p| Val::of_space(three(p))))),
         14 => (Ty::Color, Val::Color(Rc::new(three(j)))),
         15 => (Ty::Colors, Val::Colors(Rc::new(list().iter().map(three).collect()))),
         16 => (Ty::Polygon, Val::Polygon(Rc::new(many(j)))),

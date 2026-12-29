@@ -6,7 +6,7 @@ use super::words::*;
 use super::write::{show, runs};
 use super::{Mistake, Result};
 use crate::declaration::{Decl, Field, Kind, Var};
-use crate::tree::{Binds, Node, Str, Tree, grouped, num, op, set};
+use crate::tree::{Binds, Node, Str, Tree, any, grouped, num, op, own_theta, set, thetas};
 use Node::*;
 use std::rc::Rc;
 
@@ -68,6 +68,12 @@ impl File {
         d.loops.sort_unstable();
         d.loops.dedup();
         d.words = self.old_words[w..].to_vec();
+        let own = if d.is(Kind::Part) { vec![] } else { d.params().to_vec() };
+        for x in d.formulas_mut() {
+            if any(x, |y| **y == Word("theta")) {
+                *x = own_theta(&thetas(x), &own, "theta");
+            }
+        }
         Ok(d)
     }
 
@@ -625,6 +631,9 @@ impl File {
 
     fn definition(&mut self, d: &mut Decl, r: &mut Reader, fcn: bool) -> Result<Under> {
         d.kind = Kind::Define;
+        if fcn && is_curve(&r.t[r.i..]) {
+            return r.fail(format!("{}(...) = ... is a curve, which defines no function: leave out fcn", r.t[r.i].text));
+        }
         let n = r.ident("a name")?;
         d.name = Some(n.clone());
         if r.sees("(") {
@@ -754,7 +763,7 @@ impl File {
                 return r.fail(say);
             }
             if r.what() == What::Name && r.sees_at(1, "=") {
-                let n = r.ident("a name")?;
+                let n = r.own("a name")?;
                 r.need("=")?;
                 let v;
                 (v, left) = self.value_here(&mut r, x, after)?;
@@ -1029,7 +1038,7 @@ fn params(r: &mut Reader) -> Result<Vec<Str>> {
     let mut out = vec![];
     r.need("(")?;
     while !r.take(")") {
-        out.push(r.ident("a parameter")?);
+        out.push(r.own("a parameter")?);
         if !r.sees(")") {
             r.need(",")?;
         }

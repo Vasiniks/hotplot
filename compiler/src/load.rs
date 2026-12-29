@@ -4,11 +4,11 @@ use crate::declaration::{Decl, Field, Kind, Var};
 use crate::fragile::is_fragile;
 use crate::groups::{apart, joined_path};
 use crate::json::Object;
-use crate::parts::{Parts, put_in_place};
+use crate::parts::{Parts, all_of, put_in_place};
 use crate::project::Project;
 use crate::room;
-use crate::syntax::{COLORS, OWN, colored, read};
-use crate::tree::{Held, Names, Node, Str, Tree, any, bound_in, grouped, is_action, name, op, over, with_bound};
+use crate::syntax::{COLORS, OWN, colored, read, yields};
+use crate::tree::{Held, Names, Node, Str, Tree, any, bound_in, grouped, is_action, name, op, over, transposed, with_bound};
 use Node::*;
 use serde_json::json;
 
@@ -30,6 +30,8 @@ pub fn load(project: &Project) -> Result<Source, Refused> {
     let mut words: Vec<(Str, usize, Str)> = items.iter().flat_map(|d| d.words.iter().map(|(n, w)| (d.at.file.clone(), *n, w.clone()))).collect();
     words.sort();
     words.dedup();
+    let defined = given_names(&items);
+    given_back(&mut items, &defined);
     let (items, mut parts) = put_in_place(items).map_err(Refused::from)?;
     (parts.loops, parts.words) = (loops, words);
     let (mut decls, mut ticker) = (vec![], None);
@@ -85,6 +87,49 @@ fn in_order(items: Vec<Decl>, home: Option<usize>, decls: &mut Vec<Decl>, ticker
     Ok(())
 }
 
+/// what these declarations define
+fn given_names(items: &[Decl]) -> Names {
+    let has_name = |d: &Decl| d.is_named() || d.kind.is_group() || matches!(d.kind, Kind::Use | Kind::Sequence);
+    let names = |d: &&Decl| d.name.iter().filter(|_| has_name(d)).chain(&d.defines).cloned().collect::<Vec<_>>();
+    all_of(items).iter().flat_map(names).collect()
+}
+
+/// rank(3) is Desmos's rank, unless the program itself calls something so: a definition, a parameter, a name of a loop. own: what is called something here
+fn given_back(items: &mut [Decl], own: &Names) {
+    for d in items {
+        let mine = d.params.as_ref().map(|params| own.iter().chain(params).cloned().collect::<Names>());
+        let mine = mine.as_ref().unwrap_or(own);
+        let mut all = d.formulas_mut();
+        let more = |x: &mut Tree| *x = yielded(x, mine);
+        all.drain(..).for_each(more);
+        d.takes.iter_mut().filter_map(|(_, v)| v.as_mut()).for_each(more);
+        d.args.iter_mut().for_each(|(_, v)| more(v));
+        d.steps.iter_mut().flat_map(|(wait, does)| wait.iter_mut().chain(does)).for_each(more);
+        d.repeat.iter_mut().for_each(more);
+        if d.is(Kind::Part) {
+            let mut inside = given_names(&d.items);
+            inside.extend(own.iter().chain(d.takes.iter().map(|(n, _)| n)).cloned());
+            given_back(&mut d.items, &inside);
+        } else if d.kind.holds_others() {
+            given_back(&mut d.items, own);
+        }
+    }
+}
+
+fn yielded(x: &Tree, own: &Names) -> Tree {
+    let Some(_room) = room::enter() else { return x.clone() };
+    if let For(a, binds) | With(a, binds) = &**x {
+        let a = yielded(a, &own.iter().chain(binds.iter().map(|(n, _)| n)).cloned().collect());
+        let binds = binds.iter().map(|(n, v)| (n.clone(), yielded(v, own))).collect();
+        return crate::syntax::bind(matches!(**x, For(..)), a, binds);
+    }
+    let x = over(x, &mut |y| yielded(y, own));
+    match &*x {
+        Builtin(f, xs, held) if yields(f) && own.contains(f) => Tree::new(Call(f.clone(), xs.clone(), *held)),
+        _ => x,
+    }
+}
+
 /// what a name can only mean when all definitions are known
 fn settle_names(all: &mut [&mut Decl]) {
     let defined: Names = all.iter().filter(|d| d.is_named()).map(|d| d.name().clone()).collect();
@@ -103,6 +148,7 @@ fn settle_names(all: &mut [&mut Decl]) {
         }
         let own = d.params().to_vec();
         for x in d.formulas_mut() {
+            *x = transposed(x, defined.contains("T") || own.iter().any(|n| &**n == "T")); // A^T
             if any(x, |y| matches!(&**y, Name(n) if color(n).is_some())) {
                 *x = paint(x, &color, &own); // and inside a formula, too: if hot then red else blue
             }

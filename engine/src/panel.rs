@@ -77,12 +77,19 @@ pub struct Ui {
     pub chosen: Option<Id>,
     pub hover: Option<Act>,
     pub menu: Option<Menu>,
+    /// how far what a menu holds is moved up, and how far it could be: in low windows
+    pub menu_off: f32,
+    pub menu_room: f32,
+    /// what the keys work in an open menu, by its name ("": the sign it belongs to), and whether that is shown
+    pub stop: Option<(Rc<str>, bool)>,
     /// the settings below "More Options" are open
     pub more: bool,
     /// the slider whose limits are typed
     pub limits: Option<Id>,
     /// the slider that keys move, and whether the mouse holds it
     pub thumb: Option<(Id, bool)>,
+    /// how far the middles of the knobs have grown that the mouse is on or was on, 0 to 1
+    pub swell: Vec<(Id, f32)>,
     /// the button that keys press
     pub ring: Option<Act>,
     /// the cursor is seen
@@ -97,6 +104,9 @@ pub struct Ui {
     pub failed: HashSet<String>,
     /// some formula draws random numbers
     pub random: bool,
+    /// some formula makes a tone; and nobody has allowed them yet, or not any more
+    pub tones: bool,
+    pub muted: bool,
     /// the buttons in the boxes of grey points: their middles in the window, and what they write
     pub exports: Vec<([f32; 2], Rc<str>)>,
     pub errors: HashMap<Id, String>,
@@ -116,6 +126,13 @@ pub struct Ui {
     pub large: bool,
     pub contrast: bool,
     pub playing: bool,
+    /// how far the needle of the ticker's metronome leans to the right, in whole degrees
+    pub swing: f32,
+    /// what the ticker's row says, and of which state of the graph that is
+    pub ticker: crate::rows::TickerSays,
+    pub ticker_at: Option<(u64, u64)>,
+    /// the last step of the ticker had nothing to do
+    pub idle: Option<bool>,
     /// lists shown with all they have
     pub whole: HashSet<Id>,
 }
@@ -134,9 +151,16 @@ struct Laid {
     corners: Vec<Vertex>,
     height: f32,
     hits: Vec<Hit>,
+    /// how far below a whole pixel of the screen its top is: what is in it is brought onto whole pixels from there
+    part: f32,
     used: Vec<(u32, bool)>,
     built: u64,
     looked: u64,
+}
+
+/// how far a place is below a whole pixel, in the steps a browser counts in
+fn part(y: f32) -> f32 {
+    ((y - y.floor()) * 64.0).round().rem_euclid(64.0) / 64.0
 }
 
 pub struct Panel {
@@ -159,6 +183,8 @@ pub struct Panel {
     /// of every item, in pixels of the screen; guessed until it was set
     heights: Vec<f32>,
     laid: HashMap<usize, Laid>,
+    /// where the row that is set next will probably be (`Laid::part`)
+    part: f32,
     dirty: bool,
     s: f32,
     window: (u32, u32),
@@ -171,6 +197,8 @@ pub struct Panel {
     pub set: usize,
 }
 
+/// the first thing in a menu (`Ui::stop`)
+pub const FIRST: &str = "\u{1}";
 pub const HEAD: f32 = 48.0;
 const SEARCH: f32 = 46.0;
 /// in a window that is less wide the list lies below the graph
@@ -178,7 +206,7 @@ pub const NARROW: f32 = 450.0;
 
 impl Panel {
     pub fn new(doc: &Doc, open: bool) -> Panel {
-        let mut p = Panel { open, tab: open, gone: false, wide: None, ticker: 0.0, ui: Ui { blink: true, ..Default::default() }, glyphs: Glyphs::new(), rows: vec![], first: 0, off: 0.0, heights: vec![], laid: HashMap::new(), dirty: true,
+        let mut p = Panel { open, tab: open, gone: false, wide: None, ticker: 0.0, ui: Ui { blink: true, muted: true, ..Default::default() }, glyphs: Glyphs::new(), rows: vec![], first: 0, off: 0.0, heights: vec![], laid: HashMap::new(), part: 0.0, dirty: true,
             s: 1.0, window: (0, 0), home: false, hits: vec![], over: 0, side: Side::default(), set: 0 };
         p.renew(doc);
         p
@@ -236,6 +264,7 @@ impl Panel {
         // the empty row behind them
         self.rows.push(doc.list.len());
         let draws = |t: &Json| t.as_str().is_some_and(|t| t.contains("\\operatorname{random}") || t.contains("\\operatorname{shuffle}"));
+        self.ui.tones = doc.list.iter().any(|e| crate::sound::speaks(&e["latex"]));
         self.ui.random = doc.list.iter().any(|e| draws(&e["latex"]) || draws(&e["clickableInfo"]["latex"]) || e["columns"].as_array().into_iter().flatten().any(|c| draws(&c["latex"]))) || draws(&doc.head["expressions"]["ticker"]["handlerLatex"]);
         let s = self.s;
         self.heights = doc.list.iter().map(|e| guess(e) * s).chain([56.0 * s]).collect();
@@ -263,15 +292,15 @@ impl Panel {
         self.dirty = true;
     }
     pub fn scroll(&mut self, pixels: f32) {
-        self.off = (self.off + pixels).round();
+        self.off += pixels.round();
         self.dirty = true;
     }
     /// a small round picture for the gutter
     pub fn thumb(&mut self, url: String, w: u32, h: u32, pixels: &[u8]) {
         // as large as it is ever shown on a screen with twice the pixels
-        let side = 80u32;
+        let side = 120u32;
         let f = (side as f32 / w.min(h).max(1) as f32).min(1.0);
-        let (nw, nh) = (((w as f32 * f) as u32).max(1), ((h as f32 * f) as u32).max(1));
+        let (nw, nh) = (((w as f32 * f) as u32).clamp(1, 8 * side), ((h as f32 * f) as u32).clamp(1, 8 * side));
         let small = image::RgbaImage::from_raw(w, h, pixels.to_vec()).map(|i| image::imageops::thumbnail(&i, nw, nh).into_raw());
         if let Some(p) = small {
             self.ui.thumbs.insert(url, self.glyphs.thumbs.len() as u16);
@@ -290,11 +319,11 @@ impl Panel {
     /// where the rows begin, in pixels of the graph
     fn top(&self, doc: &Doc) -> f32 {
         let y = if self.below(self.window, self.s as f64) { (self.window.1 as f64 * 0.42).round() as f32 / self.s + 1.0 } else { 0.0 };
-        y + HEAD + if ticker(doc) { self.ticker } else { 0.0 } + if self.ui.search.is_some() { SEARCH } else { 0.0 } - 1.0
+        y + maths::cut(HEAD) + if ticker(doc) { self.ticker } else { 0.0 } + if self.ui.search.is_some() { SEARCH } else { 0.0 } - maths::cut(1.0)
     }
     fn space(&self, doc: &Doc) -> f32 {
         let keys = if self.ui.keys() { keypad::HIGH * self.s } else { 0.0 };
-        (self.window.1 as f32 - keys - (self.top(doc) * self.s).round()).max(0.0)
+        (self.window.1 as f32 - keys - self.top(doc) * self.s).max(0.0)
     }
     /// what the keypad needs to know: the window in pixels of the graph, whether the keys are there. None: there is no keypad
     pub fn keypad(&self) -> Option<(f32, f32, bool)> {
@@ -303,6 +332,7 @@ impl Panel {
     /// moved so far that a row is seen as a whole, if it can be
     pub fn reveal(&mut self, g: &mut Graph, doc: &Doc, i: usize) {
         let Some(k) = self.rows.iter().position(|&r| r == i) else { return };
+        let _screen = maths::Screen::new(self.s);
         let foot = 60.0 * self.s;
         let space = self.space(doc) - foot;
         if k <= self.first {
@@ -332,6 +362,10 @@ impl Panel {
         let (x, y) = (x as f32 / self.s, y as f32 / self.s);
         self.hits.iter().rev().find(|h| h.has(x, y))
     }
+    /// what is open over the list
+    pub fn menu_hits(&self) -> &[Hit] {
+        &self.hits[self.over.min(self.hits.len())..]
+    }
     /// is this place on something that is open over the list?
     pub fn in_menu(&self, x: f32, y: f32) -> bool {
         self.hits[self.over.min(self.hits.len())..].iter().any(|h| h.has(x, y))
@@ -341,7 +375,7 @@ impl Panel {
     pub fn slot(&self, doc: &Doc, i: usize, y: f32) -> (usize, Option<Id>) {
         let own = i..doc.end_of(i);
         let folder = doc.kind(i) == "folder";
-        let mut at = (self.top(doc) * self.s).round() - self.off;
+        let mut at = self.top(doc) * self.s - self.off;
         let y = y * self.s;
         let mut best: Option<(f32, usize, Option<Id>)> = None;
         let id = |k: usize| Id::from(doc.id(k).as_str());
@@ -374,7 +408,7 @@ impl Panel {
     }
     /// where a row is on the screen, in pixels of the graph: its top and height
     pub fn row_at(&self, doc: &Doc, i: usize) -> Option<[f32; 2]> {
-        let mut y = (self.top(doc) * self.s).round() - self.off;
+        let mut y = self.top(doc) * self.s - self.off;
         for &r in &self.rows[self.first.min(self.rows.len())..] {
             if r == i {
                 return Some([y / self.s, self.heights[r] / self.s]);
@@ -391,6 +425,7 @@ impl Panel {
 
     /// Bring what is seen up to date, for a window of so many pixels; true if there is something new to draw.
     pub fn update(&mut self, g: &mut Graph, doc: &Doc, window: (u32, u32), scale: f64, home: bool) -> bool {
+        let _screen = maths::Screen::new(scale as f32);
         let (left, _, high) = self.paper(window, scale);
         if (self.s, self.side.left, self.window.0) != (scale as f32, left, window.0) {
             // rows are as high as their text needs in this width
@@ -400,6 +435,12 @@ impl Panel {
         (self.s, self.window, self.home, self.side.left, self.side.high) = (scale as f32, window, home, left, high);
         for _ in 0..3 {
             let epoch = self.glyphs.epoch;
+            if self.open && ticker(doc) && (self.dirty || self.ui.ticker_at != Some((g.now, g.kinds_changed()))) {
+                let says = crate::rows::ticker_says(g, self.ui.idle.filter(|_| self.ui.playing));
+                self.ui.ticker_at = Some((g.now, g.kinds_changed()));
+                self.dirty |= says != self.ui.ticker;
+                self.ui.ticker = says;
+            }
             if self.open && self.dirty && ticker(doc) {
                 let w = self.width();
                 self.ticker = crate::menus::Ticker::new(&mut Pen::new(&mut self.glyphs), &self.ui, doc, w).high();
@@ -439,6 +480,7 @@ impl Panel {
             self.first -= 1;
             self.off += self.heights[self.rows[self.first]];
         }
+        self.part = part(self.top(doc) * self.s - self.off);
         self.back(g, doc);
         loop {
             let h = self.high(g, doc, self.first);
@@ -450,7 +492,9 @@ impl Panel {
             self.first += 1;
         }
         let (mut y, mut k) = (-self.off, self.first);
+        let top = self.top(doc) * self.s;
         while y < space && k < self.rows.len() {
+            self.part = part(top + y);
             y += self.high(g, doc, k);
             k += 1;
         }
@@ -492,7 +536,8 @@ impl Panel {
                 return l.height;
             }
         }
-        let new = self.lay(g, doc, i);
+        let part = self.laid.get(&i).map_or(self.part, |l| l.part);
+        let new = self.lay(g, doc, i, part);
         let h = new.height;
         self.heights[i] = h;
         self.dirty = true;
@@ -504,7 +549,7 @@ impl Panel {
         if self.below(self.window, self.s as f64) { self.window.0 as f32 / self.s } else { self.side.left as f32 / self.s }
     }
 
-    fn lay(&mut self, g: &mut Graph, doc: &Doc, i: usize) -> Laid {
+    fn lay(&mut self, g: &mut Graph, doc: &Doc, i: usize, part: f32) -> Laid {
         self.set += 1;
         let (s, w) = (self.s, self.width());
         let built = g.now;
@@ -520,15 +565,16 @@ impl Panel {
             pen.text(crate::glyphs::Face::Plain, &(i + 1).to_string(), 10.4, ink(0.65), 2.0, 2.0 + foot(11.0, 10.4));
             pen.hit([0.0, 0.0, w, 57.0], Act::After, "");
             (height, used) = (56.0, vec![]);
-            hits = pen.draw(s, &mut corners);
+            hits = pen.draw_at(s, part, &mut corners);
         } else {
             let id: Id = doc.id(i).as_str().into();
-            let mut row = Row { pen: Pen::new(&mut self.glyphs), g, doc, ui: &mut self.ui, i, id, w, used: vec![], zoom: false };
-            height = row.write();
+            let mut row = Row { pen: Pen::new(&mut self.glyphs), g, doc, ui: &mut self.ui, i, id, w, used: vec![], zoom: false, high: 0.0 };
+            let more = row.out();
+            height = row.write() + 2.0 * more + 1.0 - maths::cut(1.0) + maths::cut(6.0) - 6.0;
             used = std::mem::take(&mut row.used);
-            hits = row.pen.draw(s, &mut corners);
+            hits = row.pen.draw_at(s, part + more * s, &mut corners);
         }
-        Laid { corners, height: height * s, hits, used, built, looked: g.now }
+        Laid { corners, height: height * s, hits, part, used, built, looked: g.now }
     }
 
     /// everything that is seen, as triangles
@@ -542,7 +588,7 @@ impl Panel {
         let w = self.width();
         let y0 = if self.open && below { self.side.high as f32 / s } else { 0.0 };
         if self.open {
-            let top = (self.top(doc) * s).round();
+            let top = self.top(doc) * s;
             let mut pen = Pen::new(&mut self.glyphs);
             pen.rect([0.0, y0, w, height - y0], WHITE);
             pen.hit([0.0, y0, w, height - y0], Act::After, "");
@@ -556,17 +602,19 @@ impl Panel {
             // the others make room where it would go
             let gap = self.ui.moving.as_ref().map(|m| m.3);
             let room: f32 = moving.iter().flat_map(|m| m.clone()).filter(|i| self.rows.contains(i)).map(|i| self.heights[i]).sum();
-            for &i in &self.rows[self.first.min(self.rows.len())..] {
-                // rows stand on whole pixels
-                let at = y;
-                y = y.round();
+            for k in self.first.min(self.rows.len())..self.rows.len() {
+                let i = self.rows[k];
+                let at = if gap == Some(i) { y + room } else { y };
+                y = (at + 0.5 / 64.0).floor();
                 if y >= self.window.1 as f32 {
                     break;
                 }
-                if gap == Some(i) {
-                    y += room;
+                // what is in a row is brought onto whole pixels from where it really is
+                let part = part(at);
+                if self.laid.get(&i).is_some_and(|l| l.part != part) {
+                    let new = self.lay(g, doc, i, part);
+                    self.laid.insert(i, new);
                 }
-                let at = if gap == Some(i) { at + room } else { at };
                 let Some(l) = self.laid.get(&i) else { break };
                 if moving.as_ref().is_some_and(|m| m.contains(&i)) {
                     lifted.push(i);
@@ -592,7 +640,11 @@ impl Panel {
                 let [x, y, w, h] = if let Act::Delete(_) = h.act { [h.at[0] + h.at[2] / 2.0 - 11.0, h.at[1] + h.at[3] / 2.0 - 13.0, 22.0, 26.0] } else { h.at };
                 let r = if matches!(self.ui.ring, Some(Act::Icon(..) | Act::Play(_))) { h / 2.0 } else { 3.0 };
                 let mut pen = Pen::new(&mut self.glyphs);
-                pen.rim([x - 1.0, y - 1.0, w + 2.0, h + 2.0], [r + 1.0; 4], 2.0, BLACK);
+                if h > 2.0 * r + 0.5 { pen.rim([x - 1.0, y - 1.0, w + 2.0, h + 2.0], [r + 1.0; 4], 2.0, BLACK) } else {
+                    // around a sign: black, and white outside
+                    pen.ring(x + r, y + r, r + 1.0, 1.0, WHITE);
+                    pen.ring(x + r, y + r, r, 1.0, BLACK);
+                }
                 pen.draw(s, &mut out);
             }
             // the lower line of the chosen one, on whole pixels
@@ -615,7 +667,7 @@ impl Panel {
             if !lifted.is_empty() {
                 self.lifted(&lifted, &mut out);
             }
-            boxes::clip(&mut out, start, [0.0, top + s.round(), w * s, height * s]);
+            boxes::clip(&mut out, start, [0.0, top.round() + s.round(), w * s, height * s]);
             let limit = top / s + 1.0;
             self.hits.retain(|h| h.at[1] + h.at[3] > limit || matches!(h.act, Act::After));
             self.head(doc, y0, w, &mut out);
@@ -662,7 +714,7 @@ impl Panel {
             }
             let x = width - 42.0;
             flat(&mut pen, [x, 5.0, 37.0, 37.0]);
-            pen.icon(Icon::Wrench, 16.0, x + 18.5, 23.5, ink(strong(&Act::Wrench, false)));
+            pen.icon(Icon::Wrench, 16.0, x + 18.5, 23.0, ink(strong(&Act::Wrench, false)));
             if doc.head["graph"]["userLockedViewport"] == true {
                 pen.disc(x + 26.0, 30.0, 6.5, grey(237));
                 pen.icon(Icon::Lock, 9.0, x + 26.0, 30.0, ink(0.7));
@@ -752,11 +804,11 @@ impl Panel {
         let over = |ui: &Ui, a: &Act| ui.hover.as_ref() == Some(a);
         if ui.edit {
             pen.round([5.0, y0 + 6.0, 99.6, 35.0], 3.0, if over(ui, &Act::DeleteAll) { rgb(180, 55, 51) } else { rgb(206, 73, 69) });
-            pen.middle("Delete All", 16.0, WHITE, [5.0, y0 + 6.0, 99.6, 35.0]);
+            pen.middle("Delete All", 16.0, WHITE, [5.0, y0 + 7.0, 99.6, 35.0]);
             pen.hit([5.0, y0 + 6.0, 99.6, 35.0], Act::DeleteAll, "Delete All");
             let at = [w - 76.25, y0 + 6.0, 70.25, 35.0];
             pen.blue_button(at, over(ui, &Act::Done));
-            pen.middle("Done", 16.0, WHITE, at);
+            pen.middle("Done", 16.0, WHITE, [at[0], at[1] + 1.0, at[2], at[3]]);
             pen.hit(at, Act::Done, "Done");
         } else {
             let open = ui.menu == Some(Menu::Plus);
@@ -781,10 +833,24 @@ impl Panel {
             pen.hit([x - 20.0, y0 + 4.0, 40.0, 40.0], Act::Randomize, "Randomize");
             pen.tip("Randomize");
         }
+        if ui.tones && !ui.edit {
+            let x = 66.0 + (below as u8 + ui.random as u8) as f32 * 38.0;
+            let on = over(ui, &Act::Mute);
+            if ui.muted || on { pen.round([x - 20.0, y0 + 4.0, 40.0, 40.0], 5.0, ink(if ui.muted { 0.18 } else { 0.1 })) }
+            pen.icon(Icon::Volume, 22.0, x, y0 + 24.0, ink(if on { 0.8 } else { 0.6 }));
+            if ui.muted {
+                // a bar with a light edge
+                pen.icon(Icon::Struck, 22.0, x, y0 + 24.0, grey(238));
+                pen.icon(Icon::Strike, 22.0, x, y0 + 24.0, grey(if on { 41 } else { 81 }));
+            }
+            let name = if ui.muted { "Unmute all" } else { "Mute all" };
+            pen.hit([x - 20.0, y0 + 4.0, 40.0, 40.0], Act::Mute, name);
+            pen.tip(name);
+        }
         let (undo, redo) = doc.can();
-        let middle = if ui.edit { 102.0 + (w - 184.0) / 2.0 } else { let more = (below as u8 + ui.random as u8) as f32 * 19.0; 47.0 + (w - 129.0) / 2.0 + more };
+        let middle = if ui.edit { 106.0 + (w - 184.0) / 2.0 } else { let more = (below as u8 + ui.random as u8 + ui.tones as u8) as f32 * 19.0; 47.0 + (w - 129.0) / 2.0 + more };
         for (x, icon, act, name, can) in [(middle - 19.0, Icon::Undo, Act::Undo, "Undo", undo), (middle + 19.0, Icon::Redo, Act::Redo, "Redo", redo)] {
-            pen.icon(icon, 21.12, x, y0 + 22.5, ink(if !can { 0.18 } else if over(ui, &act) { 0.9 } else { 0.6 }));
+            pen.icon(icon, 21.12, x, y0 + 22.2, ink(if !can { 0.18 } else if over(ui, &act) { 0.9 } else { 0.6 }));
             pen.hit([x - 20.0, y0 + 4.0, 40.0, 40.0], act, name);
             if can { pen.tip(name) } else { pen.hits.last_mut().unwrap().cursor = Cursor::Plain }
         }
@@ -800,9 +866,10 @@ impl Panel {
         let anchor = match &self.ui.menu {
             Some(Menu::Style(id, c)) => doc.find(id).and_then(|i| {
                 let act = Act::Icon(id.clone(), *c);
-                self.hits.iter().find(|h| h.act == act).map(|h| [h.at[0] + 14.5, h.at[1] + 14.5]).or_else(|| self.row_at(doc, i).map(|r| [18.5, r[0] + 29.0]))
+                let _ = i;
+                self.hits.iter().find(|h| h.act == act).map(|h| [h.at[0] + 14.5, h.at[1] + 14.5])
             }),
-            Some(Menu::Modes(id)) => doc.find(id).and_then(|i| self.row_at(doc, i)).map(|r| [18.5, r[0] + 59.5]),
+            Some(Menu::Modes(id)) => self.hits.iter().find(|h| h.act == Act::Play(id.clone())).map(|h| [h.at[0] + 14.5, h.at[1] + 14.5]),
             Some(Menu::Numbers(id, which)) => self.hits.iter().find(|h| h.act == Act::Numbers(id.clone(), *which)).map(|h| [h.at[0] + if *which < 2 { 8.0 } else { h.at[2] - 10.0 }, h.at[1] + h.at[3]]),
             Some(Menu::Fitting(id, which)) => {
                 let act = if *which == 3 { Act::Icon(id.clone(), crate::below::FITTED) } else { Act::Fitting(id.clone(), *which) };
@@ -811,12 +878,32 @@ impl Panel {
             Some(Menu::Plus) => self.hits.iter().find(|h| h.act == Act::Plus).map(|h| [h.at[0], h.at[1]]),
             _ => Some([0.0, 0.0]),
         };
+        // a sign that is moved out of sight takes its menu with it
+        if anchor.is_none() && matches!(self.ui.menu, Some(Menu::Style(..) | Menu::Modes(_))) {
+            (self.ui.menu, self.ui.stop) = (None, None);
+        }
         self.over = self.hits.len();
         let mut pen = Pen::new(&mut self.glyphs);
         if let (Some(menu), Some(at)) = (self.ui.menu.clone(), anchor) {
             match menu {
                 Menu::Fitting(id, which) => crate::below::fitting(&mut pen, &self.ui, g, doc, &id, which, [at[0], at[1], room[0], room[1]], window),
                 menu => crate::menus::menu(&mut pen, &mut self.ui, g, doc, menu, at, window),
+            }
+            // what the keys work
+            if let Some(h) = self.ui.stop.as_ref().filter(|s| s.1).and_then(|s| pen.hits.iter().find(|h| h.name == s.0 || &*s.0 == FIRST && h.act != Act::Nothing)).cloned() {
+                let ([x, y, w, h], act) = (h.at, h.act);
+                let path = match &act { Act::Put(_, p, _) => *p, _ => "" };
+                let last = path.rsplit('/').next().unwrap_or("");
+                match last {
+                    "pointOutline" | "suppressTextOutline" | "foreground" | "draggable" => pen.rim([x - 4.0, y - 4.0, 25.6, 25.6], [7.0; 4], 2.0, BLUE),
+                    "lines" | "points" | "hidden" | "fill" | "showLabel" | "enabled" => pen.rim([x - 5.0, y - 5.0, w + 10.0, h + 10.0], [0.0; 4], 2.0, BLUE),
+                    "dragMode" if w == 40.0 => pen.rim([x - 5.0, y - 5.0, w + 10.0, h + 10.0], [0.0; 4], 2.0, BLUE),
+                    "labelOrientation" => pen.ring(x + 13.0, y + 13.0, 14.0, 1.0, BLACK),
+                    "opacity" | "dragMode" => pen.ring(x + 14.5, y + 14.5, 15.5, 1.0, BLACK),
+                    "colorLatex" => pen.rim([x - 2.0, y - 2.0, w + 4.0, h + 4.0], [0.0; 4], 2.0, faint(BLUE, 0.5)),
+                    _ if matches!(act, Act::PutAll(..)) => pen.rim([x - 2.0, y - 2.0, w + 4.0, h + 4.0], [0.0; 4], 2.0, faint(BLUE, 0.5)),
+                    _ => pen.rim([x - 1.0, y - 1.0, w + 2.0, h + 2.0], [4.0; 4], 2.0, BLACK),
+                }
             }
         }
         if let Some((text, at, below)) = self.ui.tip.clone() {

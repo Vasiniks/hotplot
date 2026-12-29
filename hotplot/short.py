@@ -77,7 +77,7 @@ class Flags:
             return self.grade(x[1], self.inside(x, env))
         if k == "op" and x[1] == "-" and x[2] == ONE:         # 1 - seen
             return self.grade(x[3], env)
-        if k == "call" and x[1] == "\\sign" and self.count(x[2][0], set(env)):          # the sign of a count
+        if k == "call" and x[1] == "\\sign" and x[2] and self.count(x[2][0], set(env)):          # the sign of a count
             return 2
         if k == "list" or k == "call" and x[1][1:] in SAME and x[2] or k == "op" and x[1] == "*":
             xs = x[1] if k == "list" else [x[2], x[3]] if k == "op" else x[2] if x[1] in ("\\join", "\\max", "\\min") else x[2][:1]
@@ -268,6 +268,8 @@ class Shorten(Expand):
         return y if y[0] in ("compare", *LOGIC) else ("compare", [y, "=", ONE])
 
     def when(self, x, env, flag):
+        if not x[1]:
+            return ("when", [], x[2] and self.value(x[2], env, flag))   # {5}
         cases, other = x[1], x[2]
         (c, v), one = cases[0], len(cases) == 1
         if one and (v, other) == (ONE, ZERO) and c[0] == "compare":

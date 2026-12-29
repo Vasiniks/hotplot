@@ -1,9 +1,9 @@
 //! What an item says about itself in the list: its mistake in Desmos's words, and which names it offers to define with a slider.
 //! Worked out when it is asked for: a graph with thousands of items has only a few of them in sight.
-use crate::graph::{names_in_order, Graph};
+use crate::graph::{names_in_order, names_where, Graph};
 use crate::parse::{split_define, split_start, Ast, Cmp, Error, Name};
 use crate::value::{Thing, Ty, Val};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// what stands below an item's formula if something is missing or wrong
 /// words that are offered like names of one letter, because the field has a sign of its own for them
@@ -72,7 +72,7 @@ impl Free {
 
 impl Graph {
     /// has this name a value? A definition that can't be read counts as none.
-    fn is_free(&self, n: Name) -> bool {
+    pub fn is_free(&self, n: Name) -> bool {
         let d = &self.defs[n as usize];
         if let Some(Ast::Fitted(r, _)) = d.ast.as_deref() {
             return self.unfitted(*r);
@@ -81,26 +81,37 @@ impl Graph {
     }
     /// the names without a value that a formula hangs on, in the order they are met
     pub fn free_names(&self, a: &Ast, bound: &[Name]) -> Vec<Name> {
-        let (mut out, mut seen) = (vec![], HashSet::new());
-        self.collect_free(a, &mut bound.to_vec(), &mut out, &mut seen);
-        out
+        self.collect_free(a, bound, &mut HashMap::new())
     }
-    fn collect_free(&self, a: &Ast, bound: &mut Vec<Name>, out: &mut Vec<Name>, seen: &mut HashSet<Name>) {
-        let mut found = vec![];
-        names_in_order(a, bound, &mut |n| found.push(n));
-        for n in found {
-            if !seen.insert(n) || self.defs.len() <= n as usize {
+    /// `known`: what the definitions met so far hang on; one that is just being looked at counts as nothing.
+    /// A parameter, `for` or `with` also gives a value to a name without one in the definitions that are read there.
+    fn collect_free(&self, a: &Ast, bound: &[Name], known: &mut HashMap<Name, Vec<Name>>) -> Vec<Name> {
+        let (mut out, mut found) = (vec![], vec![]);
+        names_where(a, &mut bound.to_vec(), &mut |n, bound| found.push((n, bound.to_vec())));
+        for (n, bound) in found {
+            let mut add = |n: Name| if !out.contains(&n) { out.push(n) };
+            if self.defs.len() <= n as usize {
                 continue;
             }
             if self.is_free(n) {
                 if !self.names.list[n as usize].ends_with(' ') {
-                    out.push(n);
+                    add(n);
                 }
-            } else if let Some(ast) = self.defs[n as usize].ast.clone().filter(|a| !matches!(**a, Ast::Cells(_) | Ast::Fitted(..))) {
-                let mut own = self.defs[n as usize].params.clone().unwrap_or_default();
-                self.collect_free(&ast, &mut own, out, seen);
+                continue;
             }
+            if !known.contains_key(&n) {
+                known.insert(n, vec![]);
+                let d = &self.defs[n as usize];
+                if let Some(ast) = d.ast.clone().filter(|a| !matches!(**a, Ast::Cells(_) | Ast::Fitted(..))) {
+                    // an end of a slider that is no number counts for nothing
+                    let ast = match &*ast { Ast::Slider(p) => p[0].clone().unwrap().into(), _ => ast };
+                    let below = self.collect_free(&ast, d.params.as_deref().unwrap_or(&[]), known);
+                    known.insert(n, below);
+                }
+            }
+            known[&n].iter().filter(|n| !bound.contains(n)).for_each(|&n| add(n));
         }
+        out
     }
 
     /// The kind of a formula if every free name in it is a number.
@@ -114,14 +125,20 @@ impl Graph {
         let all: Vec<Name> = params.iter().chain(&own).copied().collect();
         self.defs[n as usize].error = None;
         self.put(n, Some(all.clone()), Ok(body), usize::MAX);
+        self.fits(n, &all, own.len(), true)
+    }
+    /// Is there any kind of arguments a function can be called with? `more`: so many at the end are numbers in any case; `copy`: it was only made to be asked
+    fn fits(&mut self, n: Name, all: &[Name], more: usize, copy: bool) -> Result<Ty, Error> {
+        let params = &all[..all.len() - more];
         let numbers = vec![Ty::Num; all.len()];
-        let first = self.instance(n, &all, &numbers, &[]).map(|i| i.1);
-        self.forget(n);
-        if first.is_ok() || params.is_empty() {
+        let first = self.instance(n, all, &numbers, &[]).map(|i| i.1);
+        if copy { self.forget(n) }
+        let own = crate::graph::no_use(&self.shown_name(n), &numbers);
+        if first.as_ref().map_or_else(|e| e.text.starts_with(crate::graph::OTHER_KIND) || !copy && e.text == own, |_| true) || params.is_empty() {
             return first;
         }
         // a function can be meant for other kinds: it is wrong if it fits none of them
-        const KINDS: [Ty; 11] = [Ty::Point, Ty::Nums, Ty::Points, Ty::Color, Ty::Polygon, Ty::Colors, Ty::Polygons, Ty::Thing(Thing::Matrix), Ty::Thing(Thing::Angle), Ty::Thing(Thing::Spread), Ty::Action];
+        const KINDS: [Ty; 13] = [Ty::Point, Ty::Nums, Ty::Points, Ty::Color, Ty::Polygon, Ty::Colors, Ty::Polygons, Ty::Thing(Thing::Matrix), Ty::Thing(Thing::Angle), Ty::Thing(Thing::Spread), Ty::Action, Ty::Thing(Thing::Space), Ty::Things(Thing::Space)];
         let mut errors = vec![first.unwrap_err()];
         let k = params.len();
         let mut tries: Vec<Vec<Ty>> = KINDS.iter().map(|&t| vec![t; k]).collect();
@@ -133,11 +150,12 @@ impl Graph {
             tries.extend((0..k).flat_map(|i| KINDS[3..].iter().map(move |&t| (0..k).map(|j| if i == j { t } else { Ty::Num }).collect())));
         }
         for t in tries {
-            let kinds: Vec<Ty> = t.into_iter().chain(vec![Ty::Num; own.len()]).collect();
-            let done = self.instance(n, &all, &kinds, &[]).map(|i| i.1);
-            self.forget(n);
+            let kinds: Vec<Ty> = t.into_iter().chain(vec![Ty::Num; more]).collect();
+            let done = self.instance(n, all, &kinds, &[]).map(|i| i.1);
+            if copy { self.forget(n) }
             match done {
                 Ok(_) => return Ok(Ty::Empty), // of a kind only a call decides
+                Err(e) if e.text.starts_with(crate::graph::OTHER_KIND) => return Ok(Ty::Empty),
                 Err(e) => errors.push(e),
             }
         }
@@ -171,7 +189,7 @@ impl Graph {
                 if let Some(d) = own {
                     d // a definition is worked out under its own name
                 } else {
-                    let mut ast = self.read(&body);
+                    let mut ast = if name.is_none() { self.read_row(&body) } else { self.read_body(name.as_deref().unwrap_or(""), &body) };
                     self.grow();
                     // a function has a value if its parameters don't matter
                     if let (Some(p), Ok(a)) = (&params, &ast) {
@@ -208,13 +226,20 @@ impl Graph {
         let ast = self.defs[n as usize].ast.clone();
         let truth = matches!(ast.as_deref(), Some(Ast::When(c, None)) if c.len() == 1 && c[0].1.is_none()) && !latex.trim_start().trim_start_matches("\\left").starts_with("\\{");
         if let Some(a) = ast.filter(|a| !self.free_names(a, &[]).is_empty()) {
+            if let Ast::When(cases, None) = &*a {
+                if let [(Ast::Compare(sides, how), None)] = &cases[..] {
+                    if how.len() > 1 && how.iter().all(|h| *h == Cmp::Eq) && self.never(sides) {
+                        return Some((Ty::Cond, Val::Num(crate::num::NAN)));
+                    }
+                }
+            }
             // nothing in it matters
             let free = self.free_names(&a, &[]);
             let ty = self.kind_with(&label, &a, &[], &free).ok()?;
             let folded = self.folded(&a);
             if let Some(a) = &folded {
                 if self.kind_with(&label, a, &[], &free).is_ok_and(|t| t == Ty::Empty) {
-                    return Some((ty, Val::Nums(std::rc::Rc::new(vec![]))));
+                    return Some((ty, Val::Nums(Default::default())));
                 }
             }
             if let Some(a) = folded.filter(|a| self.free_names(a, &[]).is_empty()) {
@@ -225,7 +250,7 @@ impl Graph {
                 return Some((ty, v));
             }
             if ty == Ty::Empty {
-                return Some((ty, Val::Nums(std::rc::Rc::new(vec![]))));
+                return Some((ty, Val::Nums(Default::default())));
             }
             return self.unmoved(&label, &a, &free);
         }
@@ -258,8 +283,56 @@ impl Graph {
                 self.fresh(d);
                 said.error = self.defs[d as usize].failed.as_ref().map(|f| f.to_string());
             }
+            said.error = said.error.or_else(|| self.wrong_ends(i));
         }
         said
+    }
+    /// what is wrong with the ends of a slider or of a curve
+    fn wrong_ends(&mut self, i: usize) -> Option<String> {
+        use crate::curves::Shape;
+        let id = self.items[i].id.clone();
+        let sliding = self.items[i].def.is_some_and(|d| matches!(self.defs[d as usize].ast.as_deref(), Some(Ast::Slider(_) | Ast::Num(_) | Ast::Neg(_)))) && self.items[i].json["slider"].is_object();
+        let mut ends = [None; 2];
+        if let Some(e) = self.items[i].def.and_then(|d| { self.ready(d); self.defs[d as usize].error.as_ref() }).filter(|e| e.text.starts_with(crate::graph::ON_ITSELF)) {
+            return Some(e.text.clone());
+        }
+        if sliding {
+            let s = self.items[i].json["slider"].clone();
+            for (k, (key, wanted)) in [("min", s["hardMin"] == true), ("max", s["hardMax"] == true), ("step", true)].into_iter().enumerate() {
+                let Some(l) = s[key].as_str().filter(|l| wanted && !l.trim().is_empty()) else { continue };
+                let label = format!("item {id} slider {key} ");
+                let d = match self.names.find(&label) {
+                    Some(d) => d,
+                    None => {
+                        let d = self.add_formula(label.trim_end(), l, usize::MAX);
+                        if let Some(a) = self.defs[d as usize].ast.clone() {
+                            self.link(d, &a);
+                        }
+                        d
+                    }
+                };
+                let Some(v) = self.finite(d) else { return Some(format!("Invalid slider {key}. Try using any number.")) };
+                if k < 2 {
+                    ends[k] = Some(v);
+                }
+            }
+        } else if self.items[i].curve.as_ref().is_some_and(|c| matches!(c.shape, Shape::Polar | Shape::Path)) {
+            // ("domain" is what it was called once; Desmos doesn't look at it)
+            let now = ["parametricDomain", "polarDomain"].iter().any(|d| self.items[i].json[d].is_object());
+            for (k, (part, key)) in [("from", "min"), ("to", "max")].into_iter().filter(|_| now).enumerate() {
+                let Some(d) = self.items[i].parts.iter().find(|p| p.0 == part).map(|p| p.1) else { continue };
+                let Some(v) = self.finite(d) else { return Some(format!("Invalid domain {key}. Try using any number.")) };
+                ends[k] = Some(v);
+            }
+        }
+        let what = if sliding { "slider" } else { "domain" };
+        matches!(ends, [Some(a), Some(b)] if a > b).then(|| format!("Invalid {what} limits. Min should be less than max."))
+    }
+    fn finite(&mut self, d: u32) -> Option<f64> {
+        self.ready(d);
+        self.fresh(d);
+        let d = &self.defs[d as usize];
+        match d.val { Val::Num(n) if d.error.is_none() && d.failed.is_none() && d.ty == Ty::Num => Some(n.v()).filter(|v| v.is_finite()), _ => None }
     }
     fn says_now(&mut self, i: usize) -> Says {
         let e = &self.items[i].json;
@@ -283,6 +356,9 @@ impl Graph {
             return Says { error: self.kind_of(d).err().map(|e| e.text), ..Says::default() };
         }
         let label = format!("item {}", self.items[i].id);
+        if crate::parse::split_curve(&latex).is_some_and(|c| c.1.len() > 1) {
+            return Says::default();
+        }
         if self.names.complex {
             if let Some((_, Some(_), _)) = split_define(&latex).filter(|_| self.names.head(&latex).is_none()) {
                 return Says { error: Some("You can't use 'i' as a parameter of this function because 'i' is already defined.".into()), ..Says::default() };
@@ -291,6 +367,21 @@ impl Graph {
         let head = self.names.head(&latex);
         let [x, y, r, turn, t] = ["x", "y", "r", "\\theta", "t"].map(|n| self.names.id(n));
         self.grow();
+        // y(x)=2+q is judged like f(x)=2+q
+        let head = head.or_else(|| crate::parse::split_curve(&latex).map(|(n, p, b)| (n, Some(p), b)));
+        if split_define(&latex).is_some_and(|h| h.0 == "\\theta" && h.1.is_none() && !h.2.trim().is_empty()) {
+            return Says { error: Some("Sorry, you can't graph \u{3b8} as a function of anything yet.".into()), ..Says::default() };
+        }
+        let head = head.filter(|(n, p, b)| p.is_some() || !self.names.find(n).is_some_and(|m| self.is_equation(m, n, b)));
+        if let Some((n, _, b)) = self.names.head(&latex).filter(|h| head.is_none() && h.1.is_none()) {
+            let m = self.names.id(&n);
+            self.grow();
+            let own = self.read(b).is_ok_and(|a| crate::graph::reads_or_sets(&a, m));
+            if own && !self.twice.contains(&m) {
+                let polar = m == r;
+                return Says { error: Some(if polar { "Polar equations must be linear in r." } else { "We only support implicit equations of x and y." }.into()), offers: if polar { vec![self.shown_name(r)] } else { vec![] }, ..Says::default() };
+            }
+        }
         let no = |text: String| Says { error: Some(text), ..Says::default() };
         let (name, params, body) = match head {
             Some((n, p, b)) => (Some(self.names.id(&n)), p.map(|p| p.iter().map(|p| self.names.id(p)).collect::<Vec<Name>>()), b),
@@ -307,25 +398,11 @@ impl Graph {
         if name.is_some() && body.trim().is_empty() {
             return no("You need something on both sides of the '=' symbol.".into());
         }
-        let ast = match self.read(body) {
+        let ast = match if let Some(n) = name { let n = self.names.list[n as usize].clone(); self.read_body(&n, body) } else { self.read_row(body) } {
             Ok(a) => a,
             Err(e) => return no(e.text),
         };
         self.grow();
-        // a=a+1 is no definition but an equation
-        if let (Some(n), None) = (name, &params) {
-            let mut own = false;
-            names_in_order(&ast, &mut vec![], &mut |m| own |= m == n);
-            if own && n == r {
-                return Says { error: Some("Polar equations must be linear in r.".into()), offers: vec![self.shown_name(r)], ..Says::default() };
-            }
-            if own {
-                return no("We only support implicit equations of x and y.".into());
-            }
-        }
-        if name == Some(turn) && params.is_none() {
-            return no("Sorry, you can't graph \u{3b8} as a function of anything yet.".into());
-        }
         // (2)^T: nothing to turn around, so T is a name
         let ast = match ast {
             Ast::Transposed(a, t) if !self.free_names(&a, &[]).is_empty() || self.kind_with(&label, &a, &[], &[]).is_ok_and(|k| !matches!(k.element(), Ty::Empty | Ty::Thing(Thing::Matrix))) => Ast::Op(crate::parse::Op::Pow, a, Ast::Name(t).into()),
@@ -491,12 +568,20 @@ impl Graph {
                 if *p == h {
                     return Err(format!("Cannot use function name '{shown}' as a function parameter.").into());
                 }
+                if self.shown_name(*p) == "e" {
+                    return Err("You can't use 'e' as a parameter of this function because 'e' is already defined.".into());
+                }
                 if params[..k].contains(p) {
                     return Err(format!("Cannot use '{}' for multiple parameters of this function.", self.shown_name(*p)).into());
                 }
             }
             let free: Vec<Name> = f.all.iter().chain(&f.through).copied().collect();
-            if let Err(e) = self.kind_with(label, a, params, &free) {
+            let kind = if free.is_empty() && self.calls_itself(h) { self.fits(h, params, 0, false) } else { self.kind_with(label, a, params, &free) };
+            if let Err(e) = kind {
+                if e.text == crate::graph::no_use(&shown, &vec![Ty::Num; params.len()]) {
+                    // only who calls it is told
+                    return Ok(());
+                }
                 if e.text == crate::graph::NOT_YET {
                     return Err(self.endless_text(h).into());
                 }
@@ -547,6 +632,9 @@ impl Graph {
             _ => {}
         }
         let ty = self.kind_with(label, a, &[], &f.all).map_err(|e| text_of(&e))?;
+        if name.is_none() && written_in_space(a) {
+            return Err(NO_SPACE.into());
+        }
         let lengths = f.all.iter().copied().find(|&n| self.length_hangs_on(a, n));
         if name.is_none() && lengths.is_none() && matches!(ty, Ty::Num | Ty::Nums) && self.unmoved(label, a, &f.all).is_some() || f.all.is_empty() {
             return Ok(());
@@ -580,6 +668,7 @@ impl Graph {
                 _ if f.only(&[x, y]) => Err("Try adding an equals sign to turn this into an equation.".into()),
                 _ => Err(self.define(&f.others(&[]))),
             },
+            Ty::Thing(Thing::Space) | Ty::Things(Thing::Space) if name.is_none() => Err(NO_SPACE.into()),
             Ty::Thing(_) | Ty::Things(_) => Ok(()),
             Ty::Point | Ty::Points if f.only(&[f.t]) => Ok(()),
             Ty::Point | Ty::Points if name.is_some() => Ok(()),
@@ -588,6 +677,21 @@ impl Graph {
         }
     }
 
+    /// x=1=2: false, whatever x is
+    fn never(&mut self, sides: &[Ast]) -> bool {
+        (1..sides.len()).any(|k| {
+            let pair = &sides[k - 1..=k];
+            if !pair.iter().all(|s| self.free_names(s, &[]).is_empty()) {
+                return false;
+            }
+            let test = Ast::When(vec![(Ast::Compare(pair.to_vec(), vec![Cmp::Eq]), None)], None);
+            let Ok((code, Ty::Num)) = crate::code::compile_function(self, &test, &[], 0) else { return false };
+            let before = self.begin_reading();
+            let v = self.run_with(&code, &[]);
+            self.end_reading(before, &mut vec![]);
+            v.num().v().is_nan()
+        })
+    }
     fn judge_equation(&mut self, label: &str, a: &Ast, sides: &[Ast], how: &[Cmp], f: &Free) -> Result<(), Fault> {
         let (x, y, r, turn) = (f.x, f.y, f.r, f.turn);
         const IMPLICIT: &str = "We only support implicit equations of x and y.";
@@ -609,10 +713,16 @@ impl Graph {
         // as a condition: kinds that can't be compared are found there
         let tested = Ast::When(vec![(a.clone(), None)], None);
         self.kind_with(label, &tested, &[], &f.all).map_err(|e| text_of(&e))?;
+        if how.len() == 2 && equal == 0 && f.all.is_empty() && sides.iter().any(|s| matches!(s, Ast::Name(_))) {
+            return Err("We only plot double inequalities of x and y.".into());
+        }
         if f.all.is_empty() {
             return Ok(());
         }
         if how.len() > 1 && equal > 0 {
+            if self.never(sides) {
+                return Ok(());
+            }
             return Err("This calculator cannot plot chained equations.".into());
         }
         if how.len() > 2 {
@@ -621,6 +731,9 @@ impl Graph {
         let is = |s: &Ast, n: Name| matches!(s, Ast::Name(m) if *m == n);
         let hangs = |g: &Graph, s: &Ast| g.free_names(s, &[]);
         if how.len() == 2 {
+            if !f.has(x) && !f.has(y) && sides.iter().all(|s| matches!(s, Ast::Name(_))) && f.all.len() > 1 {
+                return Err("We only plot double inequalities of x and y.".into());
+            }
             if !f.has(x) && !f.has(y) && hangs(self, &sides[1]).is_empty() {
                 return Err(self.define(&f.others(&[])));
             }
@@ -710,12 +823,23 @@ fn degree(a: &Ast, n: Name) -> Option<u32> {
         Ast::Name(_) => Some(1),
         Ast::Neg(a) => degree(a, n),
         Ast::Op(Op::Add | Op::Sub, a, b) => Some(degree(a, n)?.max(degree(b, n)?)),
-        Ast::Op(Op::Mul | Op::Beside, a, b) => Some(degree(a, n)? + degree(b, n)?),
+        Ast::Op(Op::Mul | Op::Cross | Op::Beside, a, b) => Some(degree(a, n)? + degree(b, n)?),
         Ast::Op(Op::Div, a, b) if degree(b, n) == Some(0) => degree(a, n),
         Ast::Op(Op::Pow, a, b) => match **b {
             Ast::Num(k) if k.v() >= 0.0 && k.v().fract() == 0.0 => Some(degree(a, n)? * k.v() as u32),
             _ => None,
         },
         _ => None,
+    }
+}
+
+const NO_SPACE: &str = "This calculator cannot plot a 3d point.";
+/// (1,2,3), or a list of such, with nothing but numbers in it: a row of its own would have to draw that
+fn written_in_space(a: &Ast) -> bool {
+    let number = |a: &Ast| matches!(a, Ast::Num(n) if n.v().is_finite() && ![std::f64::consts::E, std::f64::consts::PI].contains(&n.v())) || matches!(a, Ast::Neg(a) if matches!(**a, Ast::Num(_)));
+    match a {
+        Ast::Group(xs) => xs.len() == 3 && xs.iter().all(number),
+        Ast::List(xs) => !xs.is_empty() && xs.iter().all(|x| matches!(x, Ast::Group(_)) && written_in_space(x)),
+        _ => false,
     }
 }

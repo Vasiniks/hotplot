@@ -1,6 +1,6 @@
 //! The commands of the program: see docs/engine.md
 use crate::graph::{Graph, Kind};
-use crate::{desk, maths, play, print, value, versions, window};
+use crate::{desk, maths, play, print, reel, value, versions, window};
 use web_time::Instant;
 
 pub fn main() {
@@ -16,6 +16,7 @@ pub fn main() {
 
 fn command() -> Result<(), String> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let film = film(&mut args)?;
     let mut option = |name: &str| -> Option<String> {
         let i = args.iter().position(|a| a == name)?;
         args.remove(i);
@@ -40,6 +41,12 @@ fn command() -> Result<(), String> {
         Some("joined") => maths::JOINED.store(true, std::sync::atomic::Ordering::Relaxed),
         _ => return Err("--names is index or joined".into()),
     }
+    let areas = option("--areas");
+    match areas.as_deref() {
+        None | Some("card") => {}
+        Some("processor") => crate::areas::ON.store(false, std::sync::atomic::Ordering::Relaxed),
+        _ => return Err("--areas is card or processor".into()),
+    }
     let scale = option("--scale").map(|s| s.parse().ok().filter(|s| (0.5..=4.0).contains(s)).ok_or("--scale is written 1.25")).transpose()?;
     // "yes" or "no" behind it; alone it is yes
     let panel = args.iter().position(|a| a == "--panel").map(|i| {
@@ -53,7 +60,7 @@ fn command() -> Result<(), String> {
     let each = args.iter().position(|a| a == "--each").map(|i| args.remove(i)).is_some();
     let partly = args.iter().position(|a| a == "--partly").map(|i| args.remove(i)).is_some();
     let [what, file, rest @ ..] = args.as_slice() else {
-        return Err("write: hotplot-engine run|values|frame|time|draws graph.json, shot graph.json picture.png, or play|bench graph.json script.json (options in docs/engine.md)".into());
+        return Err("write: hotplot-engine run|values|frame|time|draws|smooth graph.json, shot graph.json picture.png, play|bench graph.json script.json, or film graph.json film.mp4 --ticks 100 (options in docs/engine.md)".into());
     };
     let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     let mut json = serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
@@ -66,7 +73,7 @@ fn command() -> Result<(), String> {
         print::set_values(&mut g, &serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?)?;
     }
     let loaded = start.elapsed();
-    complain(&g, partly || what == "run" || what == "shot")?;
+    complain(&g, partly || what == "run" || what == "shot" || what == "smooth")?;
     match what.as_str() {
         "values" => print::values(&mut g, out.as_deref())?,
         "time" => {
@@ -102,7 +109,7 @@ fn command() -> Result<(), String> {
                 std::fs::write(&file, state.to_string()).map_err(|e| format!("{file}: {e}"))?;
             }
             if let Some(file) = picture {
-                window::shot(&mut g, &folder, &file, scale.unwrap_or(1.0), 0, &[])?;
+                window::shot(&mut g, &folder, &file, scale.unwrap_or(1.0), 0, &[], areas.is_some())?;
             }
             if !same {
                 std::process::exit(1);
@@ -112,8 +119,16 @@ fn command() -> Result<(), String> {
             let script = script(clicks)?;
             window::run(&mut g, &json, window::Options { folder, seconds, script, shot: picture, panel: panel.unwrap_or(true), file: Some(file.into()) }, asked)?;
         }
+        "film" => {
+            let what = film.what.ok_or("film wants --ticks 100, --slider a 0 10 0.1 or --action name 100")?;
+            let file = rest.first().ok_or("film wants a file: film graph.json film.mp4")?;
+            let scale = scale.unwrap_or(1.0);
+            let whole = |v: f64| (v * scale).round() as u32;
+            reel::film(&g, &json, file, reel::Options { folder: &folder, size: (whole(size.0), whole(size.1)), scale, fps: film.fps, range: film.range, what })?;
+        }
         "shot" if panel == Some(true) => window::shot_of_window(&mut g, &json, &folder, rest.first().ok_or("shot wants a file: shot graph.json picture.png")?, window, scale.unwrap_or(1.0), &script(clicks)?)?,
-        "shot" => window::shot(&mut g, &folder, rest.first().ok_or("shot wants a file: shot graph.json picture.png")?, scale.unwrap_or(1.0), runs.unwrap_or(0), mouse.as_ref().and_then(|m| m.as_array()).map_or(&[][..], |m| m))?,
+        "shot" => window::shot(&mut g, &folder, rest.first().ok_or("shot wants a file: shot graph.json picture.png")?, scale.unwrap_or(1.0), runs.unwrap_or(0), mouse.as_ref().and_then(|m| m.as_array()).map_or(&[][..], |m| m), areas.is_some())?,
+        "smooth" => window::smooth(&mut g, &folder, scale.unwrap_or(1.0), runs.unwrap_or(120), seconds)?,
         "bench" => {
             let file = rest.first().ok_or("bench wants a script: bench graph.json script.json")?;
             let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
@@ -135,6 +150,34 @@ fn command() -> Result<(), String> {
         _ => return Err(format!("{what} is no command ({rest:?})")),
     }
     Ok(())
+}
+
+struct Film {
+    what: Option<reel::What>,
+    fps: f64,
+    range: Option<[f64; 4]>,
+}
+/// what is said about a film, taken out of the arguments
+fn film(args: &mut Vec<String>) -> Result<Film, String> {
+    let mut take = |name: &str, count: usize, how: &str| -> Result<Option<Vec<String>>, String> {
+        let Some(i) = args.iter().position(|a| a == name) else { return Ok(None) };
+        if i + count >= args.len() {
+            return Err(format!("{name} is written {name} {how}"));
+        }
+        Ok(Some(args.drain(i..=i + count).skip(1).collect()))
+    };
+    let number = |t: &str| t.parse::<f64>().ok().filter(|v| v.is_finite()).ok_or(format!("{t} is no number"));
+    let count = |t: &str| t.parse::<usize>().map_err(|_| format!("{t} is no number of pictures"));
+    let ticks = take("--ticks", 1, "100")?.map(|t| Ok::<_, String>(reel::What::Ticks(count(&t[0])?))).transpose()?;
+    let slider = take("--slider", 4, "a 0 10 0.1")?.map(|t| Ok::<_, String>(reel::What::Slider { name: t[0].clone(), from: number(&t[1])?, to: number(&t[2])?, by: number(&t[3])? })).transpose()?;
+    let action = take("--action", 2, "name 100")?.map(|t| Ok::<_, String>(reel::What::Action(t[0].clone(), count(&t[1])?))).transpose()?;
+    let fps = take("--fps", 1, "30")?.map_or(Ok(30.0), |t| number(&t[0]))?;
+    let range = take("--range", 4, "left right bottom top")?.map(|t| Ok::<_, String>([number(&t[0])?, number(&t[1])?, number(&t[2])?, number(&t[3])?])).transpose()?;
+    let mut all: Vec<reel::What> = [ticks, slider, action].into_iter().flatten().collect();
+    if all.len() > 1 {
+        return Err("a film is made of ticks, of a slider or of an action, not of several".into());
+    }
+    Ok(Film { what: all.pop(), fps, range })
 }
 
 fn script(file: Option<String>) -> Result<Vec<serde_json::Value>, String> {
@@ -526,10 +569,64 @@ mod tests {
     /// TOGETHER: another file to compare with instead
     #[test]
     fn tables_and_regressions_as_in_desmos() {
-        std::thread::Builder::new().stack_size(512 << 20).spawn(compare_graphs).unwrap().join().unwrap();
-    }
-    fn compare_graphs() {
         let file = std::env::var("TOGETHER").unwrap_or(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/together.json").into());
+        std::thread::Builder::new().stack_size(512 << 20).spawn(|| compare_graphs(file)).unwrap().join().unwrap();
+    }
+    /// tests/edges.json: infinity, comparisons, recursion, sliders, scope, points in space, tones ...; made with tools/cases.mjs.
+    /// "differs": known not to be the same (random draws above all)
+    #[test]
+    fn edges_as_in_desmos() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/edges.json").to_string();
+        std::thread::Builder::new().stack_size(512 << 20).spawn(|| compare_graphs(file)).unwrap().join().unwrap();
+    }
+    /// tests/table.json: every operator and function with every kind of value, and matrices; made with tools/cases.mjs
+    #[test]
+    fn table_as_in_desmos() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/table.json").to_string();
+        std::thread::Builder::new().stack_size(512 << 20).spawn(|| compare_graphs(file)).unwrap().join().unwrap();
+    }
+    /// tests/integrals.json: integrals with what the real Desmos said: "same" to the last bits, "close" to 8 digits, "differs" where Desmos
+    /// itself is off (it halves the way 30 times at most) or both miss a narrow hill
+    #[test]
+    fn integrals_as_in_desmos() {
+        let all: Json = serde_json::from_str(include_str!("../tests/integrals.json")).unwrap();
+        let mut g = Graph::load(&json!({ "expressions": { "list": [] }, "graph": { "viewport": {} } }), (1000.0, 600.0)).unwrap();
+        let number = |v: &Json| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()));
+        let mut bad = vec![];
+        for row in all.as_array().unwrap() {
+            let within = match row[2].as_str() { Some("same") => 4e-16, Some("close") => 1e-8, _ => continue };
+            let ours = g.eval(row[0].as_str().unwrap()).map_or_else(|e| json!(e), |v| print::to_json(&v.0));
+            let ok = number(&ours).zip(number(&row[1])).is_some_and(|(a, b)| a == b || a.is_nan() && b.is_nan() || (a - b).abs() <= within * b.abs());
+            if !ok {
+                bad.push(format!("{}: here {ours}, Desmos {}", row[0], row[1]));
+            }
+        }
+        assert!(bad.is_empty(), "{} differ:\n{}", bad.len(), bad.join("\n"));
+    }
+    /// tests/exact.json: definitions, and formulas with what the real Desmos said of them, the same to the last bit: where it counts in
+    /// fractions and where in floats
+    #[test]
+    fn exact_as_in_desmos() {
+        let all: Json = serde_json::from_str(include_str!("../tests/exact.json")).unwrap();
+        let list: Vec<Json> = all["given"].as_array().unwrap().iter().enumerate().map(|(i, l)| json!({ "type": "expression", "id": i.to_string(), "latex": l })).collect();
+        let mut g = Graph::load(&json!({ "expressions": { "list": list }, "graph": { "viewport": {} } }), (1000.0, 600.0)).unwrap();
+        let mut bad = vec![];
+        fn same(a: &Json, b: &Json) -> bool {
+            match (a, b) {
+                (Json::Array(a), Json::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b)),
+                (a, b) => a.as_f64().zip(b.as_f64()).map_or(a == b, |(a, b)| a == b),
+            }
+        }
+        for row in all["said"].as_array().unwrap() {
+            let latex = row[0].as_str().unwrap();
+            let ours = g.eval(latex).map_or_else(|e| json!(e), |v| print::to_json(&v.0));
+            if !same(&ours, &row[1]) {
+                bad.push(format!("{latex}: here {ours}, Desmos {}", row[1]));
+            }
+        }
+        assert!(bad.is_empty(), "{} differ:\n{}", bad.len(), bad.join("\n"));
+    }
+    fn compare_graphs(file: String) {
         let graphs: Json = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
         let (mut bad, mut count) = (vec![], 0);
         for one in graphs.as_array().unwrap() {
@@ -541,18 +638,22 @@ mod tests {
             for (k, v) in one["settings"].as_object().unwrap() {
                 paper[k] = v.clone();
             }
-            let mut g = match Graph::load(&json!({ "expressions": { "list": list }, "graph": paper }), (1000.0, 600.0)) {
+            let mut g = match Graph::load(&json!({ "expressions": { "list": list }, "graph": paper, "randomSeed": one["seed"] }), (1000.0, 600.0)) {
                 Ok(g) => g,
                 Err(e) => { bad.push(e); continue }
             };
-            for (i, p) in one["said"].as_array().unwrap().iter().enumerate() {
+            for (i, p) in one["said"].as_array().unwrap().iter().enumerate().filter(|p| p.1["differs"] != true) {
                 count += 1;
                 let mut wrong = vec![];
                 let mut same = |what: &str, ours: Json, theirs: Json, close: f64| if !near(&ours, &theirs, close) { wrong.push(format!("{what}: here {ours}, Desmos {theirs}")) };
                 let says = g.says(i);
                 same("says", json!(says.error), p["error"].clone(), 0.0);
                 if p["type"].is_number() && p["type"] != 5 {
-                    let v = g.value_shown(i).map_or(json!(null), |(ty, v)| json!([print::code_of(ty), print::to_json(&v)]));
+                    let truth = |v: &Json| json!(v == &json!(1.0));
+                    let v = g.value_shown(i).map_or(json!(null), |(ty, v)| {
+                        let v = print::to_json(&v);
+                        json!([print::code_of(ty), if ty == value::Ty::Cond { truth(&v) } else if ty == value::Ty::Conds { v.as_array().unwrap().iter().map(truth).collect() } else { v }])
+                    });
                     same("value", v, json!([p["type"], p["value"]]), 1e-6);
                 }
                 if let Some(columns) = p["columns"].as_array() {
@@ -585,7 +686,7 @@ mod tests {
                 if !wrong.is_empty() {
                     let l = &g.items[i].json;
                     let l = if l["columns"].is_array() { l["columns"].as_array().unwrap().iter().map(|c| format!("{}: {}", c["latex"], c["values"])).collect::<Vec<_>>().join("; ") } else { l["latex"].to_string() };
-                    bad.push(format!("{l}\n      {}", wrong.join("\n      ")));
+                    bad.push(format!("{l}\n      {}{}", wrong.join("\n      "), if std::env::var("PLACES").is_ok() { format!("\n      at {} {i}", one["name"]) } else { String::new() }));
                 }
             }
         }

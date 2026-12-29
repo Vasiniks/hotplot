@@ -81,6 +81,10 @@ pub fn slope(a: &Ast, known: &mut Known, g: &mut Graph) -> R<Ast> {
                 Op::Add => add(da, db),
                 Op::Sub => add(da, neg(db)),
                 Op::Mul | Op::Beside => add(mul(da, b), mul(a, db)),
+                Op::Cross => {
+                    let cross = |a: Ast, b: Ast| if is(&a, ZERO) || is(&b, ZERO) || is(&a, ONE) || is(&b, ONE) { mul(a, b) } else { Ast::Op(Op::Cross, a.into(), b.into()) };
+                    add(cross(da, b), cross(a, db))
+                }
                 Op::Of => div(add(mul(da, b), mul(a, db)), k(num::int(100))),
                 Op::Div => add(div(da, b.clone()), neg(div(mul(a, db), pow(b, k(num::int(2)))))),
                 Op::Pow => {

@@ -34,7 +34,7 @@ impl Names {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Cmp {
     Eq,
     Lt,
@@ -48,6 +48,8 @@ pub enum Op {
     Add,
     Sub,
     Mul,
+    /// \times: of two points in space the cross product, else like Mul
+    Cross,
     /// a product without a sign: the same, but for two points
     Beside,
     Div,
@@ -266,6 +268,60 @@ fn called(w: &str, a: Ast) -> Ast {
 }
 const UNCLEAR: &str = "Sorry, I don't understand this.";
 
+/// does `\sum^{3}` stand here?
+fn ends_upper(t: &[Tok]) -> bool {
+    let mut deep = 0;
+    let from = t.iter().rposition(|x| {
+        deep += match x { Tok::Sign("}") => 1, Tok::Sign("{") => -1, _ => 0 };
+        deep <= 0
+    });
+    matches!(from, Some(i) if i > 1 && t[i] == Tok::Sign("{") && t[i - 1] == Tok::Sign("^") && matches!(&t[i - 2], Tok::Word(w) if BIG.contains(&w.as_str())))
+}
+
+/// where the one argument ends that starts at c[i] without braces: a sign, a word, a whole \frac12 or \left(...\right)
+fn one_argument(c: &[char], i: usize) -> usize {
+    let word = |i: usize| c[i + 1..].iter().take_while(|x| x.is_ascii_alphabetic()).count();
+    let is = |i: usize, w: &str| c[i] == '\\' && word(i) == w.len() && c[i + 1..].iter().zip(w.chars()).all(|(a, b)| *a == b);
+    if i >= c.len() {
+        return c.len();
+    }
+    if is(i, "frac") {
+        let mut at = i + 5;
+        for _ in 0..2 {
+            while c.get(at).is_some_and(|x| x.is_whitespace()) {
+                at += 1;
+            }
+            at = if c.get(at) == Some(&'{') {
+                let mut deep = 0;
+                c[at..].iter().position(|x| {
+                    deep += match x { '{' => 1, '}' => -1, _ => 0 };
+                    deep == 0
+                }).map_or(c.len(), |n| at + n + 1)
+            } else {
+                one_argument(c, at)
+            };
+        }
+        return at;
+    }
+    if is(i, "left") {
+        let (mut deep, mut at) = (0, i);
+        while at < c.len() {
+            if is(at, "left") {
+                deep += 1;
+            } else if is(at, "right") {
+                deep -= 1;
+                if deep == 0 {
+                    let after = at + 6;
+                    return if c.get(after) == Some(&'\\') { after + 1 + word(after).max(1) } else { after + 1 }.min(c.len());
+                }
+            }
+            at += 1;
+        }
+        return c.len();
+    }
+    if c[i] == '\\' { (i + 1 + word(i).max(1)).min(c.len()) } else { i + 1 }
+}
+
 fn tokens(s: &str, names: &mut Names) -> Result<Vec<Tok>, Error> {
     let c: Vec<char> = s.chars().collect();
     let mut out = vec![];
@@ -273,18 +329,25 @@ fn tokens(s: &str, names: &mut Names) -> Result<Vec<Tok>, Error> {
     // so many arguments follow that can stand without braces: after ^ and _ one, after \frac two
     let mut single = 0;
     let mut braces: Vec<u32> = vec![];
+    // the brackets of \sqrt[3]: how deep they stand; and is it their argument that comes?
+    let (mut roots, mut rooted): (Vec<usize>, bool) = (vec![], false);
+    let mut deep = 0;
     while i < c.len() {
         let ch = c[i];
         if single > 0 && !ch.is_whitespace() {
             single -= 1;
+            let rooted = std::mem::take(&mut rooted);
             if ch != '{' {
                 out.push(Tok::Sign("{"));
                 if ch == '\\' {
-                    let long = c[i + 1..].iter().take_while(|x| x.is_ascii_alphabetic()).count().max(1);
-                    let word: String = c[i..(i + 1 + long).min(c.len())].iter().collect();
+                    let end = one_argument(&c, i);
+                    let word: String = c[i..end].iter().collect();
+                    if word == "\\sqrt" || rooted && word.starts_with("\\frac") {
+                        return wrong(UNCLEAR);
+                    }
                     let inner = tokens(&word, names)?;
                     out.extend(inner.into_iter().filter(|t| *t != Tok::End));
-                    i += 1 + long;
+                    i = end;
                 } else {
                     match ch {
                         '-' | '+' => return wrong(format!("You need something after the '{ch}' symbol.")),
@@ -396,6 +459,7 @@ fn tokens(s: &str, names: &mut Names) -> Result<Vec<Tok>, Error> {
                     }
                 }
                 match w.as_str() {
+                    "ldots" => out.push(Tok::Sign("...")),
                     "left" | "right" => {
                         // the bracket itself says enough, but for |
                         while i < c.len() && c[i] == ' ' {
@@ -443,6 +507,9 @@ fn tokens(s: &str, names: &mut Names) -> Result<Vec<Tok>, Error> {
                             out.push(Tok::Word("log_".into()));
                         } else if WORDS.contains(&word.as_str()) || function_of(&word).is_some() && (word != "p" || out.last() == Some(&Tok::Dot)) {
                             out.push(Tok::Word(word));
+                        } else if let Some(x) = word.chars().find(|x| !x.is_ascii_alphabetic()).filter(|x| x.is_ascii_digit()) {
+                            let _ = x;
+                            return wrong(format!("Sorry, I don't understand the '{word}' symbol."));
                         } else {
                             // no function: a long name
                             let mut n = format!("\\{word}");
@@ -456,7 +523,9 @@ fn tokens(s: &str, names: &mut Names) -> Result<Vec<Tok>, Error> {
                         out.push(Tok::Word(w));
                     }
                     "sqrt" => {
-                        if c.get(i) != Some(&'[') {
+                        if c.get(i) == Some(&'[') {
+                            roots.push(deep);
+                        } else {
                             single = 1;
                         }
                         out.push(Tok::Word(w));
@@ -486,6 +555,10 @@ fn tokens(s: &str, names: &mut Names) -> Result<Vec<Tok>, Error> {
                 single = 1;
                 out.push(Tok::Sign("_"));
             }
+            '_' if ends_upper(&out) => {
+                single = 1;
+                out.push(Tok::Sign("_"));
+            }
             '_' => return match out.last() {
                 Some(Tok::Word(w)) if function_of(w).is_some() => wrong(format!("'{w}' cannot have a subscript.")),
                 Some(Tok::Name(_)) => wrong(UNCLEAR),
@@ -495,7 +568,16 @@ fn tokens(s: &str, names: &mut Names) -> Result<Vec<Tok>, Error> {
             ')' => out.push(Tok::Sign(")")),
             ',' => out.push(Tok::Sign(",")),
             _ => {
-                let all = ["(", ")", "[", "]", "+", "-", "*", "/", "=", "<", ">", ",", ":", "'", "!", "~", "%", ";", "&"];
+                if ch == '[' {
+                    deep += 1;
+                } else if ch == ']' {
+                    deep = usize::saturating_sub(deep, 1);
+                    if roots.last() == Some(&deep) {
+                        roots.pop();
+                        (single, rooted) = (1, true);
+                    }
+                }
+                let all = ["(", ")", "[", "]", "+", "-", "*", "/", "=", "<", ">", ",", ":", "'", "!", "~", ";", "&"];
                 match all.iter().find(|x| x.starts_with(ch)) {
                     Some(&x) => out.push(Tok::Sign(x)),
                     None if ch == '#' => return wrong("Use # to make a matrix. Type #22 for a 2\u{d7}2 matrix."),
@@ -565,6 +647,8 @@ pub struct Parser<'a> {
     i: usize,
     names: &'a Names,
     is_function: &'a dyn Fn(Name) -> bool,
+    /// is the number that comes the second factor of c2\frac12?
+    beside: bool,
     is_known: &'a dyn Fn(Name) -> bool,
     draws: &'a mut u32,
     /// inside an integral, which ends at its dx
@@ -687,6 +771,21 @@ impl Parser<'_> {
     fn at_binding(&self, i: usize) -> bool {
         matches!(self.t[i], Tok::Name(_)) && self.t.get(i + 1) == Some(&Tok::Sign("="))
     }
+    /// e, pi or tau here, which nothing else can be called
+    fn constant(&self, i: usize) -> Option<&'static str> {
+        match &self.t[i] {
+            Tok::Name(n) if self.names.list[*n as usize] == "e" => Some("e"),
+            Tok::Word(w) if w == "pi" => Some("π"),
+            Tok::Word(w) if w == "tau" => Some("τ"),
+            _ => None,
+        }
+    }
+    fn no_constant(&self) -> R<()> {
+        match self.constant(self.i).filter(|_| self.t.get(self.i + 1) == Some(&Tok::Sign("="))) {
+            Some(c) => wrong(format!("Substituting for '{c}' is not allowed.")),
+            None => Ok(()),
+        }
+    }
     /// a value with any `for` / `with` behind it
     fn full(&mut self) -> R<Ast> {
         let mut a = self.sum()?;
@@ -720,6 +819,7 @@ impl Parser<'_> {
             const FORM: &str = "'with' must be followed by one or more variable definitions.";
             let mut binds: Vec<(Name, Ast)> = vec![];
             loop {
+                self.no_constant()?;
                 if !self.at_binding(self.i) {
                     return wrong(FORM);
                 }
@@ -748,8 +848,13 @@ impl Parser<'_> {
         let mut wide = None;
         let (mut binds, mut spans): (Vec<(Name, Ast)>, Vec<(Name, Ast, Ast)>) = (vec![], vec![]);
         loop {
+            self.no_constant()?;
             if self.at_binding(self.i) {
                 binds.push(self.binding()?);
+                let n = binds.last().unwrap().0;
+                if (self.is_function)(n) {
+                    return wrong(format!("Substituting for '{}' is not allowed because it is a function.", shown_name(&self.names.list[n as usize])));
+                }
                 if self.names.is_i(binds.last().unwrap().0) {
                     return wrong("Substituting for 'i' is not allowed.");
                 }
@@ -780,9 +885,9 @@ impl Parser<'_> {
         }
         if spans.is_empty() {
             // a list that depends on another variable of the same `for`
-            for (k, b) in binds.iter().enumerate() {
+            for b in binds.iter().rev() {
                 let mut on = None;
-                crate::graph::names_in_order(&b.1, &mut vec![], &mut |n| if binds.iter().enumerate().any(|(j, o)| j != k && o.0 == n) { on = Some(n) });
+                crate::graph::names_in_order(&b.1, &mut vec![], &mut |n| if binds.iter().any(|o| o.0 == n) { on = Some(n) });
                 if let Some(n) = on {
                     return wrong(format!("A definition on the right-hand side of 'for' can't depend on input variable '{}'.", shown_name(&self.names.list[n as usize])));
                 }
@@ -852,6 +957,9 @@ impl Parser<'_> {
     }
     fn set(&mut self, a: Ast) -> R<Ast> {
             self.i += 1;
+            if matches!(a, Ast::Num(n) if n.v() == std::f64::consts::E) {
+                return wrong("Variable 'e' cannot be updated.");
+            }
             let Ast::Name(n) = a else { return wrong("The left hand side of '→' should be a variable name like 'a'.") };
             if !self.operand_follows() {
                 return both_sides("->");
@@ -859,6 +967,9 @@ impl Parser<'_> {
             let mut v = self.sum()?;
             while self.at_word("with") {
                 v = self.bound(v)?;
+            }
+            if self.at("->") {
+                return wrong(if matches!(v, Ast::Name(_)) { "Cannot update a variable to an action." } else { "The left hand side of '→' should be a variable name like 'a'." });
             }
             Ok(Ast::Set(n, v.into()))
     }
@@ -960,7 +1071,7 @@ impl Parser<'_> {
         let mut a = self.power()?;
         loop {
             if self.times() || self.at("/") {
-                let op = if self.times() { Op::Mul } else { Op::Div };
+                let op = if self.at("\u{d7}") { Op::Cross } else if self.times() { Op::Mul } else { Op::Div };
                 if !self.next_operand() {
                     return self.no_side();
                 }
@@ -968,6 +1079,7 @@ impl Parser<'_> {
                 a = Ast::Op(op, a.into(), b.into());
             } else if self.starts_value() {
                 self.check_beside()?;
+                self.beside = matches!((self.peek(), self.t.get(self.i + 1)), (Tok::Num(_), Some(Tok::Word(w))) if w == "frac");
                 a = Ast::Op(Op::Beside, a.into(), self.power()?.into());
             } else {
                 return Ok(a);
@@ -1023,7 +1135,12 @@ impl Parser<'_> {
                         }
                     }
                 }
-                a = Ast::Op(Op::Pow, a.into(), self.braced("Superscripts cannot be empty.")?.into());
+                let bracketed = self.at("{") && self.t.get(self.i + 1) == Some(&Tok::Sign("("));
+                let mut b = self.braced("Superscripts cannot be empty.")?;
+                if matches!(b, Ast::Name(n) if bracketed && self.is_named(n, "T")) {
+                    b = Ast::Op(Op::Mul, b.into(), Ast::Num(num::ONE).into()); // M^{(T)} is no turned matrix
+                }
+                a = Ast::Op(Op::Pow, a.into(), b.into());
                 if self.at("^") {
                     return wrong(UNCLEAR);
                 }
@@ -1051,6 +1168,9 @@ impl Parser<'_> {
             } else if self.at("'") {
                 return wrong("Sorry, I don't understand this use of prime notation.");
             } else if *self.peek() == Tok::Dot {
+                if matches!(self.t[self.i - 1], Tok::Num(_)) {
+                    return wrong("Sorry, I don't understand this use of '.' after a constant number.");
+                }
                 self.i += 1;
                 a = self.member(a)?;
             } else {
@@ -1080,6 +1200,7 @@ impl Parser<'_> {
                 }
             }
         })?;
+        sides.iter_mut().for_each(join_range);
         match sides.len() {
             1 => Ok(Ast::At(a.into(), sides.pop().unwrap())),
             2 => {
@@ -1101,7 +1222,7 @@ impl Parser<'_> {
             Tok::Name(n) => {
                 let name = &self.names.list[n as usize];
                 match name.as_str() {
-                    "x" | "y" | "z" => {}
+                    "x" | "y" | "z" | "r" | "g" | "b" => {}
                     "p" if !(self.is_function)(n) => {}
                     _ if (self.is_function)(n) => return wrong(format!("Function '{}' cannot be called with dot notation.", shown_name(name))),
                     _ => return wrong("Sorry, I don't understand the way that '.' is used here."),
@@ -1123,7 +1244,8 @@ impl Parser<'_> {
         if matches!(w.as_str(), "real" | "imag") && self.at("(") {
             return wrong(format!("'.{w}' cannot be followed by parentheses."));
         }
-        let Some((f, extra, name)) = function_of(&w).filter(|f| (self.names.complex || !matches!(f.2, "real" | "imag" | "conj" | "arg")) && !w.ends_with("Test") && w != "points" && !(w == "p" && matches!(self.t[self.i - 1], Tok::Word(_)))) else {
+        let of_things = matches!(crate::complain::wanted(&w), Some("a polygon" | "a circle or arc" | "a vector"));
+        let Some((f, extra, name)) = function_of(&w).filter(|f| !of_things && (self.names.complex || !matches!(f.2, "real" | "imag" | "conj" | "arg")) && !w.ends_with("Test") && w != "points" && !(w == "p" && matches!(self.t[self.i - 1], Tok::Word(_)))) else {
             return wrong(format!("Sorry, I don't understand the way that '{}' is used here.", "."));
         };
         let mut args = vec![a];
@@ -1133,6 +1255,9 @@ impl Parser<'_> {
         }
         if self.take("(") {
             args.extend(self.items(")")?);
+            if args.len() == 1 && crate::complain::is_plain(&w) {
+                return wrong(format!("Function '{w}' cannot be called with dot notation."));
+            }
         }
         let y = match (f, extra) {
             (Some(f), _) => self.function(f, args),
@@ -1148,6 +1273,20 @@ impl Parser<'_> {
             Big::Integral => ("integral", "Integrals must have upper and lower bounds."),
         };
         let body_missing = || wrong(format!("What do you want to take the {what} of?"));
+        if self.at("^") {
+            // the upper end first: put the other way round
+            let end = |from: usize| {
+                let mut deep = 0;
+                (from..self.t.len()).find(|&i| {
+                    deep += match &self.t[i] { Tok::Sign("{") => 1, Tok::Sign("}") => -1, _ => 0 };
+                    deep == 0
+                })
+            };
+            let Some(middle) = end(self.i + 1).map(|i| i + 1).filter(|&i| self.t.get(i) == Some(&Tok::Sign("_"))) else { return wrong(bounds) };
+            let Some(last) = end(middle + 1) else { return self.unclear() };
+            let long = middle - self.i;
+            self.t[self.i..=last].rotate_left(long);
+        }
         if !self.take("_") {
             return wrong(bounds);
         }
@@ -1158,6 +1297,9 @@ impl Parser<'_> {
             self.need("{")?;
             if self.at("}") {
                 return wrong(bounds);
+            }
+            if let Some(c) = self.constant(self.i) {
+                return wrong(format!("You can't use '{c}' as an index because it's already defined."));
             }
             let Tok::Name(n) = *self.peek() else { return wrong(format!("Lower bound of a {what} must set a variable equal to a number. Try n=1.")) };
             self.i += 1;
@@ -1190,6 +1332,9 @@ impl Parser<'_> {
         }
         self.i += 1;
         let Tok::Name(n) = *self.peek() else { return self.unclear() };
+        if let Some(c) = self.constant(self.i) {
+            return wrong(format!("You can't use '{c}' as an integration variable because it's already defined."));
+        }
         self.i += 1;
         if self.at("^") {
             return wrong("Integration variable cannot have a superscript.");
@@ -1220,6 +1365,9 @@ impl Parser<'_> {
                 if s.take(end) {
                     if for_ends && out.len() > 1 && end == ")" {
                         return wrong("Points are written like this: (1, 2).");
+                    }
+                    if end == "]" {
+                        join_range(&mut out);
                     }
                     return Ok(out);
                 }
@@ -1259,6 +1407,9 @@ impl Parser<'_> {
                     let mut strokes = 0;
                     while self.take("'") {
                         strokes += 1;
+                    }
+                    if !(self.is_function)(n) && !(self.is_known)(n) && self.at("(") {
+                        return wrong(format!("Function '{}' is not defined.", shown_name(&self.names.list[n as usize])));
                     }
                     if !(self.is_function)(n) || !self.take("(") {
                         return wrong("Sorry, I don't understand this use of prime notation.");
@@ -1335,14 +1486,19 @@ impl Parser<'_> {
     fn mixed(&mut self, text: &str, n: Num) -> R<Ast> {
         let from = self.i;
         self.i += 1;
+        let beside = std::mem::take(&mut self.beside);
         let part = self.frac()?;
-        let Ast::Op(_, a, b) = &part else { return Ok(part) };
+        self.beside = false;
+        let Ast::Op(_, a, b) = &part else {
+            self.i = from; // a derivative: 2 times it
+            return Ok(Ast::Num(n));
+        };
         let whole = |a: &Ast| matches!(a, Ast::Num(n) if n.d == 1.0) && self.i == from + 7; // {1}{2}, no {(1)}
         if !whole(a) || !whole(b) {
             self.i = from;
             return Ok(Ast::Num(n));
         }
-        if self.at_word("frac") {
+        if self.at_word("frac") || beside {
             let say = |a: &Ast| if let Ast::Num(n) = a { format!("{}", n.v()) } else { String::new() };
             return wrong(format!("Sorry, I don't know what to do with mixed number '{text} {}/{}'. Try using a '*' symbol around it.", say(a), say(b)));
         }
@@ -1542,7 +1698,7 @@ impl Parser<'_> {
         self.check_loose(w, first, &a)?;
         loop {
             if self.times() || self.at("/") {
-                let op = if self.times() { Op::Mul } else { Op::Div };
+                let op = if self.at("\u{d7}") { Op::Cross } else if self.times() { Op::Mul } else { Op::Div };
                 if !self.next_operand() {
                     return self.no_side();
                 }
@@ -1698,8 +1854,9 @@ pub fn parse(text: &str, names: &mut Names, is_function: &dyn Fn(Name) -> bool, 
     if t.len() == 1 {
         return wrong("You haven't written anything yet.");
     }
-    let brackets = check_brackets(&t);
-    let mut p = Parser { t, i: 0, names, is_function, is_known, draws, integral: false, inside: 0, ended: 0, later: None };
+    // one that Desmos wrote itself (\left without \right) is no typing mistake
+    let brackets = check_brackets(&t).or_else(|e| if text.matches("\\left").count() > text.matches("\\right").count() { wrong(UNCLEAR) } else { Err(e) });
+    let mut p = Parser { t, i: 0, names, is_function, beside: false, is_known, draws, integral: false, inside: 0, ended: 0, later: None };
     let y = p.whole();
     let y = match p.later { Some(e) if y.is_ok() => wrong(e), _ => y };
     match (y, brackets) {
@@ -1752,6 +1909,15 @@ pub fn split_start(latex: &str) -> Option<(String, Vec<&str>, &str)> {
 
 /// "f(a,b)=body" -> (f, Some([a, b]), body); "a=body" -> (a, None, body); None when it is no definition (y=2x is a line to draw)
 pub fn split_define(latex: &str) -> Option<(String, Option<Vec<String>>, &str)> {
+    split_any(latex).filter(|h| !["x", "y", "e"].contains(&h.0.as_str()))
+}
+/// "y(t)=t^2" -> (y, [t], t^2): only a way to draw a curve. y(3) stays 3y everywhere, and the graph has no name more.
+pub fn split_curve(latex: &str) -> Option<(String, Vec<String>, &str)> {
+    let (name, params, body) = split_any(latex)?;
+    let params = params.filter(|p| !p.is_empty() && !p.contains(&name) && !body.trim().is_empty())?;
+    ["x", "y", "e"].contains(&name.as_str()).then_some((name, params, body))
+}
+fn split_any(latex: &str) -> Option<(String, Option<Vec<String>>, &str)> {
     let skip = |s: &str| {
         let mut r = s.trim_start();
         while let Some(x) = r.strip_prefix("\\ ") {
@@ -1765,7 +1931,7 @@ pub fn split_define(latex: &str) -> Option<(String, Option<Vec<String>>, &str)> 
         if rest.starts_with("_{") {
             let end = rest.find('}')?;
             let sub: String = rest[2..end].split_whitespace().collect();
-            return sub.chars().all(|c| c.is_ascii_alphanumeric()).then(|| (format!("{c}_{{{sub}}}"), long + end + 1));
+            return (!sub.is_empty() && sub.chars().all(|c| c.is_ascii_alphanumeric())).then(|| (format!("{c}_{{{sub}}}"), long + end + 1));
         }
         if rest.starts_with('_') {
             let d = rest[1..].chars().next()?;
@@ -1775,9 +1941,6 @@ pub fn split_define(latex: &str) -> Option<(String, Option<Vec<String>>, &str)> 
     };
     let mut at = skip(latex);
     let (name, n) = one_name(&latex[at..])?;
-    if ["x", "y", "e"].contains(&name.as_str()) {
-        return None;
-    }
     at += n + skip(&latex[at + n..]);
     let mut rest = &latex[at..];
     let mut params = None;
@@ -1798,9 +1961,21 @@ pub fn split_define(latex: &str) -> Option<(String, Option<Vec<String>>, &str)> 
         rest = rest[end + close.len()..].trim_start();
     }
     let body = rest.strip_prefix('=')?;
-    // r(θ) = ... is a curve around the middle, r(n) = ... a function like any other; r = ... is both a name and such a curve
-    if name == "r" && params.as_ref().is_some_and(|p: &Vec<String>| p.iter().any(|p| p == "\\theta")) {
-        return None;
-    }
     Some((name, params, body))
+}
+
+/// [1,3,...,9] is [1,3...9]: commas beside the dots mean nothing
+fn join_range(l: &mut Vec<Ast>) {
+    let mut ranges = (0..l.len()).filter(|&i| matches!(l[i], Ast::Range(..)));
+    let (Some(mut i), None) = (ranges.next(), ranges.next()) else { return };
+    let can = |a: &Ast| !matches!(a, Ast::For(..));
+    if matches!(l[i], Ast::Range(None, _)) && i > 0 && can(&l[i - 1]) {
+        let before = l.remove(i - 1);
+        i -= 1;
+        if let Ast::Range(from, _) = &mut l[i] { *from = Some(before.into()) }
+    }
+    if matches!(l[i], Ast::Range(_, None)) && i + 1 < l.len() && can(&l[i + 1]) {
+        let after = l.remove(i + 1);
+        if let Ast::Range(_, to) = &mut l[i] { *to = Some(after.into()) }
+    }
 }

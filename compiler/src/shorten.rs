@@ -84,7 +84,9 @@ impl Shorten<'_> {
     }
 
     fn when(&self, cases: &[(Tree, Tree)], other: Option<&Tree>, env: &Env, flag: bool) -> Tree {
-        let (c, v) = &cases[0];
+        let Some((c, v)) = cases.first() else {
+            return Tree::new(When(vec![], other.map(|x| self.value(x, env, flag)))); // {5}
+        };
         let one = cases.len() == 1;
         let is_zero = |x: Option<&Tree>| x.is_some_and(|x| x.is_zero());
         if one && v.is_one() && is_zero(other) && matches!(**c, Compare(..)) {

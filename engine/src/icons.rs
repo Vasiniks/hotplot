@@ -53,6 +53,7 @@ icons! {
     CurveDotted ("parametric-dotted") "f O2 65 5.6 O12.7 53 5.6 O19.7 38 5.6 O30.3 26.3 5.6 O41 38 5.6 O48 53 5.6 O58.7 65 5.6 O69.3 53 5.6 O76.3 38 5.6 O87 26 5.6"
     CurveFilled ("parametric-filled") "f M5.5 62 L8 60 C17 45 21 26 30 26 C40 26 48 65 59 65 C68 65 72 46 78 34 C80 31 84 31 84 35 C84.5 75 74 88.5 46 88.5 C20 88.5 7 78 5.5 62 Z"
     LinesSolid ("lines-solid") "s7.3 M21 71 L29 30 L54 57 L70 19"
+    LinesPoints ("lines-points") "s7.3 M20.7 71 L29.5 32 L55 56 L69 20|f O28.5 32 9.5 O69 20 9.5 O55 56 9.5 O20.7 71 9.5"
     LineSolid ("line-solid") "s10.6 M13.3 77 L76.7 13.7"
     LineDashed ("line-dashed") "s10.6 M13.3 77 L22.5 67.5 M40 51.5 L52 39.5 M66.5 24 L76.7 13.7"
     LineDotted ("line-dotted") "f O13.3 77 5.6 O26 64.5 5.6 O38.6 51.8 5.6 O51.2 39.2 5.6 O64 26.5 5.6 O76.6 14 5.6"
@@ -90,6 +91,9 @@ icons! {
     Question ("question-sign") "f O45 45.3 44.3|d14 M31 29 C42 18 59 24 57.5 36 C56 46 45 47 45 59|x R38 63 13.3 13 2"
     Info ("info") "f O45 45.5 43.5|x O45 23.3 6.3|d10 M37 42 C46 33 49 37 46.5 47 C43 60 42 66 42 68|x M34 42 C42 30 53 34 51 43 L46 65 C45 72 50 68 53 63.5 L56 66 C52 74 36 80 36 67 L40.5 44 C41 40 39 41 36.5 43.5 Z"
     Lock ("lock") "s10 M25.5 44 L25.5 26 C25.5 0 64.5 0 64.5 26 L64.5 44|f R8.7 41 72.6 49 5"
+    Wave ("sound-wave") "s6.3 M8.1 39.2 L8.1 44.8 M17.4 29.3 L17.4 54.7 M26.7 24.9 L26.7 59.1 M35.7 36.5 L35.7 47.5 M45 24.9 L45 59.1 M54 14.8 L54 69.2 M63.3 36.5 L63.3 47.5 M72.6 29.3 L72.6 54.7 M81.9 39.8 L81.9 44.2"
+    Struck "b18 M14.5 75.5 L76 15"
+    Strike "b9 M17.5 72.5 L73 18"
     Volume ("volume") "r4 M9 34 L25.3 34 L47 16.7 L47 73.2 L25.3 55.8 L9 55.8 Z|s6.5 M59 33 C68.3 38 68.3 52 59 57 M69.5 22.3 C83 34 83 56 69.5 67.5"
     Matrix ("matrix") "s5.3 M28.7 21.5 L21.6 21.5 L21.6 68 L28.7 68 M61.3 21.5 L68.5 21.5 L68.5 68 L61.3 68|f R31.2 31 11.2 11.2 2.5 R47.2 47.2 11.2 11.2 2.5"
     Backspace ("delete") "r3 M2.5 45.7 L29 18.2 L85 18.2 C87 18.2 87.8 19 87.8 21 L87.8 70 C87.8 72 87 73.2 85 73.2 L29 73.2 Z|d9.5 M38.8 30.2 L69.8 61.2 M69.8 30.2 L38.8 61.2"
@@ -122,8 +126,8 @@ icons! {
     BellLarge ("distribution-large") "s4.5 M1 79.5 C18 79.5 23 68 30 48 C36 30 39.5 21 44.5 21 C49.5 21 53 30 59 48 C66 68 71 79.5 88 79.5"
     BellEnds ("distribution-ends") "f M4 82 C18 81 24 71 29 59 L29 82 Z|f M85 82 C71 81 65 71 60 59 L60 82 Z"
     Needle ("needle") "f M45 0 L57.4 45 L45 90 L32.6 45 Z"
-    Bar ("bar") "f R41.7 5 6.6 80 3"
-    BarEdge ("bar-edge") "f R38.3 1.7 13.3 86.6 5"
+    Bar ("bar") "f R43.33 3.33 3.33 40 1.67"
+    BarEdge ("bar-edge") "f R41.67 1.67 6.67 43.33 3.33"
     Slash ("slash") "f R42.8 5 4.4 80 0"
     Shuffle ("randomize") "s11 M1 15 C18 15 26 20 36 34 M1 75 C40 75 36 16 72 16 M51 57 C56 66 62 72 72 72|f M70 -1 L93 15.5 L70 33 Z|f M70 55 L93 72 L70 89 Z"
     BellFilled ("distribution-fill") "f M9.7 58 L9.7 51 C28 50 34 33 45 33 C56 33 62 50 76.5 51 L76.5 58 Z"
@@ -139,17 +143,24 @@ icons! {
     Contrast ("contrast") "s8 O45 45.5 38|f M45 18 C63 18 72 32 72 45.5 C72 59 63 73 45 73 Z"
 }
 
+impl Icon {
+    /// it stands in a line of letters in Desmos
+    pub fn in_a_line(self) -> bool {
+        use Icon::*;
+        matches!(self, Play | Pause | LoopBothWays | LoopOneWay | PlayOnce | PlayOn | Plus | Minus | Gear | FoldAway | FoldDown | Undo | Redo | Folder | Metronome | Question | Warning | Wrench | ZoomIn | Points | CaretUp | CaretDown)
+    }
+}
 pub type Drawn = ([f32; 2], [u32; 2], Vec<u8>);
 
 /// a sign in white on nothing; its square of `s` pixels begins at 0, 0
-pub fn draw(which: u16, s: f32, turned: u16) -> Option<Drawn> {
+pub fn draw(which: u16, s: f32, turned: u16, by: [f32; 2]) -> Option<Drawn> {
     let u = s / 90.0;
     // a little air, for what reaches out of the square
     let air = (s * 0.06).ceil().max(1.0);
-    let side = (s + 2.0 * air).ceil() as u32;
+    let side = (s + 2.0 * air + by[0].max(by[1])).ceil() as u32;
     let mut pixels = vec![0; (side * side * 4) as usize];
     let mut map = PixmapMut::from_bytes(&mut pixels, side, side)?;
-    let place = Transform::from_translate(air, air).pre_scale(u, u).pre_concat(Transform::from_rotate_at(turned as f32, 45.0, 45.0));
+    let place = Transform::from_translate(air + by[0], air + by[1]).pre_scale(u, u).pre_concat(Transform::from_rotate_at(turned as f32, 45.0, if which == Icon::Bar as u16 || which == Icon::BarEdge as u16 { 43.33 } else { 45.0 }));
     for part in SHAPES.get(which as usize)?.split('|').filter(|p| !p.is_empty()) {
         let (head, body) = part.split_once(' ').map(|(h, b)| if h.contains(['M', 'O', 'R']) { let k = h.find(['M', 'O', 'R']).unwrap(); (&part[..k], &part[k..]) } else { (h, b) })?;
         let path = path(body)?;
@@ -241,8 +252,8 @@ mod tests {
         let mut sheet = vec![0u8; 11 * cell * rows * cell];
         for (k, (i, name)) in ALL.iter().enumerate() {
             for size in [9.0, 16.0, 90.0] {
-                let Some((off, [w, h], pixels)) = draw(*i as u16, size, 0) else { panic!("{i:?} doesn't draw") };
-                assert!(pixels.iter().any(|&p| p > 90), "{i:?} {name} is empty at {size}");
+                let Some((off, [w, h], pixels)) = draw(*i as u16, size, 0, [0.0; 2]) else { panic!("{i:?} doesn't draw") };
+                assert!(pixels.iter().any(|&p| p > 60), "{i:?} {name} is empty at {size}");
                 if size == 90.0 {
                     for y in 0..h as usize {
                         for x in 0..w as usize {

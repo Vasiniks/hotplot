@@ -5,10 +5,10 @@
 use crate::bytes::sha1_hex;
 use crate::check::{both_ways, check, is_free, overwritten, rings, slow};
 use crate::declaration::{Decl, Field, Kind};
-use crate::formula::{normal, read, show};
+use crate::formula::{self, normal, read};
 use crate::functions::of_geometry;
 use crate::fragile::is_fragile;
-use crate::graphs::{FORMULAS, is_truthy, items, items_mut, labels, spots, text_of};
+use crate::graphs::{FORMULAS, Kinds, MOVES, What, is_truthy, items, items_mut, labels, spots, text_of};
 use crate::groups::joined;
 use crate::json::{Object, equal};
 use crate::load::load;
@@ -21,13 +21,15 @@ use crate::room;
 use crate::short::expand_all;
 use crate::signs::{for_desmos, write_greek};
 use crate::steps::{Cannot, Defs, late, merged, nested};
-use crate::syntax::{Mistake, write_one};
-use crate::texts::{in_braces, in_note};
-use crate::tree::{self, Names, Node, Str, Tree, bound_in, each, names_in, num};
+use crate::syntax::{self, Mistake, RANGES, show, write_one};
+use crate::texts::{from_braces, in_braces, in_note};
+use crate::tree::{self, Names, Node, Str, Tree, bound_in, curve_of, each, names_in, num};
 use Node::*;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
+
+const LOOPS: [&str; 4] = ["LOOP_FORWARD_REVERSE", "LOOP_FORWARD", "PLAY_ONCE", "PLAY_INDEFINITELY"];
 
 /// why there is no graph
 #[derive(Clone, Debug)]
@@ -78,9 +80,15 @@ fn with_order(mut e: Object, first: &[&str]) -> Object {
     out
 }
 
+/// does a graph calculate with complex numbers? Then i is their unit everywhere
+pub fn is_complex(state: &Object) -> bool {
+    is_truthy(state.get("graph").and_then(|graph| graph.get("complex")))
+}
+
 /// Declarations -> items of the graph, with the names and ids memory.json has for them
 pub struct Builder {
     pub memory: Memory,
+    pub complex: bool,
     /// {what a declaration is known by: its item in memory.json}
     pub was: HashMap<Str, Object>,
     /// {source name: graph name}
@@ -99,7 +107,9 @@ pub struct Builder {
 }
 
 impl Builder {
-    pub fn new(decls: &[Decl], memory: Memory) -> Self {
+    /// rest: what graph.json says
+    pub fn new(decls: &[Decl], memory: Memory, rest: &Object) -> Self {
+        let complex = is_complex(rest);
         let key_of = |x: &Object| x.get("key").and_then(Value::as_str).map(Str::from);
         let mut names = IndexMap::new();
         for d in decls {
@@ -107,7 +117,7 @@ impl Builder {
                 names.insert(n.clone(), memory.names.get(n).cloned().unwrap_or_else(|| desmos(n)));
             }
         }
-        let taken = names.values().chain(memory.locals.values().flat_map(|own| own.values())).cloned().collect();
+        let taken = names.values().chain(memory.locals.values().flat_map(|own| own.values())).cloned().chain(complex.then(|| "i".into())).collect();
         let is_folder = |x: &&Object| key_of(x).is_some_and(|key| key.starts_with("folder:"));
         Builder {
             was: memory.items.iter().filter_map(|x| Some((key_of(x)?, x.clone()))).collect(),
@@ -120,6 +130,7 @@ impl Builder {
             given_ids: HashSet::new(),
             names,
             memory,
+            complex,
         }
     }
 
@@ -164,7 +175,7 @@ impl Builder {
             if let Some(name) = self.names.get(n) {
                 return name.clone();
             }
-            if is_free(n) {
+            if is_free(n) || self.complex && &**n == "i" {
                 return n.clone();
             }
         }
@@ -175,7 +186,7 @@ impl Builder {
 
     /// a formula of a declaration, in the graph's names
     fn formula(&mut self, key: &Str, x: &Tree) -> String {
-        show(&tree::rename(x, &mut |n| self.name_in(key, n)))
+        formula::show(&tree::rename(x, &mut |n| self.name_in(key, n)))
     }
 
     /// $name and $[name] of a note
@@ -193,7 +204,7 @@ impl Builder {
 
     /// json from the source: ${name} in its formulas
     fn inside(&mut self, key: &Str, mut fields: Object) -> Object {
-        spots(&mut fields, &mut |_, s| *s = in_braces(s, false, &mut |n| Some(self.name_in(key, &n.into()).to_string())));
+        spots(&mut fields, &mut |_, s| *s = from_braces(&in_braces(s, false, &mut |n| Some(self.name_in(key, &n.into()).to_string()))));
         fields
     }
 
@@ -241,7 +252,8 @@ impl Builder {
                     Some(Field::Json(v)) if [true, false].iter().any(|yes| equal(&v, &(*yes).into())) => Some(v),
                     Some(_) => return refuse("inert is yes or no".into()),
                 };
-                if let Some(v) = inert {
+                let was_said = was_there("order").and_then(Value::as_str).is_some_and(|order| order.split(',').any(|x| x == "disableGraphInteractions"));
+                if let Some(v) = inert.filter(|v| is_truthy(Some(v)) || was_said) {
                     put(&mut e, "disableGraphInteractions", v);
                 }
             }
@@ -260,6 +272,18 @@ impl Builder {
                 if !d.slider.is_empty() {
                     put(&mut e, "slider", self.slider(key, &d.slider));
                 }
+                // a drawing, too: Desmos keeps what a row was before y = x was typed over it
+                let mut s = was_there("slider").and_then(Value::as_object).cloned().unwrap_or_default();
+                let mut is_said = was_there("slider").is_some();
+                s.extend(e.get("slider").and_then(Value::as_object).cloned().unwrap_or_default());
+                for (word, field) in MOVES {
+                    let Some(v) = fields.shift_remove(word) else { continue };
+                    is_said = true;
+                    s.extend(self.moving(key, word, &v).map_err(|why| Refused(format!("{}: {why}", d.at)))?.map(|v| (field.to_string(), v)));
+                }
+                if is_said {
+                    put(&mut e, "slider", s.into());
+                }
                 let hidden = was_there("hidden");
                 if d.is_named() && !d.shown && hidden.is_none() || is_truthy(hidden) {
                     put(&mut e, "hidden", true.into());
@@ -277,6 +301,12 @@ impl Builder {
             }
             put(&mut e, "clickableInfo", json!({"enabled": true, "latex": self.formula(key, &click)}));
         }
+        if let Some(Field::Text(says)) = fields.get("clickDescription") {
+            let says = says.to_string();
+            fields.shift_remove("clickDescription");
+            let clickable = e.entry("clickableInfo").or_insert_with(|| json!({"enabled": true}));
+            clickable["description"] = says.into();
+        }
         for (x, into) in [("clickOptions", "clickableInfo"), ("sliderOptions", "slider")] {
             let Some(more) = fields.shift_remove(x) else { continue };
             let Field::Json(more @ Value::Object(_)) = more else { return refuse(format!("{x} needs what Desmos has there, like `{x}: json \"{{...}}\"`")) };
@@ -292,6 +322,11 @@ impl Builder {
                 Field::Json(v) => {
                     let v = self.inside_one(key, field, v);
                     put(&mut e, field, v);
+                }
+                Field::Tree(v) if RANGES.contains(&&*x) && matches!(&*v, List(ends) if ends.len() == 2) => {
+                    let List(ends) = &*v else { unreachable!("it is a list") };
+                    let ends = json!({"min": self.formula(key, &ends[0]), "max": self.formula(key, &ends[1])});
+                    put(&mut e, field, ends);
                 }
                 Field::Tree(v) if FORMULAS.contains(&field) => put(&mut e, field, self.formula(key, &v).into()),
                 Field::Tree(_) => return refuse(format!("Desmos has no formula for '{field}' (put the value in quotes, or yes / no)")),
@@ -318,6 +353,26 @@ impl Builder {
         Ok(if same_keys(&order, &e) { with_order(e, &order) } else { with_order(e, &usual) })
     }
 
+    /// how a slider moves, as Desmos has it; None: as it is in the beginning
+    fn moving(&mut self, key: &Str, word: &str, v: &Field) -> std::result::Result<Option<Value>, String> {
+        Ok(match (word, v) {
+            ("playing", v) if v.is_yes() => Some(true.into()),
+            ("reversed", v) if v.is_yes() => Some((-1).into()),
+            ("playing" | "reversed", v) if v.is_no() => None,
+            ("playing" | "reversed", _) => return Err(format!("{word} is yes or no")),
+            ("loopMode", Field::Text(mode)) if LOOPS.contains(&&**mode) => Some((&**mode).into()),
+            ("loopMode", _) => return Err(format!("loopMode is one of {}, in quotes", LOOPS.join(", "))),
+            (_, Field::Tree(v)) => {
+                let text = self.formula(key, v);
+                let is_number = text.starts_with(|c: char| c.is_ascii_digit() || c == '.') && text.ends_with(|c: char| c.is_ascii_digit()) && text.parse::<f64>().is_ok();
+                let whole = text.parse::<u64>().ok().filter(|_| is_number).map(Value::from);
+                let number = whole.or_else(|| text.parse::<f64>().ok().filter(|_| is_number).map(Value::from));
+                Some(number.unwrap_or_else(|| text.into()))
+            }
+            _ => return Err("period is a number: so many milliseconds from one end to the other".into()),
+        })
+    }
+
     fn slider(&mut self, key: &Str, given: &[Tree]) -> Value {
         let is_endless = |v: &Tree| matches!(&**v, Word("infinity")) || matches!(&**v, Neg(a) if matches!(**a, Word("infinity")));
         let mut s = Object::new();
@@ -335,7 +390,7 @@ impl Builder {
         match field {
             "label" => labels(old, &mut |n, braces| braces.then(|| format!("${{{}}}", n.replace(['{', '}'], "")))) == new,
             "latex" => normal(old, &self.fns) == new,
-            _ => show(&read(old, &self.fns)) == new,
+            _ => formula::show(&read(old, &self.fns)) == new,
         }
     }
 
@@ -426,8 +481,12 @@ impl Builder {
         let mut out = Object::new();
         for (field, x) in d.body.iter().map(|x| ("handlerLatex", x)).chain([("minStepLatex", &every)]) {
             let new = self.formula(&key, x);
-            let old = self.memory.spelling.get(&key).and_then(|old| old.get(field));
-            let old = old.filter(|old| show(&read(old, &self.fns)) == new).map(|old| old.to_string());
+            let spelled = self.memory.spelling.get(&key);
+            if field == "minStepLatex" && new == "0" && spelled.is_some_and(|s| !s.contains_key(field)) {
+                continue; // Desmos leaves it out, too
+            }
+            let old = spelled.and_then(|old| old.get(field));
+            let old = old.filter(|old| formula::show(&read(if old.is_empty() { "0" } else { old }, &self.fns)) == new).map(|old| old.to_string());
             out.insert(field.into(), old.unwrap_or(new).into());
         }
         if rest.is_none() {
@@ -516,7 +575,7 @@ fn compiled(project: &Project, memory: Memory) -> Result<Compiled> {
     if !long.is_empty() {
         return Err(Refused(long.join("\n")));
     }
-    let mut b = Builder::new(&every[..many], memory);
+    let mut b = Builder::new(&every[..many], memory, &source.rest);
     let mut bad: Vec<String> = expand_all(&mut every).into_iter().map(|(at, m)| every[at].told(&m)).collect();
     let both = if bad.is_empty() { both_ways(&every) } else { vec![] };
     bad.extend(check(&mut every, &mut b, project.set.source_names));
@@ -530,9 +589,11 @@ fn compiled(project: &Project, memory: Memory) -> Result<Compiled> {
     }
     let slow = slow(&every);
     let mut notes = overwritten(&every);
-    notes.extend(unseen(&every[..many]));
+    notes.extend(unseen(&every[..many], &b.names));
     notes.extend(lost(&every[..many]));
+    notes.extend(once(matrices(&every[..many]).into_iter().filter(|(_, refused)| !refused).map(|(said, _)| said)));
     notes.extend(geometry(&every[..many]));
+    notes.extend(called_curves(&every[..many]));
     notes.extend(written_twice(&every, both));
     notes.extend(source.parts.notes());
     let hidden = hidden_used(&every);
@@ -540,7 +601,11 @@ fn compiled(project: &Project, memory: Memory) -> Result<Compiled> {
     let (state, order) = b.build(project, &mut every, ticker.as_ref(), source.rest)?;
     let out = Compiled { b, decls: every, parts: source.parts, slow, notes, hidden, state, order };
     let wrong = out.wrong_types();
-    if wrong.is_empty() { Ok(out) } else { Err(Refused(wrong.join("\n"))) }
+    if wrong.is_empty() {
+        return Ok(out);
+    }
+    let odd = once(matrices(&out.decls).into_iter().filter(|(_, refused)| *refused).map(|(said, _)| said));
+    Err(Refused(if odd.is_empty() { wrong } else { odd }.join("\n"))) // A[1] of a matrix: its type isn't what is wrong
 }
 
 /// Desmos refuses a `with` inside another one: steps.rs
@@ -595,7 +660,7 @@ fn hidden_used(every: &[Decl]) -> Vec<String> {
 }
 
 /// notes: a look for something that isn't shown, and the old way to say that it is
-fn unseen(decls: &[Decl]) -> Vec<String> {
+fn unseen(decls: &[Decl], names: &IndexMap<Str, Str>) -> Vec<String> {
     const LOOK: [&str; 6] = ["color", "pointSize", "lineWidth", "pointStyle", "lineStyle", "fill"];
     let mut out = vec![];
     for d in decls.iter().filter(|d| d.is(Kind::Define) && !d.shown && !d.fields.contains_key("label")) {
@@ -606,6 +671,21 @@ fn unseen(decls: &[Decl]) -> Vec<String> {
         let is_dragged = d.fields.get("dragMode").is_some_and(|v| *v != Field::Text("NONE".into()));
         if is_dragged && matches!(d.body.as_deref(), Some(Group(_))) {
             out.push(format!("{}: Desmos ignores the click of a point that can be dragged: leave out dragMode", d.at));
+        }
+    }
+    for d in decls {
+        if d.fields.contains_key("click") && d.fields.contains_key("description") {
+            out.push(format!("{}: a screen reader says the clickDescription of what can be clicked, not its description", d.at));
+        }
+        let Some(Field::Text(label)) = d.fields.get("label") else { continue };
+        for n in label.split("${").skip(1).filter_map(|s| s.split_once('}')).map(|(n, _)| n).filter(|n| !n.contains('{')) {
+            // m_up is a name as Desmos has it
+            let (head, small) = n.split_once('_').unwrap_or((n, "1"));
+            let is_letter = head.strip_prefix('\\').map_or(head.chars().count() == 1 && head.chars().all(|c| c.is_alphanumeric() || c == '_'), |w| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphabetic()));
+            let is_theirs = is_letter && !small.is_empty() && small.chars().all(|c| c.is_ascii_alphanumeric());
+            if !is_theirs && !names.contains_key(&*n.replace('_', "")) {
+                out.push(format!("{}: ${{{n}}} in a label takes the name of a number: this is shown as it is written", d.at));
+            }
         }
     }
     let old = decls.iter().find(|d| d.old);
@@ -622,6 +702,7 @@ pub fn lost(decls: &[Decl]) -> Vec<String> {
             out.push(d.told(&format!("{who} stands in list[ ] as a place, 1 or 0. To pick those that are yes, write list[{list} == 1]")));
         }
     }
+    out.extend(matrices(decls).into_iter().filter(|(_, refused)| *refused).map(|(said, _)| said));
     let r_is_known = decls.iter().any(|d| d.is(Kind::Define) && &**d.name() == "r");
     for d in decls.iter().filter(|d| d.is(Kind::Define) && !d.has_params()) {
         let Some(x) = d.body.as_ref().filter(|x| !matches!(***x, Latex(_))) else { continue };
@@ -634,6 +715,116 @@ pub fn lost(decls: &[Decl]) -> Vec<String> {
             Some(n) => out.push(d.told(&format!(
                 "{own} has no value of its own: with {n} in it, it is a curve. For a curve write y = ... without a name, for a function fcn {own}({n}) = ..."
             ))),
+        }
+    }
+    once(out)
+}
+
+/// so many rows or columns a matrix can have in Desmos (API v1.13)
+const MOST: usize = 32;
+/// and so many Desmos's own handle gives it
+const BY_HAND: usize = 9;
+
+/// what is odd about the matrices: (that, does Desmos refuse it?)
+fn matrices(decls: &[Decl]) -> Vec<(String, bool)> {
+    let bodies = || decls.iter().filter(|d| d.is_named()).filter_map(|d| Some((d.name().clone(), d.body.clone()?)));
+    let params = decls.iter().filter(|d| d.is_named() && d.has_params()).map(|d| (d.name().clone(), d.params().to_vec())).collect();
+    let (mut kinds, mut out) = (Kinds::new(bodies().collect(), params), vec![]);
+    for d in decls {
+        let own = d.params().iter().cloned().collect();
+        for x in d.formulas() {
+            look_at_matrices(x, &own, &mut kinds, &mut |said, refused| out.push((d.told(said), refused)));
+        }
+    }
+    out
+}
+
+/// own: names that are no definitions
+fn look_at_matrices(x: &Tree, own: &Names, kinds: &mut Kinds, say: &mut dyn FnMut(&str, bool)) {
+    let Some(_room) = room::enter() else { return };
+    let is_matrix = |y: &Tree, kinds: &mut Kinds| kinds.kind(y, &[]) == What::Matrix && !names_in(y).iter().any(|n| own.contains(n));
+    match &**x {
+        Matrix(_) | Grid(_) => {
+            let (a, b) = size_of(x, kinds);
+            if a.max(b) > MOST {
+                say(&format!("a matrix of {a} by {b}: Desmos takes no more than {MOST} rows or columns"), true);
+            } else if a.max(b) > BY_HAND {
+                say(&format!("a matrix of {a} by {b} works, and its cells can be edited in Desmos, but by hand nobody can make one of this size there: Desmos's own handle ends at {BY_HAND} by {BY_HAND}"), false);
+            }
+        }
+        List(xs) if xs.len() > 1 && xs.iter().all(|y| matches!(**y, List(_))) => {
+            say("Desmos has no lists of lists. A matrix has ; between its rows: [1, 2; 3, 4]", true);
+        }
+        At(a, xs) if !matches!(xs.first().map(|y| &**y), Some(Cell(..))) && is_matrix(a, kinds) && !kinds.unsure(a) && !kinds.many(a, &HashMap::new()) => {
+            let s = show(a);
+            let (who, of) = if s.chars().count() < 40 { (&s[..], &s[..]) } else { ("this", "matrix") };
+            say(&format!("{who} is a matrix: one cell of it is {of}[row; column], a row [row;], a column [; column]"), true);
+        }
+        Builtin(f, xs, _) if &**f == "inverse" && matches!(&xs[..], [a] if is_matrix(a, kinds)) => {
+            say("inverse is for turns and stretches (rotation, dilation). Of a matrix write A^(-1)", true);
+        }
+        _ => {}
+    }
+    let more: Names;
+    let own = if let For(_, binds) | With(_, binds) = &**x {
+        more = own.iter().chain(binds.iter().map(|(n, _)| n)).cloned().collect();
+        &more
+    } else {
+        own
+    };
+    x.children().into_iter().for_each(|y| look_at_matrices(y, own, kinds, say));
+}
+
+/// the rows and columns of a matrix where they can be seen, else 0
+fn size_of(x: &Tree, kinds: &mut Kinds) -> (usize, usize) {
+    match &**x {
+        Matrix(rows) if x.children().into_iter().all(|y| kinds.kind(y, &[]) == What::Number) => (rows.len(), rows.iter().map(Vec::len).max().unwrap_or(0)), // not of blocks
+        Grid(a) => {
+            let For(_, binds) = &**a else { return (0, 0) };
+            let end = |v: &Tree| {
+                let List(xs) = &**v else { return None };
+                let [range] = &xs[..] else { return None };
+                let Range(low, Some(high)) = &**range else { return None };
+                let (Num(low), Num(high)) = (&**low, &**high) else { return None };
+                high.parse().ok().filter(|_| &**low == "1" && high.bytes().all(|b| b.is_ascii_digit()))
+            };
+            let mut ends = binds.iter().map(|(_, v)| end(v).unwrap_or(0));
+            (ends.next().unwrap_or(0), ends.next().unwrap_or(0))
+        }
+        _ => (0, 0),
+    }
+}
+
+/// notes: y(3) beside a curve y(t) = 2 * t
+fn called_curves(decls: &[Decl]) -> Vec<String> {
+    let curve = |d: &&Decl| {
+        let mut x = d.body.as_ref()?;
+        while let For(a, _) | With(a, _) = &**x {
+            x = a;
+        }
+        match &**x {
+            Compare(first, _) if !curve_of(x).is_empty() => first.own_name().cloned(),
+            _ => None,
+        }
+    };
+    let those: Names = decls.iter().filter(|d| d.is(Kind::Draw)).filter_map(|d| curve(&d)).collect();
+    let mut out = vec![];
+    for d in decls.iter().filter(|_| !those.is_empty()) {
+        for x in d.formulas() {
+            let heads: Vec<*const Node> = {
+                let mut heads = vec![];
+                each(x, |y| if let Compare(first, _) = &**y && !curve_of(y).is_empty() { heads.push(Tree::as_ptr(first)) });
+                heads
+            };
+            each(x, |y| {
+                if let Call(n, ..) = &**y
+                    && those.contains(n)
+                    && !heads.contains(&Tree::as_ptr(y))
+                {
+                    let said = syntax::show(y);
+                    out.push(d.told(&format!("{said} is {n} times what stands in the brackets: Desmos draws the curve {n}(...) = ..., but no formula can call it. Write a function (fcn height(t) = ...) and draw that")));
+                }
+            });
         }
     }
     once(out)

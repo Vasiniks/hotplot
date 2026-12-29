@@ -25,7 +25,13 @@ def children(x):
         return x[2]
     if k == "op":
         return [x[2], x[3]]
-    if k in ("neg", "abs", "member"):
+    if k == "dot":
+        return [x[1], *x[3]]
+    if k == "matrix":
+        return [y for row in x[1] for y in row]
+    if k == "cell":
+        return x[1] + x[2]
+    if k in ("neg", "abs", "member", "grid"):
         return [x[1]]
     if k in ("list", "group", "and", "or"):
         return x[1]
@@ -51,13 +57,43 @@ def children(x):
 
 
 def bound_in(x, out=None):
-    """the names `for` / `with` bind in a tree: [(word, name)]"""
+    """the names `for` / `with`, a sum or a curve bind in a tree: [(word, name)]"""
     out = [] if out is None else out
     if x[0] in ("for", "with"):
         out += [(x[0], n) for n, _ in x[2]]
+    out += [("curve", n) for n in curve_of(x)]
+    if x[0] == "call" and x[1] in ("\\sum", "\\prod", "\\int"):      # may have the name of a definition
+        x = x[2][0]
+        out += [("sum", x[2][0][0])]
+        x = ("group", [x[1], x[2][0][1]])
     for y in children(x):
         bound_in(y, out)
     return out
+
+
+def curve_of(x):
+    """the parameters of a curve y(t) = 2 * t, else []. Desmos draws it, but defines nothing called y by it"""
+    if x[0] == "compare" and len(x[1]) == 3 and x[1][1] == "=" and x[1][0][0] == "call" and x[1][0][1] in ("x", "y") and all(y[0] == "name" for y in x[1][0][2]):
+        return [y[1] for y in x[1][0][2]]
+    return []
+
+
+def own_theta(x, own, name="θ"):
+    """\\theta alone is Desmos's angle, a word; where a loop, a sum or a function calls its own value so, it is a name"""
+    if name not in own:
+        return x
+    return ("name", name) if x == ("word", "theta") else over(x, lambda y: own_theta(y, own, name))
+
+
+def thetas(x):
+    """the same in the source, for every loop and curve in a tree"""
+    x = over(x, thetas) if x[0] != "latex" else x
+    if x[0] in ("for", "with"):
+        return (x[0], own_theta(x[1], [n for n, _ in x[2]], "theta"), x[2])
+    if x[0] == "compare" and len(x[1]) == 3 and ("word", "theta") in children(x[1][0]):      # y(theta) = ...
+        y = ("compare", [own_theta(x[1][0], ["theta"], "theta"), *x[1][1:]])
+        x = y if curve_of(y) else x
+    return ("compare", [x[1][0], "=", own_theta(x[1][2], curve_of(x), "theta")]) if curve_of(x) else x
 
 
 def over(x, f):
@@ -69,7 +105,13 @@ def over(x, f):
         return type(x)((k, f(x[1]) if k == "at" else x[1], [f(y) for y in x[2]]))
     if k == "op":
         return type(x)((k, x[1], f(x[2]), f(x[3])))
-    if k in ("neg", "abs", "not"):
+    if k == "dot":
+        return (k, f(x[1]), x[2], [f(y) for y in x[3]])
+    if k == "matrix":
+        return (k, [[f(y) for y in row] for row in x[1]])
+    if k == "cell":
+        return (k, [f(y) for y in x[1]], [f(y) for y in x[2]])
+    if k in ("neg", "abs", "not", "grid"):
         return (k, f(x[1]))
     if k == "member":
         return (k, f(x[1]), x[2])
@@ -120,6 +162,22 @@ def rename(x, f):
     if k in ("for", "with"):
         return (k, r(x[1]), [(f(n), r(v)) for n, v in x[2]])
     return over(x, r)
+
+
+def called(x):
+    """distribution.cdf(1) as the call it is: cdf(distribution, 1)"""
+    return ("call", "\\" + x[2], [x[1], *x[3]]) if x[0] == "dot" else x
+
+
+def transposed(x, names, own=frozenset()):
+    """A^T is A turned over, as in Desmos, where nothing is called T: that T is a word then. names, own: what is defined, and bound around x"""
+    k = x[0]
+    if "T" in names or "T" in own:
+        return x
+    if k in ("for", "with"):
+        return (k, transposed(x[1], names, own | {n for n, _ in x[2]}), [(n, transposed(v, names, own)) for n, v in x[2]])
+    x = over(x, lambda y: transposed(y, names, own))
+    return type(x)((*x[:3], ("word", "T"))) if k == "op" and x[1] == "^" and x[3] == ("name", "T") else x
 
 
 def is_action(x, actions):

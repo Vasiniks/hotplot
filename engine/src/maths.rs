@@ -13,6 +13,34 @@ pub static JOINED: AtomicBool = AtomicBool::new(false);
 thread_local! {
     /// numbers and signs in the letters of the window, as at the ends of a slider
     pub static PLAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Pixels of the screen for one of ours, while the list is set: a browser makes how far letters go up and down whole pixels of the screen, and lines too
+    pub static SCREEN: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+/// as long as it is there everything is set for a screen with so many pixels for one of ours
+pub struct Screen;
+impl Screen {
+    pub fn new(s: f32) -> Screen {
+        SCREEN.set(s);
+        Screen
+    }
+}
+impl Drop for Screen {
+    fn drop(&mut self) {
+        SCREEN.set(1.0);
+    }
+}
+/// a length as a browser counts it: in 64ths of a pixel of the screen, the rest is cut off
+pub fn cut(v: f32) -> f32 {
+    let s = SCREEN.get() * 64.0;
+    (v * s + 0.01).floor() / s
+}
+/// how wide a line of so many pixels is: whole pixels of the screen, never more than asked for
+pub fn line(w: f32) -> f32 {
+    let s = SCREEN.get();
+    (w * s).floor().max(1.0) / s
+}
+pub fn thin() -> f32 {
+    line(1.0)
 }
 
 type U = i32;
@@ -63,12 +91,15 @@ enum What {
 
 /// how far a font goes up and down, and what a line of it takes
 fn font(times: bool, high: f32, size: f32) -> (U, U, U, U) {
-    let (a, d) = if times { (0.89111, 0.21631) } else { (0.78418, 0.21582) };
+    let (a, d) = if times { (0.89111, 0.21631) } else if PLAIN.get() { (0.90527, 0.21191) } else { (0.78418, 0.21582) };
+    let s = SCREEN.get();
+    let size = size * s;
     let (a, d) = ((a * size).round() as U * PX, (d * size).round() as U * PX);
     let line = (high * size * 64.0).round() as U;
     let up = a + ((line - a - d) / 2).div_euclid(PX) * PX;
     let up = if (line - a - d) < 0 { a + (line - a - d).div_euclid(2 * PX) * PX } else { up };
-    (a, d, up, line - up)
+    let ours = |u: U| if s == 1.0 { u } else { (u as f32 / s).round() as U };
+    (ours(a), ours(d), ours(up), ours(line) - ours(up))
 }
 
 /// How wide a letter of this width is at a size: the browser cuts the size to hundredths before.
@@ -247,12 +278,13 @@ impl Setter<'_> {
                 let (line, _) = strut(small);
                 // the foot of the box is the foot of a line right under the upper part
                 let foot = up.up + up.down + line;
+                let thin = (thin() * 64.0).round() as U;
                 let low = em(0.4, small);
                 let top = low - foot;
                 let bar = top + up.up + up.down;
                 (up.x, up.y) = (edge + side + (w - 2 * side - up.wide) / 2, top + up.up);
-                (down.x, down.y) = (edge + side + (w - 2 * side - down.wide) / 2, bar + PX + more + down.up);
-                let high = up.up + up.down + (PX + 2 * more + down.up + down.down).max(small as U);
+                (down.x, down.y) = (edge + side + (w - 2 * side - down.wide) / 2, bar + thin + more + down.up);
+                let high = up.up + up.down + (thin + 2 * more + down.up + down.down).max(small as U);
                 up.area = [edge - up.x, top - up.y, edge + w - up.x, bar - up.y];
                 down.area = [edge - down.x, bar - down.y, edge + w - down.x, top + high - down.y];
                 out.ink.push(Drawn { x: edge, y: bar, what: What::Bar(w), faint: 1.0 });

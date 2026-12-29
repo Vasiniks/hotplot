@@ -1,0 +1,277 @@
+//! Curves and areas in a window: a picture never waits for them. What they look like is worked out beside it, by other threads or (in a web page)
+//! a few milliseconds in every picture, and until that is done the last one is drawn moved and scaled as the paper is.
+use crate::areas::{Area, Part, Program};
+use crate::curves::{Drawn, Kept, Maker, Task};
+use crate::flat::Plan;
+use crate::frame::{Shown, What};
+use crate::graph::Graph;
+use crate::scene::{Mesh, Style, View};
+use crate::tiles::Grid;
+use std::sync::Arc;
+use web_time::{Duration, Instant};
+
+/// so much more than can be seen is worked out while the paper moves, in pixels of the graph: it is there already when it comes into sight
+pub const MORE: f64 = 128.0;
+/// what is ready in so many milliseconds is worked out at once
+const AT_ONCE: f64 = 3.0;
+/// in a page, in one picture
+#[cfg(target_arch = "wasm32")]
+const PART: Duration = Duration::from_millis(6);
+/// the paper stands still
+pub const STILL: Duration = Duration::from_millis(100);
+
+pub struct Job {
+    card: Option<wgpu::Device>,
+    task: Task,
+    kept: Option<Kept>,
+    drawn: Arc<Vec<Drawn>>,
+    /// None: something a mesh can't show
+    style: Option<Style>,
+    mesh: Option<Arc<Mesh>>,
+    paper: ([f64; 4], (f64, f64)),
+    view: View,
+    more: f64,
+    built: u64,
+    used: Vec<u32>,
+    took: f64,
+}
+impl Job {
+    /// false: there was not enough time
+    fn go(&mut self, until: Option<Instant>) -> bool {
+        let start = Instant::now();
+        let done = self.task.go(until);
+        if done {
+            let (drawn, kept) = std::mem::replace(&mut self.task, Task::Ready(Arc::default())).done();
+            (self.drawn, self.kept) = (drawn, kept);
+            self.mesh = self.style.as_ref().map(|s| {
+                let mut m = Mesh::new(&self.drawn, s, &self.view, self.more);
+                m.card = self.card.as_ref().map(|c| crate::gpu::Rooms::new(c, &m.vertices, &m.indices));
+                Arc::new(m)
+            });
+        }
+        self.took += start.elapsed().as_secs_f64() * 1e3;
+        done
+    }
+}
+
+/// the last picture of an item
+struct Made {
+    mesh: Option<Arc<Mesh>>,
+    style: Option<Style>,
+    view: View,
+    more: f64,
+    /// what it was made of, and when
+    built: u64,
+    used: Vec<u32>,
+}
+impl Made {
+    /// The paper has only been moved, and not so far that its edge comes near: this one can be shown moved. `scale`: pixels of the screen for one of the graph.
+    fn holds(&self, v: &View, scale: f64) -> bool {
+        let (m, near) = (&self.view, |a: f64, b: f64| (a - b).abs() <= 1e-9 * b.abs());
+        self.mesh.is_some() && m.log == v.log && near(m.unit, v.unit) && near(m.unit_y, v.unit_y) && ((m.left - v.left) * v.unit).abs().max(((m.top - v.top) * v.unit_y).abs()) <= self.more * scale / 2.0
+    }
+}
+
+#[derive(Default)]
+pub struct Item {
+    made: Option<Made>,
+    #[cfg(not(target_arch = "wasm32"))]
+    running: Option<std::sync::mpsc::Receiver<Box<Job>>>,
+    #[cfg(target_arch = "wasm32")]
+    running: Option<Box<Job>>,
+    back: Option<Box<Job>>,
+    /// how many milliseconds it took the last time
+    took: Option<f64>,
+    /// the paper as it was in the last picture, and when it moved
+    at: Option<(View, Instant)>,
+    pub seen: u64,
+    /// what the card draws of it itself
+    pub card: Option<Card>,
+}
+
+/// an item that the card draws: here its form is only worked out for the mouse, once nothing about it changes anymore
+pub struct Card {
+    pub steps: Option<Maker>,
+    /// for each program the steps it was made of; None: they have no such form
+    pub programs: Vec<(Arc<Plan>, Option<Arc<Program>>)>,
+    pub grid: Grid,
+    pub areas: Vec<Arc<Area>>,
+    /// for each element the steps and the view that it was looked at with, and how much would have been wrong
+    pub wrong: Vec<(Arc<Plan>, View, f64)>,
+    /// the part of the grid that is worked out, for each element where its dashes begin, and whether that is for a paper that moves
+    pub part: Option<Part>,
+    pub sights: Vec<[f64; 4]>,
+    pub loose: bool,
+    /// the paper as it was in the last picture, and when it moved
+    pub at: Option<(View, Instant)>,
+    /// a program is still being made
+    pub waits: bool,
+    /// it is drawn by the card now, and since when it looks like this
+    pub draws: bool,
+    since: Instant,
+    known: bool,
+}
+impl Default for Card {
+    fn default() -> Card {
+        Card { steps: None, programs: vec![], grid: Grid::default(), areas: vec![], wrong: vec![], part: None, sights: vec![], loose: false, at: None, waits: false, draws: false, since: Instant::now(), known: false }
+    }
+}
+
+impl Item {
+    /// the last picture isn't what it should be
+    pub fn behind(&self) -> bool {
+        match &self.card { Some(c) if c.draws => false, Some(c) if c.waits => true, _ => self.busy() || self.made.as_ref().is_some_and(|m| m.more > 0.0) }
+    }
+    /// its areas for this picture
+    pub fn on_card(&mut self, g: &mut Graph, i: usize, view: View, new: Vec<Arc<Area>>, left: &mut f64) {
+        let c = self.card.get_or_insert_default();
+        if !c.draws || c.areas.len() != new.len() || c.areas.iter().zip(&new).any(|(a, b)| !a.same(b)) {
+            (c.since, c.known) = (Instant::now(), false);
+        }
+        (c.areas, c.draws) = (new, true);
+        if c.since.elapsed() >= STILL && (!c.known || self.busy()) {
+            let c = self.card.as_mut().unwrap();
+            c.known = true;
+            // so that no more than can be seen is worked out
+            self.at = Some((view, c.since));
+            self.picture(g, i, view, left, &None, |_, _| None);
+        }
+    }
+    /// something is still being worked out
+    pub fn busy(&self) -> bool {
+        self.running.is_some() || self.back.is_some()
+    }
+    /// it will be worked out once more, for a paper that stands still
+    pub fn rough(&self) -> Option<Duration> {
+        if let Some(c) = self.card.as_ref().filter(|c| c.draws) {
+            if let Some((_, at)) = c.at.filter(|_| c.loose) {
+                return Some(STILL.saturating_sub(at.elapsed()));
+            }
+            return (!c.known).then(|| STILL.saturating_sub(c.since.elapsed()));
+        }
+        let since = self.at.as_ref()?.1.elapsed();
+        self.made.as_ref().filter(|m| m.more > 0.0 && !self.busy()).map(|_| STILL.saturating_sub(since))
+    }
+    /// there is something new
+    pub fn arrived(&mut self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(r) = &self.running {
+            use std::sync::mpsc::TryRecvError::*;
+            match r.try_recv() {
+                Ok(j) => (self.back, self.running) = (Some(j), None),
+                Err(Empty) => {}
+                // it ended in a mistake
+                Err(Disconnected) => self.running = None,
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        return self.busy();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.back.is_some()
+    }
+    fn take_back(&mut self, g: &mut Graph, i: usize, mut j: Box<Job>) {
+        g.busy.remove(&i);
+        if let Some(k) = j.kept.take() {
+            g.kept.insert(i, k);
+        }
+        g.shown[i] = None;
+        let (old, used) = (g.drawn.insert(i, j.drawn.clone()), j.used.clone());
+        // the paper has moved on since: then it is asked for again
+        g.shown[i] = (j.paper == (g.viewport, g.size)).then(|| Shown { what: What::Curves(j.drawn.clone()), built: j.built, used: std::mem::take(&mut j.used) });
+        self.took = Some(j.took);
+        self.made = Some(Made { mesh: j.mesh, style: j.style, view: j.view, more: j.more, built: j.built, used });
+        crate::crew::away(old);
+    }
+    fn begin(&mut self, g: &mut Graph, i: usize, mut j: Box<Job>, left: &mut f64) {
+        if self.took.is_some_and(|t| t < AT_ONCE.min(*left)) {
+            j.go(None);
+            *left -= j.took;
+            return self.take_back(g, i, j);
+        }
+        g.busy.insert(i);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (to, from) = std::sync::mpsc::channel();
+            crate::crew::later(move || {
+                j.go(None);
+                let _ = to.send(j);
+            });
+            // what turns out to be quick is in this picture already
+            let wait = if self.took.is_none_or(|t| t < AT_ONCE * 1.5) { (AT_ONCE * 2.0).min(*left) } else { 0.0 };
+            let start = Instant::now();
+            match from.recv_timeout(Duration::from_secs_f64(wait.max(0.0) / 1e3)) {
+                Ok(j) => self.take_back(g, i, j),
+                Err(_) => self.running = Some(from),
+            }
+            *left -= start.elapsed().as_secs_f64() * 1e3;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.running = Some(j);
+            self.further(g, i, left);
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    fn further(&mut self, g: &mut Graph, i: usize, left: &mut f64) {
+        if let Some(mut j) = self.running.take() {
+            let start = Instant::now();
+            if *left > 0.0 && j.go(Some(start + PART.min(Duration::from_secs_f64(*left / 1e3)))) { self.take_back(g, i, j) } else { self.running = Some(j) }
+            *left -= start.elapsed().as_secs_f64() * 1e3;
+        }
+    }
+
+    /// Item i as it is now, or as it was: a mesh and the view it was made for; None: nothing yet, or the scene has to draw `g.shown[i]` itself.
+    /// `left`: milliseconds that this picture still has for all of them. `style`: for so many elements.
+    pub fn picture(&mut self, g: &mut Graph, i: usize, view: View, left: &mut f64, card: &Option<wgpu::Device>, style: impl Fn(&mut Graph, usize) -> Option<Style>) -> Option<(Arc<Mesh>, View)> {
+        let moved = self.at.as_ref().is_some_and(|a| a.0 != view);
+        if moved || self.at.is_none() {
+            self.at = Some((view, Instant::now()));
+        }
+        self.arrived();
+        if let Some(j) = self.back.take() {
+            self.take_back(g, i, j);
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.further(g, i, left);
+        let moving = self.at.as_ref().unwrap().1.elapsed() < STILL;
+        let enough = moving && !g.items[i].hidden && g.items[i].curve.is_some() && self.made.as_ref().is_some_and(|m| m.holds(&view, view.width / g.size.0) && !g.changed(&m.used, m.built) && m.style.as_ref().is_some_and(|s| style(g, s.each.len()).as_ref() == Some(s)));
+        if self.running.is_none() && !enough {
+            let rough = self.made.as_ref().is_some_and(|m| m.more > 0.0) && self.at.as_ref().unwrap().1.elapsed() >= STILL;
+            if rough {
+                g.shown[i] = None;
+            }
+            // a paper that has just moved goes on moving
+            g.more = if self.at.as_ref().unwrap().1.elapsed() < STILL && self.made.as_ref().is_some_and(|m| m.view != view || m.more > 0.0) { MORE } else { 0.0 };
+            // if somebody else asked before, it is there already
+            g.show(i);
+            let more = g.more;
+            let task = g.tasks.remove(&i);
+            let own = |g: &Graph| match g.shown[i].as_ref().map(|s| &s.what) { Some(What::Curves(d)) => Some(d.clone()), _ => None };
+            match task {
+                None if own(g).is_none() => {
+                    // it is no curve anymore, or in error
+                    (self.made, self.took) = (None, None);
+                    g.drawn.remove(&i);
+                    return None;
+                }
+                None => {
+                    let d = own(g).unwrap();
+                    let s = style(g, d.len());
+                    if self.made.as_ref().is_none_or(|m| m.style != s || m.view != view && m.mesh.is_some()) {
+                        let s2 = g.shown[i].as_ref().unwrap();
+                        let j = Job { card: card.clone(), task: Task::Ready(d), kept: None, drawn: Arc::default(), style: s, mesh: None, paper: (g.viewport, g.size), view, more: 0.0, built: s2.built, used: s2.used.clone(), took: 0.0 };
+                        self.begin(g, i, Box::new(j), left);
+                    }
+                }
+                Some(task) => {
+                    let s = style(g, task.many());
+                    let s2 = g.shown[i].as_ref().unwrap();
+                    let j = Job { card: card.clone(), task, kept: None, drawn: Arc::default(), style: s, mesh: None, paper: (g.viewport, g.size), view, more, built: s2.built, used: s2.used.clone(), took: 0.0 };
+                    self.begin(g, i, Box::new(j), left);
+                }
+            }
+        }
+        let m = self.made.as_ref()?;
+        Some((m.mesh.clone()?, m.view))
+    }
+}

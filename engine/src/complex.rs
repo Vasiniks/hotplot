@@ -1,4 +1,5 @@
 //! Complex numbers (the calculator's complex mode): i, and what the functions make of a+bi. A value is `Data::Facts(Thing::Complex, [a, b])`.
+use crate::row::Row;
 use crate::num::{float, Num, NAN};
 use crate::value::{Data, Fact, Thing, Val};
 use std::f64::consts::{FRAC_PI_2, LN_10};
@@ -42,7 +43,7 @@ pub fn plainly(v: Val, points: bool) -> Val {
     match &v {
         Val::Thing(d) if d.is_complex() => if points { Val::Point(point(part(d))) } else { Val::Num(real(part(d))) },
         Val::Things(l) if l.first().is_some_and(|d| d.is_complex()) => {
-            if points { Val::Points(Rc::new(l.iter().map(|d| point(part(d))).collect())) } else { Val::Nums(Rc::new(l.iter().map(|d| real(part(d))).collect())) }
+            if points { Val::Points(Row::new(l.iter().map(|d| point(part(d))).collect())) } else { Val::Nums(Row::new(l.iter().map(|d| real(part(d))).collect())) }
         }
         _ => v,
     }
@@ -286,7 +287,7 @@ pub fn sorted(v: &Val) -> Val {
 pub fn ranks(v: &Val) -> Val {
     let (l, mut order) = (all(v), all(v));
     order.sort_by(before);
-    Val::Nums(Rc::new(l.iter().map(|z| crate::num::int(order.partition_point(|o| before(o, z).is_lt()))).collect()))
+    Val::Nums(Row::new(l.iter().map(|z| crate::num::int(order.partition_point(|o| before(o, z).is_lt()))).collect()))
 }
 
 #[cfg(test)]

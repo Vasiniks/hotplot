@@ -21,8 +21,8 @@ writeFileSync(join(here, 'src/editor/examples.json'), JSON.stringify(readdirSync
 const common = { bundle: true, minify: !dev, sourcemap: dev ? 'inline' : false, target: 'chrome120', define: { DEV: String(dev) }, legalComments: 'none', logLevel: 'warning', loader: { '.ttf': 'file', '.woff2': 'file', '.svg': 'dataurl' }, assetNames: '[name]' };
 await Promise.all([
   build({ ...common, entryPoints: { page: join(here, 'src/page/page.ts'), bridge: join(here, 'src/page/bridge.ts') }, outdir: out, format: 'iife' }),
-  build({ ...common, entryPoints: { editor: join(here, 'src/editor/main.ts'), engine: join(here, 'src/engine/main.ts'), compiler: join(here, 'src/compiler/worker.ts'), 'monaco.worker': join(here, 'node_modules/monaco-editor/esm/vs/editor/editor.worker.js') }, outdir: out, format: 'esm' }),
-  build({ ...common, entryPoints: { page: join(here, 'src/page/page.css'), window: join(here, 'src/editor/editor.css') }, outdir: out }),
+  build({ ...common, entryPoints: { editor: join(here, 'src/editor/main.ts'), engine: join(here, 'src/engine/main.ts'), compiler: join(here, 'src/compiler/worker.ts'), 'frames.worker': join(here, 'src/engine/frames.worker.ts'), 'files.worker': join(here, 'src/engine/files.worker.ts'), 'monaco.worker': join(here, 'node_modules/monaco-editor/esm/vs/editor/editor.worker.js') }, outdir: out, format: 'esm' }),
+  build({ ...common, entryPoints: { page: join(here, 'src/page/page.css'), window: join(here, 'src/editor/editor.css'), panels: join(here, 'src/engine/panels.css') }, outdir: out }),
 ]);
 cpSync(join(here, 'src/editor/index.html'), join(out, 'editor.html'));
 cpSync(join(here, 'src/engine/index.html'), join(out, 'engine.html'));

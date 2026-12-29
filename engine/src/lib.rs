@@ -1,13 +1,16 @@
 //! Runs Desmos graphs without Desmos: as a program (command.rs, window.rs) or in a web page (web.rs). See docs/engine.md
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))] // comparing runs, printing values and the like is for the program only
+mod areas;
 mod below;
 mod boxes;
 mod check;
+mod climb;
 mod code;
 mod colour;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod command;
 mod complain;
+mod crew;
 mod curves;
 mod desk;
 mod doc;
@@ -16,22 +19,28 @@ mod extra;
 mod field;
 mod formula;
 mod complex;
+mod film;
 mod fit;
+mod flat;
 mod frame;
 mod glyphs;
 mod gpu;
 mod graph;
+mod grips;
 mod icons;
+mod js;
 mod interest;
 #[allow(dead_code)] // the window has to show it
 mod keypad;
 mod labels;
+mod live;
 mod look;
 mod maths;
 mod menus;
 mod models;
 mod mouse;
 mod num;
+mod numbers;
 mod panel;
 mod paper;
 mod parse;
@@ -41,18 +50,24 @@ mod play;
 mod plots;
 mod pool;
 mod print;
+#[cfg(not(target_arch = "wasm32"))]
+mod reel;
+mod row;
 mod rows;
 mod run;
 mod scene;
+mod shade;
 mod shown;
 mod fold;
 mod fonts;
 mod longer;
 mod slope;
+mod sound;
 mod stage;
 mod versions;
 mod table;
 mod things;
+mod tiles;
 #[cfg(target_arch = "wasm32")]
 mod traced;
 mod value;

@@ -88,6 +88,8 @@ pub struct Item {
     pub curve: Option<crate::curves::Curve>,
     /// a picture in front of the graph paper
     pub front: bool,
+    /// drawn after everything else: its folder is "in front of everything"
+    pub over: bool,
     /// the folder it lies in, by its place in the list
     pub folder: Option<usize>,
 }
@@ -109,6 +111,24 @@ pub const NOT_YET: &str = "This recursion doesn't reach a base case.";
 /// what it says when a list decides whether it ends: then it is worked out for each element (Compiler::call)
 pub const PER_ELEMENT: &str = "Sorry, I don't understand this.";
 
+/// how it begins when a function calls itself with another kind of argument
+pub const OTHER_KIND: &str = "Expected argument ";
+fn other_kind(own: &[Ty], new: &[Ty]) -> Option<String> {
+    let word = |t: Ty| Some(match t { Ty::Num => "Number", Ty::Point => "Point", Ty::Nums => "ListOfNumber", Ty::Points => "ListOfPoint", Ty::Color => "RGBColor", _ => return None });
+    own.iter().zip(new).enumerate().find_map(|(i, (&own, &new))| {
+        // a list of numbers for a number: element by element
+        (own != new && !(own == Ty::Num && new == Ty::Nums)).then(|| Some(format!("{OTHER_KIND}{} to be {} but found {}.", i + 1, word(own)?, word(new)?)))?
+    })
+}
+/// a function that calls itself with lists where they lead nowhere
+pub fn no_use(name: &str, kinds: &[Ty]) -> String {
+    match kinds {
+        [a] => format!("Function '{name}' cannot be applied to {}.", a.text()),
+        [a, b] => format!("Function '{name}' cannot be applied to {} and {}.", a.text(), b.text()),
+        _ => format!("Function '{name}' cannot be applied to these arguments."),
+    }
+}
+
 pub struct Graph {
     pub names: Names,
     pub defs: Vec<Def>,
@@ -125,7 +145,7 @@ pub struct Graph {
     floor: usize,
     /// names whose kind an action has changed (a list that became empty ...): what hangs on them is compiled for each combination once
     varying: Vec<Name>,
-    compiled: HashMap<(Name, u64), (Option<Rc<Code>>, Ty, Option<Error>)>,
+    pub compiled: HashMap<(Name, u64), (Option<Rc<Code>>, Ty, Option<Error>)>,
     /// who reads a name, and everything that hangs on it
     readers: Vec<Vec<Name>>,
     pub below: HashMap<Name, HashSet<Name>>,
@@ -167,6 +187,17 @@ pub struct Graph {
     pub size: (f64, f64),
     /// what each item shows, once asked
     pub shown: Vec<Option<crate::frame::Shown>>,
+    /// of curves, to be used again when only the paper moves
+    pub kept: HashMap<usize, crate::curves::Kept>,
+    /// of those that the evaluator does: the code, what it read, and when
+    pub slowly: HashMap<usize, (Vec<Rc<Code>>, Vec<u32>, u64)>,
+    /// curves are worked out beside the pictures (live.rs): what has to be done for them, which are in work, what they were, and how many pixels
+    /// more than can be seen are wanted
+    pub live: bool,
+    pub tasks: HashMap<usize, crate::curves::Task>,
+    pub busy: HashSet<usize>,
+    pub drawn: HashMap<usize, std::sync::Arc<Vec<crate::curves::Drawn>>>,
+    pub more: f64,
 
     pub now: u64,
     pub count: u64,
@@ -179,6 +210,8 @@ pub struct Graph {
     pub base: usize,
     pub ix: usize,
     pub loop_key: u64,
+    /// what is worked out now is counted in floats only (num.rs)
+    pub plain: bool,
     pub seed: u64,
     pub draws: u64,
     /// calls of functions that call themselves: how many are open, whether that became too many, and what the earlier ones gave
@@ -189,6 +222,7 @@ pub struct Graph {
     pub step: usize,
     pub around: usize,
     pub waits: Option<crate::run::Waits>,
+    pub climbed: Option<crate::climb::Climbed>,
     pub known: HashMap<(u32, Vec<u64>), Val>,
     pub known_for: u64,
     pub acting: bool,
@@ -199,6 +233,8 @@ pub struct Graph {
     /// milliseconds from which a tick is told about (`--slow`), and those spent on compiling in this one
     pub slow: f64,
     pub compiling: f64,
+    /// while one is measured: nanoseconds of those it had worked out for it
+    pub inside: u64,
 }
 
 /// the formulas an item can have besides its own
@@ -225,10 +261,10 @@ impl Graph {
         let list = &all[..];
         let mut g = Graph { listed, names: Names::default(), defs: vec![], items: vec![], codes: vec![], instances: HashMap::new(), open: vec![], unsolved: vec![], made: vec![], floor: 0, varying: vec![], compiled: HashMap::new(), readers: vec![], below: HashMap::new(),
             draw_places: 0, own: vec![], functions: HashSet::new(), lost: HashSet::new(), defined: HashSet::new(), twice: HashSet::new(), columns: HashSet::new(), own_cells: HashMap::new(), fits: HashMap::new(), recursive: HashSet::new(), started: HashSet::new(), starts: vec![], kinds_changed: 0, said: vec![], ticker: None, min_step: None, dt: 0, index: 1, role: Role::Plain, graph: json["graph"].clone(), options: Json::Null, degrees: json["graph"]["degreeMode"] == true && json["graph"]["complex"] != true, viewport,
-            size, shown: vec![],
-            now: 1, count: 0, reader: 0, reading: vec![], failed: None, slots: Vec::with_capacity(1 << 14), base: 0, ix: 0, loop_key: 0, seed: 0, draws: 0,
-            depth: 0, too_deep: false, step: crate::run::STEP, around: 0, waits: None, known: HashMap::new(), known_for: 0,
-            acting: false, drawn_slots: vec![], watch: false, slow: 0.0, compiling: 0.0 };
+            size, shown: vec![], kept: HashMap::new(), slowly: HashMap::new(), live: false, tasks: HashMap::new(), busy: HashSet::new(), drawn: HashMap::new(), more: 0.0,
+            now: 1, count: 0, reader: 0, reading: vec![], failed: None, slots: Vec::with_capacity(1 << 14), base: 0, ix: 0, loop_key: 0, plain: false, seed: 0, draws: 0,
+            depth: 0, too_deep: false, step: crate::run::STEP, around: 0, waits: None, climbed: None, known: HashMap::new(), known_for: 0,
+            acting: false, drawn_slots: vec![], watch: false, slow: 0.0, compiling: 0.0, inside: 0 };
         for b in json["randomSeed"].as_str().unwrap_or("").bytes() {
             g.seed = (g.seed ^ b as u64).wrapping_mul(0x100000001B3);
         }
@@ -249,16 +285,20 @@ impl Graph {
         let mut heads = vec![];
         for &e in list {
             let head = if e["type"] == "expression" { g.names.head(e["latex"].as_str().unwrap_or("")) } else { None };
-            if let Some((n, params, _)) = &head {
+            if let Some((n, Some(_), _)) = &head {
                 let n = g.names.id(n);
-                if !g.defined.insert(n) {
-                    g.twice.insert(n);
-                }
-                if params.is_some() {
-                    g.functions.insert(n);
-                }
+                g.functions.insert(n);
             }
             heads.push(head);
+        }
+        for head in &mut heads {
+            let Some((name, params, body)) = head else { continue };
+            let n = g.names.id(name);
+            if params.is_none() && (name == "\\theta" || g.is_equation(n, name, body)) || params.as_ref().is_some_and(|p| p.contains(name)) {
+                *head = None;
+            } else if !g.defined.insert(n) {
+                g.twice.insert(n);
+            }
         }
         for e in list.iter().filter(|e| e["type"] == "table") {
             g.name_columns(e);
@@ -275,6 +315,8 @@ impl Graph {
         for (i, e) in g.items.iter_mut().zip(list.iter()) {
             i.folder = e["folderId"].as_str().and_then(|f| folders.get(f).copied());
             i.hidden |= i.folder.is_some_and(|f| list[f]["hidden"] == true);
+            i.over = i.folder.is_some_and(|f| list[f]["inFrontOfEverything"] == true);
+            i.front |= i.over;
         }
         g.shown.resize_with(g.items.len(), || None);
         let ticker = &json["expressions"]["ticker"];
@@ -332,6 +374,52 @@ impl Graph {
         self.grow();
         self.put(n, None, ast, item);
         n
+    }
+    /// a=a+1 and a=1=1 define nothing: they are equations
+    pub fn is_equation(&mut self, n: Name, name: &str, body: &str) -> bool {
+        if !body.contains(name.chars().next().unwrap_or(' ')) && !body.contains(['=', '<', '>']) && !name.starts_with('\\') {
+            return false; // most of them: nothing to read
+        }
+        let draws = self.draw_places;
+        let ast = self.read_body(name, body);
+        self.grow();
+        self.draw_places = draws;
+        let Ok(ast) = ast else { return false };
+        reads_or_sets(&ast, n) || matches!(&ast, Ast::Compare(_, how) if how[0] == crate::parse::Cmp::Eq)
+    }
+    /// The body of a definition. In r=\\theta\\{r>0\\} the r of the condition is what stands before it.
+    pub fn read_body(&mut self, name: &str, body: &str) -> Result<Ast, Error> {
+        let ast = self.read(body)?;
+        if name != "r" {
+            return Ok(ast);
+        }
+        let r = self.names.id("r");
+        self.grow();
+        let mut rest = vec![];
+        factors(&ast, &mut |f| if !is_condition_on(f, r) { rest.push(f.clone()) });
+        if rest.iter().any(|f| reads_or_sets(f, r)) {
+            return Ok(ast);
+        }
+        let Some(rest) = rest.into_iter().reduce(|a, b| Ast::Op(crate::parse::Op::Beside, a.into(), b.into())) else { return Ok(ast) };
+        fn put(a: Ast, r: Name, rest: &Ast) -> Ast {
+            match a {
+                Ast::Op(op @ (crate::parse::Op::Mul | crate::parse::Op::Beside), a, b) => Ast::Op(op, put(*a, r, rest).into(), put(*b, r, rest).into()),
+                a if is_condition_on(&a, r) => Ast::With(a.into(), vec![(r, rest.clone())]),
+                a => a,
+            }
+        }
+        Ok(put(ast, r, &rest))
+    }
+    /// A row without a definition. y(t)=t^2 is y=x^2, and x(t)=t^2 is x=y^2.
+    pub fn read_row(&mut self, latex: &str) -> Result<Ast, Error> {
+        let Some((name, params, body)) = crate::parse::split_curve(latex).filter(|c| c.1.len() == 1) else { return self.read(latex) };
+        let (to, along) = if name == "x" { ("x", "y") } else { ("y", "x") };
+        let mut body = self.read(body)?;
+        let [to, along, own] = [to, along, &params[0]].map(|n| self.names.id(n));
+        if own != along {
+            body = Ast::With(body.into(), vec![(own, Ast::Name(along))]);
+        }
+        Ok(Ast::Compare(vec![Ast::Name(to), body], vec![crate::parse::Cmp::Eq]))
     }
     pub fn put(&mut self, n: Name, params: Option<Vec<Name>>, ast: Result<Ast, Error>, item: usize) {
         let d = &mut self.defs[n as usize];
@@ -411,7 +499,7 @@ impl Graph {
     fn add_item(&mut self, e: &Json, head: Option<(String, Option<Vec<String>>, &str)>) {
         let at = self.items.len();
         let id = e["id"].as_str().map(String::from).unwrap_or_else(|| at.to_string());
-        let mut item = Item { id: id.clone(), kind: Kind::Formula, def: None, curve: None, columns: vec![], parts: vec![], json: e.clone(), hidden: e["hidden"] == true && e["showLabel"] != true, label_only: e["hidden"] == true && e["showLabel"] == true, folder: None, front: e["foreground"] == true };
+        let mut item = Item { id: id.clone(), kind: Kind::Formula, def: None, curve: None, columns: vec![], parts: vec![], json: e.clone(), hidden: e["hidden"] == true && e["showLabel"] != true, label_only: e["hidden"] == true && e["showLabel"] == true, folder: None, front: e["foreground"] == true, over: false };
         let mut parts: Vec<(&'static str, &str)> = vec![];
         match e["type"].as_str().unwrap_or("") {
             "folder" => item.kind = Kind::Folder,
@@ -430,7 +518,11 @@ impl Graph {
                 if let Some((name, params, body)) = head {
                     let n = self.names.id(&name);
                     let params = params.map(|p| p.iter().map(|p| self.names.id(p)).collect());
-                    let ast = self.read(body);
+                    let ast = if params.as_ref().is_some_and(|p: &Vec<Name>| p.iter().any(|&p| self.names.list[p as usize] == "e")) {
+                        wrong("You can't use 'e' as a parameter of this function because 'e' is already defined.")
+                    } else {
+                        self.read_body(&name, body)
+                    };
                     self.grow();
                     if self.twice.contains(&n) || self.defs[n as usize].fixed {
                         // whoever reads it gets the mistake; the definitions themselves are fine
@@ -455,8 +547,13 @@ impl Graph {
                         self.starts.push((f, args, n));
                     }
                     item.def = Some(n);
+                } else if crate::parse::split_curve(latex).is_some_and(|c| c.1.len() > 1) {
+                    // y(a,b)=a+b: nothing to draw, nothing to say
                 } else if !latex.is_empty() {
-                    let n = self.add_formula(&format!("item {id}"), latex, at);
+                    let n = self.names.id(&format!("item {id} "));
+                    let ast = self.read_row(latex);
+                    self.grow();
+                    self.put(n, None, ast, at);
                     item.def = Some(n);
                     if matches!(self.defs[n as usize].ast.as_deref(), Some(Ast::Compare(..))) {
                         item.kind = Kind::NotYet("a curve or an area");
@@ -523,17 +620,17 @@ impl Graph {
                 return Ok(None);
             }
             match s[key].as_str().filter(|l| !l.trim().is_empty()) {
+                // (what is wrong with an end is said by the row alone: check.rs)
                 Some(l) => {
                     let a = self.read(l);
                     self.grow();
-                    a.map(Some)
+                    Ok(a.ok())
                 }
                 None => Ok(Some(Ast::Num(crate::num::float(or)))),
             }
         };
-        let least = read("min", s["hardMin"] == true, -10.0)?;
-        let most = read("max", s["hardMax"] == true, 10.0)?;
-        let step = read("step", s["step"].as_str().is_some_and(|x| !x.trim().is_empty()), 0.0)?;
+        // (with a limit nobody can read the number is what is written)
+        let (Ok(least), Ok(most), Ok(step)) = (read("min", s["hardMin"] == true, -10.0), read("max", s["hardMax"] == true, 10.0), read("step", s["step"].as_str().is_some_and(|x| !x.trim().is_empty()), 0.0)) else { return Ok(ast) };
         if least.is_none() && most.is_none() && step.is_none() {
             return Ok(ast);
         }
@@ -766,7 +863,11 @@ impl Graph {
         all
     }
     fn circle_text(&mut self, n: Name) -> String {
-        let all: Vec<String> = self.circle(n).into_iter().map(|m| self.shown_name(m)).collect();
+        let all = self.circle(n);
+        if let Some(&s) = all.iter().find(|m| matches!(self.defs[**m as usize].ast.as_deref(), Some(Ast::Slider(_)))) {
+            return format!("{ON_ITSELF}'{}'.", self.shown_name(s));
+        }
+        let all: Vec<String> = all.into_iter().map(|m| self.shown_name(m)).collect();
         if all.len() < 2 {
             return format!("'{}' can't be defined in terms of itself.", self.shown_name(n));
         }
@@ -796,11 +897,18 @@ impl Graph {
         self.hangs_on(f, f)
     }
 
+    /// the kinds f is being compiled for, if it is
+    pub fn open_with(&self, f: Name, replaced: &[Name]) -> Option<&[Ty]> {
+        self.open.iter().find(|o| o.key.0 == f && o.key.2 == replaced).map(|o| &o.key.1[..])
+    }
     /// The code of function f for arguments of these kinds. `replaced`: names a `with` around the call replaces, their kinds behind the others.
     ///
     /// A function that calls itself is compiled in rounds. In the first, the branches with such a call are left out: the others say what
     /// kind it gives (as in Desmos, which wants a base case). The next round takes that for granted and must come to the same.
     pub fn instance(&mut self, f: Name, params: &[Name], kinds: &[Ty], replaced: &[Name]) -> Result<(u32, Ty), Error> {
+        if let Some(text) = self.open_with(f, replaced).and_then(|own| other_kind(own, kinds)) {
+            return wrong(text);
+        }
         let key = (f, kinds.to_vec(), replaced.to_vec(), self.kinds_below(f));
         if let Some(&i) = self.instances.get(&key) {
             return Ok(i);
@@ -817,6 +925,15 @@ impl Graph {
             return wrong(NOT_YET);
         }
         let (ast, _) = self.formula(f)?;
+        // (the copies that are only checked stand around it)
+        if self.open.iter().all(|o| self.names.list[o.key.0 as usize].ends_with(' ')) && kinds.iter().any(|k| *k != Ty::Num) && self.calls_itself(f) {
+            // the definition itself is wrong: whoever calls it hears that
+            if let Err(e) = self.instance(f, params, &vec![Ty::Num; kinds.len()], replaced) {
+                if e.text.starts_with(OTHER_KIND) {
+                    return Err(e);
+                }
+            }
+        }
         let with_kinds: Vec<(Name, Ty)> = params.iter().chain(replaced).copied().zip(kinds.iter().copied()).collect();
         let again = self.calls_itself(f);
         let role = std::mem::replace(&mut self.role, Role::Plain);
@@ -845,20 +962,24 @@ impl Graph {
             }
             match (wrong_kind, guess) {
                 (None, _) => break round,
+                (Some(ty), Some(g)) if ty.is_list() && !g.is_list() && ty.element() == g => break wrong(PER_ELEMENT),
                 // [] may turn out to be a list of anything
                 (Some(ty), None | Some(Ty::Empty)) if guess != Some(ty) => self.open[at].guess = Some(ty),
                 _ => break wrong(NOT_YET),
             }
         };
-        self.open.pop();
+        let guess = self.open.pop().and_then(|o| o.guess);
         self.role = role;
         let done = match done {
             Err(e) if e.text == NOT_YET && self.unsolved.len() == asked && !self.names.list[f as usize].contains(' ') => wrong(self.endless_text(f)),
+            Err(e) if e.text == PER_ELEMENT && self.open.iter().all(|o| self.names.list[o.key.0 as usize].ends_with(' ')) && guess.is_some_and(|t| !t.is_list()) => wrong(no_use(&self.shown_name(f), kinds)),
             done => done,
         };
         let (mut code, ty) = done?;
+        let (last, climb) = if again { crate::climb::way_of(self, f, params, &ast) } else { (false, None) };
         if let Some(c) = Rc::get_mut(&mut code) {
             c.again = again;
+            (c.last, c.climb) = (last, climb.filter(|w| replaced.is_empty() && kinds[w.place] == Ty::Num));
         }
         self.codes[place as usize] = code;
         // a function further out is still in its first round: this one is compiled again in the next
@@ -1062,58 +1183,85 @@ pub fn names_in(a: &Ast, bound: &mut Vec<Name>, out: &mut HashSet<Name>) {
     });
 }
 /// every name a formula reads itself, in the order they stand in it; `bound`: those that belong to a function, a `for`, a sum around it
+fn factors(a: &Ast, out: &mut dyn FnMut(&Ast)) {
+    match a {
+        Ast::Op(crate::parse::Op::Mul | crate::parse::Op::Beside, a, b) => {
+            factors(a, out);
+            factors(b, out);
+        }
+        a => out(a),
+    }
+}
+/// \\{r>0\\}
+fn is_condition_on(a: &Ast, n: Name) -> bool {
+    matches!(a, Ast::When(c, None) if c.len() == 1 && c[0].1.is_none()) && reads_or_sets(a, n)
+}
+/// is n read in it, or given a new value?
+pub fn reads_or_sets(a: &Ast, n: Name) -> bool {
+    let mut own = false;
+    names_in_order(a, &mut vec![], &mut |m| own |= m == n);
+    a.walk(&mut |a| own |= matches!(a, Ast::Set(m, _) if *m == n));
+    own
+}
+/// how the mistake of a slider that ends at itself begins
+pub const ON_ITSELF: &str = "Slider limits cannot depend on the slider variable ";
+
 pub fn names_in_order(a: &Ast, bound: &mut Vec<Name>, out: &mut dyn FnMut(Name)) {
-    let mut each = |xs: &[Ast], bound: &mut Vec<Name>| xs.iter().for_each(|x| names_in_order(x, bound, out));
+    names_where(a, bound, &mut |n, _| out(n));
+}
+/// ... and with what is bound where it stands
+pub fn names_where(a: &Ast, bound: &mut Vec<Name>, out: &mut dyn FnMut(Name, &[Name])) {
+    let mut each = |xs: &[Ast], bound: &mut Vec<Name>| xs.iter().for_each(|x| names_where(x, bound, out));
     match a {
         Ast::Num(_) => {}
-        Ast::Fitted(d, _) => out(*d),
-        Ast::Slider(p) => p.iter().flatten().for_each(|x| names_in_order(x, bound, out)),
+        Ast::Fitted(d, _) => out(*d, bound),
+        Ast::Slider(p) => p.iter().flatten().for_each(|x| names_where(x, bound, out)),
         Ast::Name(n) => {
             if !bound.contains(n) {
-                out(*n);
+                out(*n, bound);
             }
         }
         Ast::Call(f, args) | Ast::Slope(f, args, _) => {
-            out(*f);
-            args.iter().for_each(|x| names_in_order(x, bound, out));
+            out(*f, bound);
+            args.iter().for_each(|x| names_where(x, bound, out));
         }
         Ast::Big(_, body, v) | Ast::Along(body, v) => {
-            names_in_order(&v.1, bound, out);
-            names_in_order(&v.2, bound, out);
+            names_where(&v.1, bound, out);
+            names_where(&v.2, bound, out);
             bound.push(v.0);
-            names_in_order(body, bound, out);
+            names_where(body, bound, out);
             bound.pop();
         }
         Ast::Matrix(rows) => rows.iter().for_each(|r| each(r, bound)),
         Ast::Cell(m, r, c) => {
-            names_in_order(m, bound, out);
-            r.iter().chain(c).for_each(|x| names_in_order(x, bound, out));
+            names_where(m, bound, out);
+            r.iter().chain(c).for_each(|x| names_where(x, bound, out));
         }
         Ast::Fn(_, xs, _) | Ast::Extra(_, xs) | Ast::Foreign(_, xs) | Ast::List(xs) | Ast::Group(xs) | Ast::Bare(xs) | Ast::Cells(xs) | Ast::Compare(xs, _) => each(xs, bound),
         Ast::Op(_, a, b) | Ast::Logic(_, a, b) | Ast::Regress(a, b) => {
-            names_in_order(a, bound, out);
-            names_in_order(b, bound, out);
+            names_where(a, bound, out);
+            names_where(b, bound, out);
         }
-        Ast::Diff(a, _) | Ast::Transposed(a, _) | Ast::Called(_, a) | Ast::Neg(a) | Ast::Dot(a) | Ast::Degree(a) | Ast::Fact(a) | Ast::Member(a, _) | Ast::Set(_, a) => names_in_order(a, bound, out),
-        Ast::Range(a, b) => a.iter().chain(b).for_each(|x| names_in_order(x, bound, out)),
+        Ast::Diff(a, _) | Ast::Transposed(a, _) | Ast::Called(_, a) | Ast::Neg(a) | Ast::Dot(a) | Ast::Degree(a) | Ast::Fact(a) | Ast::Member(a, _) | Ast::Set(_, a) => names_where(a, bound, out),
+        Ast::Range(a, b) => a.iter().chain(b).for_each(|x| names_where(x, bound, out)),
         Ast::At(a, xs) => {
-            names_in_order(a, bound, out);
-            xs.iter().for_each(|x| names_in_order(x, bound, out));
+            names_where(a, bound, out);
+            xs.iter().for_each(|x| names_where(x, bound, out));
         }
         Ast::When(cases, other) => {
             for (c, v) in cases {
-                names_in_order(c, bound, out);
-                v.iter().for_each(|v| names_in_order(v, bound, out));
+                names_where(c, bound, out);
+                v.iter().for_each(|v| names_where(v, bound, out));
             }
-            other.iter().for_each(|v| names_in_order(v, bound, out));
+            other.iter().for_each(|v| names_where(v, bound, out));
         }
         Ast::For(body, binds) | Ast::With(body, binds) => {
             for b in binds {
-                names_in_order(&b.1, bound, out);
+                names_where(&b.1, bound, out);
             }
             let n = bound.len();
             bound.extend(binds.iter().map(|b| b.0));
-            names_in_order(body, bound, out);
+            names_where(body, bound, out);
             bound.truncate(n);
         }
     }

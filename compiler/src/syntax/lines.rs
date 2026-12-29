@@ -180,6 +180,9 @@ pub fn lines_and_groups(text: &str, file: &Str) -> Result<(Lines, Vec<Group>), M
             on = belongs_to_last(&mut out, &tokens, indent, &row, &rows[next..]);
         }
         for (n, t) in tokens.iter().enumerate() {
+            if t.is_sign(";") && !opened.last().is_some_and(|(_, what)| what.ends_with('[')) {
+                return fail("no ; is needed: one statement a line".into(), t.line);
+            }
             depth += t.opens();
             if t.opens() > 0 {
                 let what = if n > 0 && tokens[n - 1].is_name() { tokens[n - 1].text.to_string() } else { String::new() };
@@ -451,7 +454,7 @@ pub fn loops_with_equals(text: &str) -> String {
             "for" | "with" | "then" | "else" if now.last() == Some(&depth) => {
                 now.pop();
             }
-            "," if now.last() == Some(&depth) && has_in => found.push(i + 2),
+            "," | ";" if now.last() == Some(&depth) && has_in => found.push(i + 2),
             _ => {}
         }
     }

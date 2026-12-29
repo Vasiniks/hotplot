@@ -48,6 +48,11 @@ fn same_as_python() {
     }
     // where cargo has put the programs
     let programs = Path::new(env!("CARGO_BIN_EXE_hotplot")).parent().unwrap_or(here);
-    let done = Command::new("python").args(["tests/same.py", "examples", "docs", "tests", "graphs", "back", "commands"]).current_dir(here).env("HOTPLOT_PROGRAMS", programs).status();
-    assert!(done.is_ok_and(|status| status.success()), "the two compilers differ: python compiler/tests/same.py shows where");
+    // three side by side, each asking every third request
+    let parts = ["1/3", "2/3", "3/3"].map(|part| {
+        Command::new("python").args(["tests/same.py", "examples", "docs", "tests", "graphs", "back", "renames", "commands", "--part", part]).current_dir(here).env("HOTPLOT_PROGRAMS", programs).spawn()
+    });
+    // (all are waited for, also when one fails)
+    let done = parts.map(|part| part.and_then(|mut child| child.wait()).is_ok_and(|status| status.success()));
+    assert!(done.iter().all(|fine| *fine), "the two compilers differ: python compiler/tests/same.py shows where");
 }

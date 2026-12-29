@@ -76,7 +76,7 @@ class Formulas(unittest.TestCase):
         self.assertEqual(show(parse(r"\frac{a}{b}^{2}")), rf"{L}\frac{{a}}{{b}}{R}^{{2}}")
 
     def test_what_it_has_no_words_for_stays(self):
-        for s in (r"\sum_{n=1}^{5}n^{2}", r"\int_{0}^{1}xdx", r"y_{1}\sim mx_{1}+b", r"5!", r"\sqrt[3]{x}", r"\log_{2}\left(8\right)"):
+        for s in (r"y_{1}\sim mx_{1}+b", r"f''\left(3\right)", r"\int_{0}^{1}x+1dx", r"\sin b\cos b", r"\sin^{3}x", r"b^{2}^{3}", r"2 3"):
             self.assertEqual(show(read(s)), s)
             self.assertEqual(read(s)[0], "latex")
 
@@ -455,6 +455,53 @@ class Groups(Folder):
                 shutil.rmtree(out)
 
 
+class Sliders(Folder):
+    """a slider and the other settings of an item say in words what Desmos keeps, and come back the same"""
+
+    def there_and_back(self, *items):
+        """the source of these items; building it again gives the same graph"""
+        graph = self.graph([{"type": "expression", "id": str(k), "color": "#c74440", **e} for k, e in enumerate(items, 1)])
+        with open(os.path.join(self.dir, "graph.json"), "w", encoding="utf-8") as f:
+            json.dump(graph, f)
+        out = os.path.join(self.dir, "out")
+        shutil.rmtree(out, ignore_errors=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            take_over(os.path.join(self.dir, "graph.json"), out)
+        text = Path(out, "main.plot").read_text("utf-8")
+        self.assertNotIn("json", text)
+        return text.strip()
+
+    def slider(self, s):
+        return self.there_and_back({"latex": "g=-6.17", "hidden": True, "slider": s}).replace("var g = -6.17", "").replace("\n    ", "|").strip("|")
+
+    def test_missing_end_is_ten(self):
+        self.assertEqual(self.slider({"hardMin": True, "hardMax": True, "max": "0", "playDirection": -1}), "slider: -10 to 0|reversed: yes")
+        self.assertEqual(self.slider({"hardMin": True, "hardMax": True}), "slider: -10 to 10")
+        self.assertEqual(self.slider({"hardMin": True}), "slider: -10 to infinity")
+
+    def test_how_it_moves(self):
+        self.assertEqual(self.slider({"isPlaying": True, "loopMode": "LOOP_FORWARD", "animationPeriod": 8000}), 'playing: yes|loopMode: "LOOP_FORWARD"|period: 8000')
+        self.assertEqual(self.slider({"step": "0.5"}), "step: 0.5")
+        self.assertEqual(self.slider({"animationPeriod": 2500.5}), "period: 2500.5")
+
+    def test_an_end_without_effect_is_not_told(self):
+        self.assertEqual(self.slider({"min": "1", "isPlaying": False}), "")
+        self.assertEqual(self.slider({"min": "1", "hardMax": True, "max": "5"}), "slider: -infinity to 5")
+
+    def test_ranges_and_descriptions(self):
+        text = self.there_and_back({"latex": r"\left(\cos\left(t\right),\sin\left(t\right)\right)", "parametricDomain": {"min": "0", "max": r"2\pi"}},
+                                   {"latex": "a=1", "hidden": True},
+                                   {"latex": r"\left(1,2\right)", "dragMode": "NONE", "clickableInfo": {"enabled": True, "latex": r"a\to 2", "description": "two"}})
+        self.assertIn("parametricDomain: 0 to 2 * pi", text)
+        self.assertIn('clickDescription: "two"', text)
+
+    def test_mistakes(self):
+        for option, message in (("playing: 3", "playing is yes or no"), ('loopMode: "ROUND"', "loopMode is one of"), ("period: yes", "period is a number")):
+            with self.subTest(option=option), self.assertRaises(Refused) as e:
+                compile_project(project(self.dir, main_plot=f"var a = 1\n    {option}\n"))
+            self.assertIn(message, str(e.exception))
+
+
 class Slow(Folder):
     def test_a_shape_that_is_only_a_call(self):
         """a point or shape that is nothing but a call of an own function; numbers and anything more than a call are fine"""
@@ -717,6 +764,21 @@ class Language(Folder):
                          self.built("f(m) = s / 2 with s = sum(k = 1, m, k)"))
         self.assertIn("needs a line `upper: 10`", self.refused("abc = sum\n    lower: k = 1"))
 
+    def test_a_label_takes_names(self):
+        text = "num coins = 4\n\npoint p = (1, 2)\n    show: yes\n    label: \"%s\"\n"
+        def notes(label):
+            return [n for n in compile_project(project(self.dir, main_plot=text % label))[3].notes if "in a label" in str(n)]
+        for fine in ("${coins}", "${c_oins} ${m} ${m_up}", "no name", "$5"):
+            self.assertEqual(notes(fine), [], fine)
+        for bad in ("p.x", "coins + 1", "nope"):
+            self.assertEqual(notes("${%s}" % bad), ["main.plot:3: ${%s} in a label takes the name of a number: this is shown as it is written" % bad])
+
+    def test_a_screen_reader_says_the_click_description(self):
+        text = "var coins = 4\n\npoint p = (1, 2)\n    show: yes\n    click: coins -> 1\n    %s: \"buys\"\n"
+        said = lambda word: [n for n in compile_project(project(self.dir, main_plot=text % word))[3].notes if "screen reader" in str(n)]
+        self.assertEqual(len(said("description")), 1)
+        self.assertEqual(said("clickDescription"), [])
+
     def test_a_text_by_itself_is_a_note(self):
         from hotplot.tidy import tidy
         text = '"this is a quote"\nfolder "a"\n    "one\\ntwo"\n    b = 1\n    "three \\\n        four"\n"bar": (1, 1)\n'
@@ -859,14 +921,14 @@ class Language(Folder):
         start = "list a = [1, 2]\nlist b = [3, 4]\nlist z = [(1, 2), (3, 4)]\n"
         both = lambda word, value: start + f"{word} q = {value}"  # noqa: E731
         plots = ("polygon", "rgb", "hsv", "okhsv", "oklab", "oklch", "stats", "tone", "histogram", "dotplot", "boxplot")
-        cases = [("list" if c["value"].startswith("[") else "point" if c["value"].startswith("(") else "num", c["example"])
+        cases = [("matrix" if ";" in c["value"] and not c["value"].startswith("[[") else "list" if c["value"].startswith("[") else "point" if c["value"].startswith("(") else "num", c["example"])
                  for n, c in about().items() if c.get("example") and n not in plots]
         cases += [("num", v) for v in ("random(a)", "a.random", "gcd(a)", "quantile(a, 0.5)", "corr(a, b)", "random()", "length(z)")]
         cases += [("list", v) for v in ("random(a, 1)", "random(3)", "quantile(a, [0.1, 0.9])", "gcd(a, 2)", "max(a, 2)")] + [("point", "random(z)"), ("list", "random(z, 2)")]
         for word, value in cases:
             with self.subTest(value=value):
                 self.built(both(word, value))
-                wrong = {"num": "list", "list": "num", "point": "list"}[word]
+                wrong = {"num": "list", "list": "num", "point": "list", "matrix": "list"}[word]
                 self.assertIn(f"write {word}", self.refused(both(wrong, value)))
 
     def test_functions_of_the_geometry_tool(self):
@@ -877,9 +939,9 @@ class Language(Folder):
 
     def test_every_function_is_explained(self):
         from hotplot.functions import about
-        from hotplot.syntax import BUILTINS
+        from hotplot.syntax import BUILTINS, YIELDS
         cards = about()
-        self.assertEqual(sorted(BUILTINS - set(cards)), [])
+        self.assertEqual(sorted((BUILTINS | YIELDS) - set(cards)), [])
         for name, card in cards.items():
             if card.get("example"):
                 with self.subTest(name=name):
@@ -998,7 +1060,7 @@ class RoundTrip(Folder):
         g = self.graph(items, {"handlerLatex": r"N\to N+1", "minStepLatex": "50", "playing": False})
         folder = self.prove(g)
         text = "".join(Path(os.path.join(folder, f)).read_text("utf-8") for f in os.listdir(folder) if f.endswith(".plot"))
-        for s in ("\ny = x^2 * ", "period: 50", "raw ", 'label: "${N} and ${x1}"'):
+        for s in ("y = x^2 * ", "period: 50", "raw ", 'label: "${N} and ${x1}"'):
             self.assertIn(s, text)
 
     def test_changed_source(self):

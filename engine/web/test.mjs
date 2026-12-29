@@ -145,6 +145,36 @@ const TESTS = {
     }
   },
 
+  /** tones: silent until their button is pressed, then with the strengths Desmos uses (tools/tones.mjs) */
+  async sound(card) {
+    const e = await open(graph([{ latex: 'g=440' }, { latex: 'v=0.5' }, { latex: '\\operatorname{tone}\\left(g,v\\right)' }, { latex: 'T=\\operatorname{tone}\\left(\\left[200,300\\right],1\\right)', hidden: true }]), { card }), { page } = e;
+    await page.evaluate(() => {
+      window.plays = new Set(); window.contexts = 0;
+      const start = OscillatorNode.prototype.start, stop = OscillatorNode.prototype.stop, connect = AudioNode.prototype.connect;
+      OscillatorNode.prototype.start = function (...a) { plays.add(this); return start.apply(this, a); };
+      OscillatorNode.prototype.stop = function (...a) { plays.delete(this); return stop.apply(this, a); };
+      AudioNode.prototype.connect = function (to, ...a) { this.goes = to; return connect.call(this, to, ...a); };
+      window.AudioContext = class extends AudioContext { constructor(...a) { super(...a); contexts++; } };
+      window.sounds = () => [...plays].map(o => [Math.round(o.frequency.value), +o.goes.gain.value.toFixed(3), +o.goes.goes.gain.value.toFixed(3), +o.goes.goes.goes.gain.value.toFixed(3)]);
+    });
+    const press = what => page.evaluate(s => engine.step(s), JSON.stringify([{ press: what }]));
+    const set = l => page.evaluate(l => { const s = JSON.parse(engine.state()); s.expressions.list.forEach(x => { if (l[x.id]) Object.assign(x, l[x.id]); }); engine.load(JSON.stringify(s)); }, l);
+    const sounds = async (theirs, what) => { await e.rest(300); same(await page.evaluate(() => sounds()), theirs, `tones: ${what}`); };
+    const ids = (await e.state()).expressions.list.map(x => x.id);
+    await sounds([], 'silent at first');
+    same(await page.evaluate(() => contexts), 0, 'tones: and no way to the loudspeaker yet');
+    await press('Unmute all');
+    await sounds([[440, 0.125, 0.5, 1]], 'after its button, what is hidden stays silent');
+    await set({ [ids[0]]: { latex: 'g=550' }, [ids[1]]: { latex: 'v=3' } });
+    await sounds([[550, 0.3, 0.5, 1]], 'other values in the same tone');
+    await press('Unmute');
+    await sounds([[550, 0.3, 0.5, 1], [200, 0.25, 0.5, 1], [300, 0.25, 0.5, 1]], 'a definition with two');
+    await page.screenshot({ path: path.join(out, `sound-${card}.png`) });
+    await press('Mute all');
+    await sounds([], 'silent again');
+    await e.close();
+  },
+
   /** what the page around it calls */
   async calls() {
     const e = await open(CASES.ticker.graph, { expected: /powerPreference|broke it off/ }), { page } = e;
@@ -360,6 +390,33 @@ const TESTS = {
     await e.rest(4000); await e.page.screenshot({ path: file('after') });
     const far = apart(file('before'), file('after'), file('off'));
     check(far.mean < 0.05, `the graphics card lost and back: the same picture (${far.mean.toFixed(3)} off, ${(await e.stats()).drawnWith?.trim()})`);
+    await e.close();
+  },
+
+  /** the functions of this very browser, which Desmos asks too: the same to the last bit */
+  async numbers() {
+    const e = await open(CASES.curves.graph);
+    const wrong = await e.page.evaluate(() => {
+      const M = Math, some = k => Array.from({ length: 60 }, (_, i) => ((i * 7919 % 997) / 997 * 2 - 1) * k), up = l => l.map(M.abs), P = x => `\\left(${x}\\right)`, wrong = [];
+      const text = l => `\\left[${l.map(x => x.toFixed(12)).join(',')}\\right]`;
+      const ask = (name, l, latex, f) => {
+        l = l.map(x => +x.toFixed(12));
+        const got = JSON.parse(engine.value(latex(text(l)))).value;
+        l.forEach((x, i) => { const y = f(x); const g = { inf: Infinity, "-inf": -Infinity }[got[i]] ?? got[i]; if (y === y && g !== y) wrong.push(`${name}(${x}): ${got[i]}, not ${y}`); });
+      };
+      for (const f of ['sin', 'cos', 'tan', 'sinh', 'cosh', 'tanh', 'exp']) ask(f, some(12), l => `\\operatorname{${f}}${P(l)}`, M[f]);
+      for (const [f, g, k] of [['arcsin', 'asin', 1], ['arccos', 'acos', 1], ['arctan', 'atan', 30], ['arcsinh', 'asinh', 30], ['arctanh', 'atanh', 1]]) ask(f, some(k), l => `\\operatorname{${f}}${P(l)}`, M[g]);
+      for (const [f, g] of [['ln', 'log'], ['log', 'log10'], ['arccosh', 'acosh']]) ask(f, up(some(60)).map(x => x + 1), l => `\\operatorname{${f}}${P(l)}`, M[g]);
+      ask('log_2', up(some(60)), l => `\\log_{2}${P(l)}`, M.log2);
+      ask('e^', some(20), l => `e^{${l}}`, M.exp);
+      ask('1.1^', some(20), l => `1.1^{${l}}`, x => M.pow(1.1, x));
+      ask('^2.5', up(some(60)), l => `${l}^{2.5}`, x => M.pow(x, 2.5));
+      ask('sech', some(12), l => `\\operatorname{sech}${P(l)}`, x => 1 / M.cosh(x));
+      ask('arccot', some(30), l => `\\operatorname{arccot}${P(l)}`, x => x > 0 ? M.atan(1 / x) : M.PI / 2 - M.atan(x));
+      ask('distance', some(12), l => `\\operatorname{distance}${P(`${P('0.1,0.2')},${P(`${l},3`)}`)}`, x => M.hypot(.1 - x, .2 - 3));
+      return wrong;
+    });
+    check(!wrong.length, `functions to the last bit${wrong.length ? `: ${wrong.length} are not, ${wrong.slice(0, 4).join('; ')}` : ''}`);
     await e.close();
   },
 

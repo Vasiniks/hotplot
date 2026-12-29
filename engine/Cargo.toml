@@ -1,6 +1,6 @@
 [package]
 name = "hotplot-engine"
-version = "0.1.0"
+version = "0.1.1"
 license = "Apache-2.0"
 edition = "2021"
 description = "Runs a Desmos graph (the JSON of Calc.getState) without Desmos"
@@ -34,11 +34,12 @@ wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = [
-    "AddEventListenerOptions", "Blob", "BlobPropertyBag", "CanvasRenderingContext2d", "ClipboardEvent",
+    "AddEventListenerOptions", "AudioContext", "AudioDestinationNode", "AudioNode", "AudioParam", "AudioScheduledSourceNode", "BaseAudioContext",
+    "DynamicsCompressorNode", "GainNode", "OscillatorNode", "Blob", "BlobPropertyBag", "CanvasRenderingContext2d", "ClipboardEvent",
     "ColorSpaceConversion", "ContextAttributes2d", "CssStyleDeclaration", "DataTransfer", "Document", "DomRect",
     "DragEvent", "Element", "Event", "EventTarget", "File", "FileList", "FocusOptions", "HtmlAnchorElement",
-    "HtmlCanvasElement", "HtmlDocument", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement", "ImageBitmap",
-    "ImageBitmapOptions", "ImageData", "InputEvent", "KeyboardEvent", "MouseEvent", "Node", "OffscreenCanvas",
+    "HtmlCanvasElement", "HtmlDocument", "HtmlElement", "HtmlImageElement", "HtmlInputElement", "HtmlTextAreaElement", "ImageBitmap",
+    "ImageBitmapOptions", "ImageData", "InputEvent", "KeyboardEvent", "Location", "MouseEvent", "Navigator", "Node", "OffscreenCanvas",
     "OffscreenCanvasRenderingContext2d", "PointerEvent", "ResizeObserver", "ResizeObserverBoxOptions",
     "ResizeObserverOptions", "ResizeObserverSize", "Response", "TextMetrics", "Url", "WheelEvent", "Window", "console",
 ] }

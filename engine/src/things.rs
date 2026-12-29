@@ -90,7 +90,7 @@ impl Spread {
         match self.kind {
             Chance::Normal => {
                 let z = (v - a) / b;
-                (-z * z / 2.0).exp() / (b * (2.0 * std::f64::consts::PI).sqrt())
+                1.0 / (b * (2.0 * std::f64::consts::PI).sqrt()) * crate::js::exp(-z * z / 2.0)
             }
             Chance::T => x::student_density((v - b) / c, a) / c,
             Chance::Chi => x::squares_density(v, a),
@@ -511,11 +511,11 @@ impl Rows {
         Some(Rows { wide: n, cells: (0..n).flat_map(|r| (n..2 * n).map(move |c| (r, c))).map(|(r, c)| both.at(r, c)).collect() })
     }
     pub fn power(&self, n: f64) -> Result<Rows, Text> {
-        if self.wide != self.high() {
-            return Err("Only square matrices can be raised to a power.".into());
-        }
         if n.fract() != 0.0 || !n.is_finite() {
             return Err("A matrix can only be raised to integer powers.".into());
+        }
+        if self.wide != self.high() {
+            return Err("Only square matrices can be raised to a power.".into());
         }
         let mut base = if n < 0.0 { self.inverse().unwrap_or(Rows { wide: self.wide, cells: vec![crate::num::NAN; self.cells.len()] }) } else { Rows { wide: self.wide, cells: self.cells.clone() } };
         let (mut left, mut y) = (n.abs() as u64, Rows::one(self.wide));
@@ -543,11 +543,11 @@ impl Rows {
     fn on(&self, p: Point) -> Point {
         [0, 1].map(|r| self.at(r, 0).mul(p[0]).add(self.at(r, 1).mul(p[1])))
     }
-    fn for_points(&self) -> Result<(), Text> {
-        if self.wide == 2 && self.high() == 2 {
+    fn for_points(&self, of: usize) -> Result<(), Text> {
+        if self.wide == of && self.high() == of {
             return Ok(());
         }
-        Err(format!("Cannot multiply a {}\u{d7}{} matrix by a 2d point. Both matrix dimensions must equal the point's dimension.", self.high(), self.wide).into())
+        Err(format!("Cannot multiply a {}\u{d7}{} matrix by a {of}d point. Both matrix dimensions must equal the point's dimension.", self.high(), self.wide).into())
     }
 }
 /// a matrix of one element as a number
@@ -574,9 +574,14 @@ pub fn matrices(what: &str, v: &[Val]) -> Result<Val, Text> {
         "m*n" => { let k = v[1].num(); a.with(|c| c.mul(k)).val() }
         "m/n" => { let k = v[1].num(); a.with(|c| c.div(k)).val() }
         "m^n" => a.power(v[1].num().v())?.val(),
-        "m*p" => { a.for_points()?; Val::Point(a.on(v[1].point())) }
+        "m*p" => { a.for_points(2)?; Val::Point(a.on(v[1].point())) }
+        "m*s" => {
+            a.for_points(3)?;
+            let p = v[1].space();
+            Val::of_space([0, 1, 2].map(|r| a.at(r, 0).mul(p[0]).add(a.at(r, 1).mul(p[1])).add(a.at(r, 2).mul(p[2]))))
+        }
         "m*g" => {
-            a.for_points()?;
+            a.for_points(2)?;
             let Val::Polygon(p) = &v[1] else { return Ok(v[1].clone()) };
             Val::Polygon(Rc::new(p.iter().map(|&p| a.on(p)).collect()))
         }
@@ -603,6 +608,8 @@ pub fn matrices(what: &str, v: &[Val]) -> Result<Val, Text> {
             let at = |v: &Val, all: usize| -> Vec<usize> {
                 match v.nums() {
                     [n] if n.v() == f64::INFINITY => (0..all).collect(),
+                    // 2...
+                    [from, n] if n.v() == f64::INFINITY => ((from.floor().v().max(1.0) as usize).saturating_sub(1)..all).collect(),
                     l => l.iter().map(|n| n.floor().v()).map(|n| if n >= 1.0 && n <= all as f64 { n as usize - 1 } else { usize::MAX }).collect(),
                 }
             };
@@ -653,6 +660,10 @@ pub fn joined(a: &Val, b: &Val, product: bool) -> Result<Val, Text> {
     if let Val::Thing(d) = a {
         if let Data::Facts(Thing::Angle, _) = &**d {
             return Ok(angle(degrees(a).add(degrees(b))));
+        }
+        if d.space().is_some() {
+            let (a, b) = (a.space(), b.space());
+            return Ok(Val::of_space([0, 1, 2].map(|k| a[k].add(b[k]))));
         }
         if d.is_complex() {
             use crate::complex::{add, mul, of, val};

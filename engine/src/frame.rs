@@ -1,6 +1,7 @@
 //! What is on the screen: pictures, polygons and points in the order they are drawn, and which of them a click meets.
 //! Only what is shown is worked out: a picture without a center is never asked for its size.
 use crate::graph::{Graph, Kind};
+use crate::grips::{Rewritten, Way};
 use crate::num::ONE;
 use crate::parse::Ast;
 use crate::value::{Color, Point, Thing, Ty, Val};
@@ -17,6 +18,7 @@ pub struct Place {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// in radians
     pub angle: f64,
     pub opacity: f64,
 }
@@ -44,14 +46,14 @@ pub enum What {
     Pictures(Vec<Place>, Mask),
     Polygons(Vec<(u32, Corners)>),
     Points(Vec<(u32, [f64; 2])>),
-    Curves(Vec<crate::curves::Drawn>),
+    Curves(std::sync::Arc<Vec<crate::curves::Drawn>>),
 }
 
 pub struct Shown {
     pub what: What,
     /// the tick it was put together in, from which definitions
     pub built: u64,
-    used: Vec<u32>,
+    pub used: Vec<u32>,
 }
 
 /// Desmos takes a click this close to a point or an outline, in pixels
@@ -59,7 +61,7 @@ const REACH: f64 = 10.0;
 
 impl Graph {
     /// the parts of an item that decide where it is
-    fn part(&self, i: usize, name: &str) -> Option<u32> {
+    pub fn part(&self, i: usize, name: &str) -> Option<u32> {
         self.items[i].parts.iter().find(|p| p.0 == name).map(|p| p.1)
     }
 
@@ -68,10 +70,7 @@ impl Graph {
         if let Some(s) = &mut self.shown[i] {
             let (built, used) = (s.built, std::mem::take(&mut s.used));
             // in the order they were asked for: the first change decides whether the others are needed at all
-            let stale = used.iter().any(|&d| {
-                self.fresh(d);
-                self.defs[d as usize].changed > built
-            });
+            let stale = self.changed(&used, built);
             self.shown[i].as_mut().unwrap().used = used;
             if !stale {
                 return false;
@@ -84,6 +83,17 @@ impl Graph {
         true
     }
 
+    /// whether one of these definitions has another value than at that time
+    pub fn changed(&mut self, used: &[u32], built: u64) -> bool {
+        used.iter().any(|&d| {
+            // another graph was opened
+            if d as usize >= self.defs.len() {
+                return true;
+            }
+            self.fresh(d);
+            self.defs[d as usize].changed > built
+        })
+    }
     /// the value of a part; None if the item has none or it is in error
     pub fn part_value(&mut self, i: usize, name: &str) -> Option<Val> {
         let d = self.part(i, name)?;
@@ -144,6 +154,10 @@ impl Graph {
 
     /// as many pictures as the shortest list among the parts; one with an undefined part isn't there
     fn pictures(&mut self, i: usize, used: &mut Vec<u32>) -> Option<What> {
+        // an empty field isn't a missing one: Desmos shows nothing then
+        if ["center", "width", "height"].iter().any(|k| self.items[i].json[*k] == "") {
+            return None;
+        }
         let mut count: Option<usize> = None;
         let mut limit = |v: &Val, ty: Ty| {
             if ty.is_list() || ty == Ty::Empty {
@@ -188,10 +202,11 @@ impl Graph {
             v => v.num().v(),
         };
         let mut out = Vec::with_capacity(count.unwrap_or(1));
+        let turn = if self.degrees { std::f64::consts::PI / 180.0 } else { 1.0 };
         for k in 0..count.unwrap_or(1) {
             let c = if let Val::Points(l) = &centers { l[k] } else { centers.point() };
-            let p = Place { index: k as u32, x: c[0].v(), y: c[1].v(), width: one(&numbers[0], k), height: one(&numbers[1], k), angle: one(&numbers[2], k), opacity: one(&numbers[3], k) };
-            let whole = [p.x, p.y, p.width, p.height, p.angle].iter().all(|x| x.is_finite()) && p.width != 0.0 && p.height != 0.0;
+            let p = Place { index: k as u32, x: c[0].v(), y: c[1].v(), width: one(&numbers[0], k), height: one(&numbers[1], k), angle: one(&numbers[2], k) * turn, opacity: one(&numbers[3], k) };
+            let whole = [p.x, p.y, p.width, p.height, p.angle].iter().all(|x| x.is_finite());
             let masked = mask.of(p.index).is_none_or(|m| !m.is_empty() && m.iter().flatten().all(|n| n.v().is_finite()));
             if whole && masked {
                 out.push(p);
@@ -200,11 +215,12 @@ impl Graph {
         Some(if out.is_empty() { What::Nothing } else { What::Pictures(out, mask) })
     }
 
-    /// The items in the order they are drawn: pictures behind the graph paper, then formulas and pictures in front of it.
+    /// The items in the order they are drawn: pictures behind the graph paper, then formulas and pictures in front of it, last the folders in
+    /// front of everything.
     pub fn order(&self) -> Vec<usize> {
-        let behind = |i: &usize| self.items[*i].kind == Kind::Image && !self.items[*i].front;
-        let all = 0..self.items.len();
-        all.clone().filter(|i| behind(i)).chain(all.filter(|i| !behind(i))).collect()
+        let mut all: Vec<usize> = (0..self.items.len()).collect();
+        all.sort_by_key(|&i| { let i = &self.items[i]; if i.over { 2 } else { (i.kind != Kind::Image || i.front) as u8 } });
+        all
     }
 
     // ---------------------------------------------------------------- clicks
@@ -274,10 +290,12 @@ impl Graph {
                     continue;
                 }
                 let width = self.part_number(i, "lineWidth", 0, 2.5);
+                let here = self.curves_at(i, [x, y], 16.0);
                 if let Some(Shown { what: What::Curves(all), .. }) = &self.shown[i] {
+                    let all = here.as_ref().unwrap_or(all);
                     // its line, or anywhere in its area
                     let reach = if nearby { REACH } else { width / 2.0 + 3.0 };
-                    let within = |t: &[[f64; 2]; 3]| { let s = [0, 1, 2].map(|k| { let (a, b) = (t[k], t[(k + 1) % 3]); (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) }); s.iter().all(|s| *s >= 0.0) || s.iter().all(|s| *s <= 0.0) };
+                    let within = |t: &[[f64; 2]; 3]| { let s = [0, 1, 2].map(|k| { let (a, b) = (t[k], t[(k + 1) % 3]); (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) }); s != [0.0; 3] && (s.iter().all(|s| *s >= 0.0) || s.iter().all(|s| *s <= 0.0)) };
                     let on = |d: &crate::curves::Drawn| !nearby && d.area.iter().any(within) || crate::mouse::to_line(&view, &d.lines, view.pixel([x, y])).is_some_and(|b| b.0 <= reach);
                     let Some(index) = all.iter().rev().find(|d| on(d)).map(|d| d.index) else { continue };
                     if let Some(found) = self.pressed(i, index) {
@@ -301,8 +319,8 @@ impl Graph {
 
     // ---------------------------------------------------------------- dragging points
 
-    /// Which coordinates of a point can be dragged, and what that writes. As in Desmos: a coordinate that is the name of a plain number moves
-    /// that; a point of numbers alone moves when it has a name, or when it was told to (`dragMode`).
+    /// Which coordinates of a point can be dragged, and what that writes. As in Desmos: a coordinate that is a multiple of a plain number with
+    /// something added moves that number; a number that was typed moves when the point has a name, or when it was told to (`dragMode`).
     pub fn holds(&self, i: usize) -> Option<Hold> {
         let item = &self.items[i];
         let d = item.def.filter(|_| item.kind == Kind::Formula && item.curve.is_none() && !item.hidden && !item.label_only)?;
@@ -312,34 +330,23 @@ impl Graph {
         }
         let mode = item.json["dragMode"].as_str().unwrap_or("AUTO");
         let may = [matches!(mode, "X" | "XY" | "AUTO"), matches!(mode, "Y" | "XY" | "AUTO")];
-        let literal = |a: &Ast| match a {
-            Ast::Num(_) => true,
-            Ast::Neg(a) => matches!(**a, Ast::Num(_)),
-            _ => false,
-        };
         let sides = match def.ast.as_deref() {
             _ if def.fixed => None,
             Some(Ast::Group(l)) if l.len() == 2 => Some(l),
             _ => return None,
         };
-        if sides.is_none_or(|l| l.iter().all(literal)) {
-            let named = !self.names.list[d as usize].ends_with(' ');
+        let named = !self.names.list[d as usize].ends_with(' ');
+        if sides.is_none_or(|l| l.iter().all(crate::grips::is_typed)) {
             return (mode != "AUTO" || named).then_some(Hold::Whole(d, may)).filter(|_| may != [false; 2]);
         }
-        let name = |k: usize| match &sides?[k] {
-            Ast::Name(n) if may[k] && self.plain_number(*n) => Some(*n),
-            _ => None,
-        };
-        let (x, y) = (name(0), name(1));
-        // (a,a): one name goes with the mouse from side to side
-        let y = y.filter(|_| x != y);
-        (x.is_some() || y.is_some()).then_some(Hold::Names([x, y]))
+        let ways = self.both_ways(sides?, may, &mut vec![]).map(|w| if w == Way::Typed && mode == "AUTO" && !named { Way::Fixed } else { w });
+        (ways != [Way::Fixed; 2]).then_some(Hold::Sides(ways))
     }
 
     /// can a point be moved to the side, and up and down?
     pub fn moves(&self, i: usize) -> [bool; 2] {
         match self.holds(i) {
-            Some(Hold::Names(n)) => [n[0].is_some(), n[1].is_some()],
+            Some(Hold::Sides(w)) => w.map(|w| w != Way::Fixed),
             Some(Hold::Whole(_, may)) => may,
             None => [false; 2],
         }
@@ -355,7 +362,6 @@ impl Graph {
         for i in self.order().into_iter().rev() {
             self.show(i);
             match &self.shown[i].as_ref()?.what {
-                What::Pictures(places, mask) if places.iter().any(|p| covers(p, mask.of(p.index), x, y)) => break,
                 What::Points(l) if !(self.items[i].label_only && self.part(i, "click").is_none()) => {
                     let l = l.clone();
                     let reach = (self.part_number(i, "pointSize", 0, 8.0) / 2.0).max(REACH) + 0.5;
@@ -380,30 +386,23 @@ impl Graph {
         }
     }
     /// Put a point somewhere else, as far as it can go there. The numbers get as few digits as half a pixel allows (as Desmos writes them).
-    pub fn drag(&mut self, i: usize, to: [f64; 2]) {
-        let Some(hold) = self.holds(i) else { return };
+    /// What it says now where a number was typed is given back.
+    pub fn drag(&mut self, i: usize, to: [f64; 2]) -> Vec<Rewritten> {
+        let Some(hold) = self.holds(i) else { return vec![] };
         let half = [(self.viewport[1] - self.viewport[0]) / self.size.0 / 2.0, (self.viewport[3] - self.viewport[2]) / self.size.1 / 2.0];
-        let value = |k: usize| short(to[k], half[k]);
         match hold {
-            Hold::Names(names) => {
-                let mut all = vec![];
-                for (k, n) in names.into_iter().enumerate() {
-                    if let Some(n) = n {
-                        all.push((n, Val::Num(self.fitting(n, value(k)))));
-                    }
-                }
-                self.write(all);
-            }
+            Hold::Sides(ways) => self.put_point(i, "latex", ways, to, |g| g.point_at(i)),
             Hold::Whole(d, may) => {
-                let Some(now) = self.point_at(i) else { return };
-                let one = |k: usize| crate::print::literal_or_float(if may[k] { value(k) } else { now[k] });
+                let Some(now) = self.point_at(i) else { return vec![] };
+                let one = |k: usize| crate::print::literal_or_float(if may[k] { short(to[k], half[k]) } else { now[k] });
                 self.write(vec![(d, Val::Point([one(0), one(1)]))]);
+                vec![]
             }
         }
     }
 
     /// a number as the slider of its name takes it
-    fn fitting(&mut self, n: u32, v: f64) -> crate::num::Num {
+    pub fn fitting(&mut self, n: u32, v: f64) -> crate::num::Num {
         let i = self.defs[n as usize].item;
         match self.slider(i) {
             Some(s) => s.fit(v),
@@ -438,16 +437,90 @@ impl Graph {
         };
         let hard = |g: &Graph, key: &str| g.items[i].json["slider"][key] == true;
         let hard = [hard(self, "hardMin"), hard(self, "hardMax")];
-        let from = if hard[0] { read(self, "min").unwrap_or(-10.0) } else { now.min(-10.0) };
-        let to = if hard[1] { read(self, "max").unwrap_or(10.0) } else { now.max(10.0) };
         let step = read(self, "step").filter(|s| *s > 0.0);
+        let least = if hard[0] { read(self, "min") } else { None };
+        // an end that isn't set is a whole number of steps away: counted from the least value, or from 0
+        let end = |from: f64, by: f64| step.map_or(by * 10.0, |s| { let y = from + by * ((10.0 - by * from) / s - 1e-9).ceil() * s; (y * 1e10).round() / 1e10 });
+        let to = if hard[1] { read(self, "max").unwrap_or(10.0) } else { now.max(end(least.unwrap_or(0.0), 1.0)).max(least.unwrap_or(f64::MIN)) };
+        let from = if hard[0] { least.unwrap_or(-10.0) } else { now.min(end(0.0, -1.0)).min(if hard[1] { to } else { f64::MAX }) };
         Some(Slider { def: d, now, from, to, hard, step, used })
     }
 }
 
+/// limits of a slider that can't be: `min`, `max`, `step`
+#[derive(Default)]
+pub struct Wrong {
+    pub which: Vec<&'static str>,
+    pub text: Option<String>,
+    /// names in them that nobody defines
+    pub names: Vec<String>,
+    /// what this hangs on
+    pub used: Vec<u32>,
+}
+impl Graph {
+    fn itself_reads(&self, n: u32, name: u32) -> bool {
+        let mut yes = false;
+        if let Some(a) = &self.defs[n as usize].ast {
+            crate::graph::names_in_order(a, &mut vec![], &mut |x| yes |= x == name);
+        }
+        yes
+    }
+    pub fn wrong_limits(&mut self, i: usize) -> Wrong {
+        let mut out = Wrong::default();
+        let s = self.items[i].json["slider"].clone();
+        let own = self.items[i].def;
+        let mut ends = [None; 2];
+        for (k, (key, on)) in [("min", s["hardMin"] == true), ("max", s["hardMax"] == true), ("step", true)].into_iter().enumerate() {
+            let l = s[key].as_str().unwrap_or("").trim().to_string();
+            if l.is_empty() || !on {
+                continue;
+            }
+            let mut v = l.parse::<f64>().ok();
+            if v.is_none() {
+                let n = self.beside(&format!("slider {i} {key} {l}"), &l);
+                out.used.push(n);
+                if own.is_some_and(|d| self.itself_reads(n, d)) {
+                    out.which.push(key);
+                    let name = &self.names.list[own.unwrap() as usize];
+                    out.text.get_or_insert(format!("Slider limits cannot depend on the slider variable '{name}'."));
+                    continue;
+                }
+                self.fresh(n);
+                let d = &self.defs[n as usize];
+                v = match &d.val {
+                    _ if d.error.is_some() => None,
+                    Val::Num(x) => Some(x.v()),
+                    Val::Nums(l) if l.len() == 1 => Some(l[0].v()),
+                    _ => None,
+                }.filter(|v| !v.is_nan());
+                if v.is_none() {
+                    for name in crate::rows::names_unknown(self, n, &l) {
+                        if !out.names.contains(&name) { out.names.push(name) }
+                    }
+                }
+            }
+            match v {
+                None => {
+                    out.which.push(key);
+                    out.text.get_or_insert(format!("Invalid slider {key}. Try using any number."));
+                }
+                Some(_) if k < 2 => ends[k] = v,
+                _ => {}
+            }
+        }
+        if let [Some(a), Some(b)] = ends {
+            if a > b {
+                out.which.extend(["min", "max"]);
+                out.text.get_or_insert("Invalid slider limits. Min should be less than max.".into());
+            }
+        }
+        out
+    }
+}
+
 pub enum Hold {
-    /// each coordinate has its name, or stays
-    Names([Option<u32>; 2]),
+    /// each coordinate its own way
+    Sides([Way; 2]),
     /// the point is written as numbers; which of them may change
     Whole(u32, [bool; 2]),
 }
@@ -495,7 +568,7 @@ impl Slider {
 }
 
 /// the number with the fewest digits that is no further than `half` away
-fn short(v: f64, half: f64) -> f64 {
+pub fn short(v: f64, half: f64) -> f64 {
     if !v.is_finite() || !(half > 0.0) {
         return v;
     }
@@ -566,7 +639,7 @@ impl Graph {
 }
 
 /// is the point in the picture's frame, and in its mask?
-fn covers(p: &Place, mask: Option<&Corners>, x: f64, y: f64) -> bool {
+pub fn covers(p: &Place, mask: Option<&Corners>, x: f64, y: f64) -> bool {
     let (dx, dy, s, c) = (x - p.x, y - p.y, p.angle.sin(), p.angle.cos());
     let (u, v) = (dx * c + dy * s, dy * c - dx * s);
     u.abs() * 2.0 < p.width.abs() && v.abs() * 2.0 < p.height.abs() && mask.is_none_or(|m| inside(m, x, y))
