@@ -350,7 +350,9 @@ impl Glyphs {
         }
         let (size, part, tall) = (key.size as f32 / 4.0, key.part as f32 / 4.0, key.tall as f32 / 64.0);
         let drawn = if key.font == ICONS {
-            let mut d = icons::draw(key.glyph, size, key.tall - 64);
+            // (a part of a pixel to the right and lower)
+            let by = if key.part >= 2 { [(key.part - 2) % 4, (key.part - 2) / 4].map(|v| v as f32 / 4.0) } else { [0.0; 2] };
+            let mut d = icons::draw(key.glyph, size, key.tall - 64, by);
             if let (1, Some((off, wide, pixels))) = (key.part, &mut d) {
                 let (r, middle) = (size * 14.5 / 35.0, size / 2.0);
                 for (k, p) in pixels.chunks_exact_mut(4).enumerate() {
@@ -464,8 +466,12 @@ impl Glyphs {
                     (Key { font: ICONS, glyph: icon as u16, size: (size * 4.0) as u16, part: 0, tall: 64 + by % 360 }, (mx - size / 2.0).round(), (my - size / 2.0).round())
                 }
                 Ink::Sign { icon, size } => {
-                    let size = (size * s).round();
-                    (Key { font: ICONS, glyph: icon as u16, size: (size * 4.0) as u16, part: 0, tall: 64 }, (mx - size / 2.0).round(), (my - size / 2.0).round())
+                    // in Desmos signs are the letters of a font that goes up 15/16 of its size: a browser puts the foot of a line on a whole pixel, and across to a quarter of one
+                    let size = size * s;
+                    let (up, down) = ((0.9375 * size).round(), (0.0625 * size).round());
+                    let foot = (my - size / 2.0 + ((size - up - down) / 2.0).floor() + up).round();
+                    let ((px, right), (py, lower)) = (quarter(mx - size / 2.0), quarter(foot - 0.9375 * size));
+                    (Key { font: ICONS, glyph: icon as u16, size: (size * 4.0).round() as u16, part: 2 + (right + 4 * lower) as u8, tall: 64 }, px, py)
                 }
             };
             let Some(c) = self.cell(key) else { continue };

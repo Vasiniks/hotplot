@@ -143,14 +143,14 @@ icons! {
 pub type Drawn = ([f32; 2], [u32; 2], Vec<u8>);
 
 /// a sign in white on nothing; its square of `s` pixels begins at 0, 0
-pub fn draw(which: u16, s: f32, turned: u16) -> Option<Drawn> {
+pub fn draw(which: u16, s: f32, turned: u16, by: [f32; 2]) -> Option<Drawn> {
     let u = s / 90.0;
     // a little air, for what reaches out of the square
     let air = (s * 0.06).ceil().max(1.0);
-    let side = (s + 2.0 * air).ceil() as u32;
+    let side = (s + 2.0 * air + by[0].max(by[1])).ceil() as u32;
     let mut pixels = vec![0; (side * side * 4) as usize];
     let mut map = PixmapMut::from_bytes(&mut pixels, side, side)?;
-    let place = Transform::from_translate(air, air).pre_scale(u, u).pre_concat(Transform::from_rotate_at(turned as f32, 45.0, if which == Icon::Bar as u16 || which == Icon::BarEdge as u16 { 43.33 } else { 45.0 }));
+    let place = Transform::from_translate(air + by[0], air + by[1]).pre_scale(u, u).pre_concat(Transform::from_rotate_at(turned as f32, 45.0, if which == Icon::Bar as u16 || which == Icon::BarEdge as u16 { 43.33 } else { 45.0 }));
     for part in SHAPES.get(which as usize)?.split('|').filter(|p| !p.is_empty()) {
         let (head, body) = part.split_once(' ').map(|(h, b)| if h.contains(['M', 'O', 'R']) { let k = h.find(['M', 'O', 'R']).unwrap(); (&part[..k], &part[k..]) } else { (h, b) })?;
         let path = path(body)?;
@@ -242,7 +242,7 @@ mod tests {
         let mut sheet = vec![0u8; 11 * cell * rows * cell];
         for (k, (i, name)) in ALL.iter().enumerate() {
             for size in [9.0, 16.0, 90.0] {
-                let Some((off, [w, h], pixels)) = draw(*i as u16, size, 0) else { panic!("{i:?} doesn't draw") };
+                let Some((off, [w, h], pixels)) = draw(*i as u16, size, 0, [0.0; 2]) else { panic!("{i:?} doesn't draw") };
                 assert!(pixels.iter().any(|&p| p > 60), "{i:?} {name} is empty at {size}");
                 if size == 90.0 {
                     for y in 0..h as usize {

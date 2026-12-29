@@ -97,6 +97,10 @@ impl Graph {
                     out.push(n);
                 }
             } else if let Some(ast) = self.defs[n as usize].ast.clone().filter(|a| !matches!(**a, Ast::Cells(_) | Ast::Fitted(..))) {
+                // (what a limit of a slider lacks is no matter of those who read the number)
+                if let Ast::Slider(_) = *ast {
+                    continue;
+                }
                 let mut own = self.defs[n as usize].params.clone().unwrap_or_default();
                 self.collect_free(&ast, &mut own, out, seen);
             }

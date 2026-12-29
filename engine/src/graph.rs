@@ -531,9 +531,8 @@ impl Graph {
                 None => Ok(Some(Ast::Num(crate::num::float(or)))),
             }
         };
-        let least = read("min", s["hardMin"] == true, -10.0)?;
-        let most = read("max", s["hardMax"] == true, 10.0)?;
-        let step = read("step", s["step"].as_str().is_some_and(|x| !x.trim().is_empty()), 0.0)?;
+        // (with a limit nobody can read the number is what is written)
+        let (Ok(least), Ok(most), Ok(step)) = (read("min", s["hardMin"] == true, -10.0), read("max", s["hardMax"] == true, 10.0), read("step", s["step"].as_str().is_some_and(|x| !x.trim().is_empty()), 0.0)) else { return Ok(ast) };
         if least.is_none() && most.is_none() && step.is_none() {
             return Ok(ast);
         }
@@ -706,6 +705,8 @@ impl Graph {
         let floor = std::mem::replace(&mut self.floor, self.open.len());
         let done = self.formula_of_value(n).and_then(|ast| match &*ast {
             Ast::Regress(l, r) if self.fits.contains_key(&n) => self.compile_fit(n, l, r).map(crate::code::of_fit),
+            // a limit of a slider that can't be leaves the number as it is written
+            Ast::Slider(p) => compile_function(self, &ast, &[], 0).or_else(|_| compile_function(self, p[0].as_ref().unwrap(), &[], 0)),
             _ => compile_function(self, &ast, &[], 0),
         });
         self.floor = floor;

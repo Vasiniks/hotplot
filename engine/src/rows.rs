@@ -16,6 +16,8 @@ use serde_json::{json, Value as Json};
 pub const MATHS: f32 = 20.24;
 const VALUE: f32 = 17.48;
 pub const SMALL: f32 = 15.2;
+/// the line below a field with a mistake in it
+pub const WRONG: Color = rgb(225, 88, 85);
 /// how wide the edge with the number and the sign is
 pub const GUTTER: f32 = 38.0;
 /// how much further in the items of a folder stand
@@ -142,11 +144,11 @@ impl Row<'_, '_> {
             "folder" => {
                 self.outline(x, y, over, sel, hidden);
                 if !hidden {
-                    self.pen.icon(Icon::Folder, 11.44, x, y, if sel { faint(WHITE, 0.9) } else { ink(if over { 0.8 } else { 0.5 }) });
+                    self.pen.icon(Icon::Folder, 11.44, x, y - 0.5, if sel { faint(WHITE, 0.9) } else { ink(if over { 0.8 } else { 0.5 }) });
                 }
                 self.pen.hit(hot, Act::Icon(id.clone(), 0), show);
             }
-            "text" => self.pen.icon(Icon::Quote, 14.56, 18.8, (h + 1.0) / 2.0, faint(if sel { WHITE } else { ink(0.65) }, if sel { 0.6 } else { 0.25 })),
+            "text" => self.pen.icon(Icon::Quote, 14.56, 18.78, h / 2.0 + 0.78, faint(if sel { WHITE } else { ink(0.65) }, if sel { 0.6 } else { 0.25 })),
             "image" if self.ui.failed.contains(self.json()["image_url"].as_str().unwrap_or("")) => {}
             "image" => {
                 if hidden {
@@ -164,7 +166,7 @@ impl Row<'_, '_> {
             "table" => {
                 let c = if sel { WHITE } else { ink(0.6) };
                 if self.json()["regression"].is_null() {
-                    self.pen.icon(Icon::Points, 20.0, 18.5, 25.5, if sel { faint(WHITE, 0.75) } else { ink(0.49) });
+                    self.pen.icon(Icon::Points, 20.0, 18.5, 26.0, if sel { faint(WHITE, 0.75) } else { ink(0.49) });
                     self.pen.turned(Icon::Slash, 22.5, 18.5, 25.0, 20.0, c);
                     self.pen.hit([4.0, 12.0, 29.0, 28.0], Act::Regression(id.clone()), "Add Regression");
                     self.pen.tip("Add Regression");
@@ -176,7 +178,7 @@ impl Row<'_, '_> {
             _ => match mark {
                 Mark::Nothing => {}
                 Mark::Warning => {
-                    self.pen.icon(Icon::Warning, 22.0, 17.7, 24.5, if sel { WHITE } else { rgb(230, 107, 60) });
+                    self.pen.icon(Icon::Warning, 22.0, 18.48, 25.5, if sel { WHITE } else { rgb(230, 107, 60) });
                     self.pen.hit(hot, Act::Warning(id.clone()), "Error");
                 }
                 Mark::Hidden => {
@@ -197,7 +199,7 @@ impl Row<'_, '_> {
                     self.pen.hit(hot, Act::Play(id.clone()), format!("{} {name} Animation", if plays { "Pause" } else { "Play" }));
                     let c = if sel { WHITE } else { ink(0.65) };
                     let over = self.hover(&Act::Modes(id.clone()));
-                    self.pen.icon(mode_icon(self.json()), 14.56, 18.5, 58.0, faint(c, if over { 1.0 } else { 0.75 }));
+                    self.pen.icon(mode_icon(self.json()), 14.56, 18.5, 59.0, faint(c, if over { 1.0 } else { 0.75 }));
                     self.pen.hit([6.5, 47.5, 24.0, 24.0], Act::Modes(id.clone()), "Animation Properties");
                 }
                 Mark::Action => {
@@ -273,7 +275,7 @@ impl Row<'_, '_> {
         let (w, id) = (self.w, self.id.clone());
         if !self.ui.edit {
             let over = self.hover(&Act::Delete(id.clone()));
-            self.pen.icon(Icon::Clear, 18.4, w - 18.5, 17.5, ink(if over { 0.6 } else { 0.2 }));
+            self.pen.icon(Icon::Clear, 18.4, w - 18.21, 18.2, ink(if over { 0.6 } else { 0.2 }));
             let name = self.named("Delete");
             self.pen.hit([w - 32.4, 1.0, 30.4, 34.4], Act::Delete(id), name);
             return;
@@ -323,14 +325,7 @@ impl Row<'_, '_> {
         let closed = self.json()["collapsed"] == true;
         let act = Act::Caret(self.id.clone());
         let c = if self.hover(&act) { grey(100) } else { grey(148) };
-        self.pen.icon(Icon::CaretDown, 16.72, 56.5, 24.5, c);
-        if closed {
-            // the same triangle, turned
-            self.pen.marks.pop();
-            for k in 0..9 {
-                self.pen.rect([52.0 + k as f32, 16.0 + k as f32 * 0.94, 1.0, 17.0 - k as f32 * 1.88], c);
-            }
-        }
+        if closed { self.pen.icon(Icon::CaretRight, 16.72, 56.36, 24.14, c) } else { self.pen.icon(Icon::CaretDown, 16.72, 56.36, 24.86, c) }
         let title = self.text("title");
         let count = self.doc.end_of(self.i) - self.i - 1;
         let room = self.w - 73.0 - 38.0;
@@ -570,7 +565,7 @@ impl Row<'_, '_> {
             let line = self.g.items[i].curve.is_some();
             let (h, bad) = self.slider(x, b);
             if bad {
-                return (b + h + 6.0, Mark::Nothing);
+                return (b + h + 6.0, Mark::Warning);
             }
             let mark = if line { self.mark() } else { Mark::Slider };
             return (b + h + 6.0, mark);
@@ -750,41 +745,52 @@ impl Row<'_, '_> {
         let get = |k: &str| e[k].as_str().unwrap_or("").to_string();
         let typed = |k: &str| if k == "step" || e[if k == "min" { "hardMin" } else { "hardMax" }] == true { get(k) } else { String::new() };
         let name = self.left();
-        // a limit nobody can work out
-        let mut unknown = vec![];
-        let bad: Vec<&str> = ["min", "max", "step"].into_iter().filter(|k| {
-            let l = typed(k);
-            if l.trim().is_empty() || l.trim().parse::<f64>().is_ok() {
-                return false;
-            }
-            let n = self.g.beside(&format!("slider {} {k} {l}", self.i), &l);
-            self.g.ready(n);
-            let bad = self.g.defs[n as usize].error.is_some();
-            if bad {
-                unknown.extend(names_unknown(self.g, n, &l));
-            }
-            bad
-        }).collect();
-        let typing = self.ui.focus.as_ref().is_some_and(|f| f.place.id == id);
-        if self.ui.edit || typing || !bad.is_empty() {
-            let y = b - 2.6;
-            let red = |r: &mut Self, k: &str, x: f32, w: f32| if bad.contains(&k) { r.pen.rect([x, y + 22.2, w, 2.0], rgb(224, 61, 56)) };
-            let w = self.small("slider/min", &typed("min"), "", left, y, 37.0, "Slider Minimum");
-            red(self, "min", left, w);
-            let to = self.between(&name, left + w, y);
-            let w = self.small("slider/max", &typed("max"), "", to, y, 37.0, "Slider Maximum");
-            red(self, "max", to, w);
-            let to = self.pen.line("Step:", 13.6, BLACK, to + w + 10.0, y + 3.4, 15.0);
-            let w = self.small("slider/step", &get("step"), "", to, y, 37.0, "Slider Step");
-            red(self, "step", to, w);
-            if unknown.is_empty() {
-                return (21.6, !bad.is_empty());
-            }
-            unknown.dedup();
-            self.add_sliders(left, b + 26.0, &unknown);
-            return (21.6 + 33.0, true);
+        // a limit nobody can work out: the number stays as it is, and all is shown to be put right
+        let wrong = self.g.wrong_limits(self.i);
+        self.used.extend(wrong.used.iter().map(|&d| (d, true)));
+        match &wrong.text {
+            Some(t) => { self.ui.errors.insert(id.clone(), t.clone()); }
+            None => { self.ui.errors.remove(&id); }
         }
-        let show = |v: f64, k: &str| { let t = typed(k); if t.is_empty() || t.parse::<f64>().is_ok() { evaluated(v, 8) } else { t } };
+        let bad = wrong.which;
+        let typing = self.ui.focus.as_ref().is_some_and(|f| f.place.id == id);
+        // one that goes on and on has no ends, only a step
+        let on = e["loopMode"] == "PLAY_INDEFINITELY";
+        if self.ui.edit || typing || on || !bad.is_empty() {
+            // all of them stand around one line through their middle; the highest begins 3 above the row's end of the formula
+            let fields = ["min", "max", "step"].map(|k| if on && k != "step" || typed(k).trim().is_empty() { 24.2 } else { self.pen.stands(&typed(k), SMALL).0.max(19.2) + 5.0 });
+            let between = format!("\\le {name}\\le");
+            let still = self.pen.stands(&between, 18.4).0;
+            // (with an index in the name there is some more above)
+            let half = if on { 0.0 } else { still / 2.0 + if still > 23.0 { 6.7 } else { 1.3 } };
+            let middle = b - 3.0 + fields.iter().map(|h| h / 2.0).fold(half, f32::max);
+            let end = middle + fields.iter().map(|h| h / 2.0).fold(0.0, f32::max);
+            let mut to = left;
+            for (k, key, says) in [(0, "min", "Slider Minimum"), (1, "max", "Slider Maximum"), (2, "step", "Slider Step")] {
+                if on && key != "step" {
+                    continue;
+                }
+                if key == "max" {
+                    to += self.pen.maths(&between, 18.4, BLACK, to, middle - 1.3 - still / 2.0).set.end;
+                } else if key == "step" {
+                    to = self.pen.line("Step:", 13.6, BLACK, to + if on { 0.0 } else { 10.0 }, middle - 8.7, 15.0);
+                }
+                let at = self.place(&format!("slider/{key}"));
+                let (y, h) = (middle - fields[k] / 2.0, fields[k]);
+                let w = small(&mut self.pen, self.ui, at, &typed(key), "", SMALL, to, y, 37.0, h, says);
+                if bad.contains(&key) {
+                    self.pen.rect([to + 1.0, y + h - 2.0, w - 2.0, 2.0], WRONG);
+                }
+                to += w;
+            }
+            let tall = end - b;
+            if wrong.names.is_empty() {
+                return (tall, !bad.is_empty());
+            }
+            self.add_sliders(left, end + 7.0, &wrong.names);
+            return (tall + 36.0, true);
+        }
+        let show = |v: f64, k: &str| { let t = typed(k); if t.trim().is_empty() { end_text(v) } else { t } };
         let (min, max) = (show(s.from, "min"), show(s.to, "max"));
         let (low, high) = (self.pen.limit(&min, self.z(12.8, 24.0), ink(0.6)), self.pen.limit(&max, self.z(12.8, 24.0), ink(0.6)));
         // as high as the higher of them
@@ -808,19 +814,17 @@ impl Row<'_, '_> {
             let part = |v: f64| if s.to > s.from { ((v - s.from) / (s.to - s.from)).clamp(0.0, 1.0) as f32 } else { 0.0 };
             if let Some(step) = s.step {
                 let count = ((s.to - s.from) / step).floor();
-                let apart = (long as f64 * step / (s.to - s.from)) as f32;
-                if apart >= 6.0 && count < 200.0 {
-                    let first = if e["hardMin"] == true { 0.0 } else { ((s.from / step).ceil() * step - s.from) as f32 / (s.to - s.from) as f32 * long };
-                    let mut at = first;
-                    while at < long - 1.0 {
-                        if at > 1.0 {
-                            self.pen.rect([from + at - 1.0, b + 10.0, 2.0, 2.0], WHITE);
-                        }
+                // (in Desmos the places are hundredths of the way added up: sometimes the last one still is just below 100)
+                let apart = 100.0 * step / (s.to - s.from);
+                if apart * long as f64 >= 900.0 && count < 200.0 {
+                    let mut at = apart;
+                    while at < 100.0 {
+                        self.pen.rect([from + at as f32 / 100.0 * long - 1.0, b + 10.0, 2.0, 2.0], WHITE);
                         at += apart;
                     }
                 }
             }
-            if s.from < 0.0 && s.to > 0.0 {
+            if s.from <= 0.0 && s.to >= 0.0 && s.from < s.to {
                 self.pen.rect([from + part(0.0) * long - 1.0, b + 10.0, 2.0, 2.0], ink(0.35));
             }
             let knob = from + part(s.now) * long;
@@ -1032,17 +1036,18 @@ pub fn field(pen: &mut Pen, ui: &mut Ui, place: Place, latex: &str, size: f32, c
     ends
 }
 
-/// a small one with a line below it, at least so wide; how wide it is
+/// a small one with a line below it, at least so wide; how wide it is. One of 37 stands in a row, with a pixel of air around it.
 #[allow(clippy::too_many_arguments)]
 pub fn small(pen: &mut Pen, ui: &mut Ui, place: Place, latex: &str, or: &str, size: f32, x: f32, y: f32, least: f32, high: f32, name: &str) -> f32 {
     let focused = ui.focused(&place.id, &place.path);
     let now = match &ui.focus { Some(Focus { place: p, edit: Edit::Maths(f), .. }) if *p == place => f.latex(), _ => latex.to_string() };
-    let wide = (pen.measure(&now, size).0 + 1.0).max(least);
+    let air = if least == 37.0 { 1.0 } else { 0.0 };
+    let wide = (pen.measure(&now, size).0 + 1.0 + 5.0 * air).max(least);
     if now.is_empty() && !or.is_empty() {
         pen.maths(or, 14.44, ink(0.47), x + 2.0, y + 2.8);
     }
-    field(pen, ui, place, latex, size, BLACK, x + 1.0, y + 1.0, 1e6, [x, y, wide, high], name);
-    pen.rect(if focused { [x, y + high - 2.0, wide, 2.0] } else { [x, y + high - 1.0, wide, 1.0] }, if focused { BLUE } else { ink(0.2) });
+    field(pen, ui, place, latex, size, BLACK, x + 1.0 + 2.0 * air, y + 1.0 + air, 1e6, [x, y, wide, high], name);
+    pen.rect([x + air, y + high - if focused { 2.0 } else { 1.0 + air }, wide - 2.0 * air, if focused { 2.0 } else { 1.0 }], if focused { BLUE } else { ink(0.2) });
     wide
 }
 
@@ -1173,6 +1178,16 @@ pub fn evaluated(x: f64, digits: i32) -> String {
     let e = size.log10().floor() as i32;
     let places = match digits { 12 => 11 - e, 8 => (8 - e).min(8), _ => 3 - e };
     short(format!("{x:.*}", places.max(0) as usize))
+}
+/// an end of a slider that isn't set
+fn end_text(v: f64) -> String {
+    let short = |t: String| if t.contains('.') { t.trim_end_matches('0').trim_end_matches('.').to_string() } else { t };
+    if v.abs() < 1e7 {
+        return short(format!("{v:.5}"));
+    }
+    let t = format!("{v:.6e}");
+    let (m, e) = t.split_once('e').unwrap();
+    format!("{}\\times 10^{{{e}}}", short(m.into()))
 }
 /// larger ones Desmos only knows as decimals
 fn is_fraction(n: &crate::num::Num) -> bool {
@@ -1322,13 +1337,13 @@ pub fn offer(pen: &mut Pen, ui: &Ui, id: &Id, x: f32, y: f32, names: &[String], 
     let mut at = x + 64.06;
     let one = names.len() == 1;
     for n in names.iter().take(4) {
-        let (tw, th) = pen.measure(n, 14.72);
-        let w = (tw + 12.0).max(35.0);
+        let (tw, th) = pen.measure(n, 15.64);
+        let w = (tw + 10.0).max(35.0);
         let act = Act::AddSlider(id.clone(), Some(n.as_str().into()));
         let over = ui.hover.as_ref() == Some(&act);
         let r = [at, y + 1.5, w, 26.0];
         if one { pen.blue_button(r, over) } else { pen.button(r, over) }
-        pen.maths(n, 14.72, if one { WHITE } else { BLACK }, at + (w - tw) / 2.0, y + 1.5 + (26.0 - th) / 2.0 - 1.0);
+        pen.maths(n, 15.64, if one { WHITE } else { BLACK }, at + (w - tw) / 2.0, y + 1.5 + (26.0 - th) / 2.0);
         pen.hit(r, act, n.as_str());
         at += w + 3.0;
     }
@@ -1418,7 +1433,7 @@ pub fn ticker_says(g: &mut Graph, idle: Option<bool>) -> TickerSays {
 }
 
 /// names in a formula that nothing defines, in the order they stand there
-fn names_unknown(g: &mut Graph, d: u32, latex: &str) -> Vec<String> {
+pub fn names_unknown(g: &mut Graph, d: u32, latex: &str) -> Vec<String> {
     let Some(ast) = g.defs[d as usize].ast.clone() else { return vec![] };
     let mut all = vec![];
     let mut bound = std::collections::HashSet::new();

@@ -369,6 +369,11 @@ impl<'a> Pen<'a> {
         maths::PLAIN.set(false);
         l
     }
+    /// how high a formula will be, and how far below its top it stands
+    pub fn stands(&mut self, latex: &str, size: f32) -> (f32, f32) {
+        let set = Field::new(latex).lay(self.g, size, BLACK, f32::MAX, false).set;
+        (set.height, set.foot)
+    }
     /// how wide and high a formula will be
     pub fn measure(&mut self, latex: &str, size: f32) -> (f32, f32) {
         let set = self.still(latex, size, BLACK, f32::MAX);

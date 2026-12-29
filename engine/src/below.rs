@@ -132,7 +132,7 @@ impl Row<'_, '_> {
         let place = Place { id: self.id.clone(), path: path.into() };
         let w = small(&mut self.pen, self.ui, place, &latex, or, SMALL, x, y, 37.0, 24.2, name);
         if bad {
-            self.pen.rect([x, y + 22.2, w, 2.0], rgb(224, 61, 56));
+            self.pen.rect([x + 1.0, y + 22.2, w - 2.0, 2.0], crate::rows::WRONG);
         }
         w
     }

@@ -708,7 +708,7 @@ impl Panel {
             }
             let x = width - 42.0;
             flat(&mut pen, [x, 5.0, 37.0, 37.0]);
-            pen.icon(Icon::Wrench, 16.0, x + 18.5, 23.5, ink(strong(&Act::Wrench, false)));
+            pen.icon(Icon::Wrench, 16.0, x + 18.5, 23.0, ink(strong(&Act::Wrench, false)));
             if doc.head["graph"]["userLockedViewport"] == true {
                 pen.disc(x + 26.0, 30.0, 6.5, grey(237));
                 pen.icon(Icon::Lock, 9.0, x + 26.0, 30.0, ink(0.7));

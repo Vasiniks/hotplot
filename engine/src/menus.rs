@@ -119,7 +119,7 @@ pub fn ticker(pen: &mut Pen, ui: &mut Ui, doc: &Doc, y: f32, w: f32) {
     pen.hit([x - 10.0, m2 - 17.0, 20.0, 34.0], Act::Nothing, "Ticker help");
     pen.tip("On slow computers, this might run slower. Use local variable \"dt\" to capture the actual update speed.");
     let over = ui.hover == Some(Act::TickerGone);
-    pen.icon(Icon::Clear, 18.4, w - 18.5, y + 19.0, ink(if over { 0.6 } else { 0.2 }));
+    pen.icon(Icon::Clear, 18.4, w - 17.21 - 1.0, y + 19.2, ink(if over { 0.6 } else { 0.2 }));
     pen.hit([w - 38.0, y, 37.0, 41.0], Act::TickerGone, "cancel");
 }
 
