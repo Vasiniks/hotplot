@@ -16,7 +16,9 @@ The zip is the one GitHub built and tested: `gh run download -n hotplot-extensio
 > - A light look that fits Desmos, and a dark one
 > - Eight example programs and a manual
 >
-> For games and other large graphs there is a second button, Engine. It runs the same graph in a separate engine, and hands it back to Desmos when you press it again. It doesn't do 3D or simulations.
+> For games and other large graphs there is a second button, Engine. It runs the same graph in a separate engine, and hands it back to Desmos when you press it again. There you can also save the graph as a video or GIF, and see what makes it slow. It doesn't do 3D or simulations.
+>
+> Works beside DesModder.
 >
 > Open desmos.com/calculator and press Code at the top.
 >
