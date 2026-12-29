@@ -20,9 +20,11 @@ pub const MOST: usize = 64;
 const KEPT: u64 = ROOM / 2;
 /// Steps of formulas that the card may do for one picture while an older one can be shown instead: to begin with, and at the least and the most.
 /// How long the card takes for them says what it is from then on.
-const BUDGET: [u64; 3] = [2_000_000_000, 100_000_000, 40_000_000_000];
+const BUDGET: [u64; 3] = [200_000_000, 100_000_000, 40_000_000_000];
 /// milliseconds that telling the card what to do may take in one picture: with many areas that is more than the work itself
 const ORDERS: f64 = 2.0;
+/// pixels of new images in one picture: the card has to find and empty the room for them
+const NEW: f64 = 4e6;
 /// share of the paper's width or height
 const STRIP: f64 = 0.05;
 /// a pixel of a coarse picture is so many wide and high
@@ -465,6 +467,8 @@ struct Desk {
     programs: Arc<Programs>,
     uniforms: Option<(wgpu::Buffer, u32)>,
     used: u32,
+    /// pixels of new images in this picture
+    new: std::cell::Cell<f64>,
     numbers: Vec<(wgpu::Texture, u32)>,
     fed: Vec<Arc<Area>>,
     nothing: Option<[wgpu::TextureView; 2]>,
@@ -484,6 +488,7 @@ impl Desk {
         })
     }
     fn target(&self, size: [i32; 2], format: wgpu::TextureFormat) -> wgpu::TextureView {
+        self.new.set(self.new.get() + size[0] as f64 * size[1] as f64);
         self.texture(size, format, wgpu::TextureUsages::RENDER_ATTACHMENT).create_view(&Default::default())
     }
     fn marks(&self, a: &Area) -> Marks {
@@ -491,6 +496,7 @@ impl Desk {
     }
     fn begin(&mut self) {
         self.used = 0;
+        self.new.set(0.0);
         self.fed.clear();
         if self.nothing.is_none() {
             self.nothing = Some([self.target([1, 1], CELLS), self.target([1, 1], self.programs.format)]);
@@ -557,7 +563,7 @@ fn pass(e: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, group: &w
 
 impl Slots {
     pub fn new(programs: Arc<Programs>) -> Slots {
-        let desk = Desk { programs: programs.clone(), uniforms: None, used: 0, numbers: vec![], fed: vec![], nothing: None };
+        let desk = Desk { programs: programs.clone(), uniforms: None, used: 0, new: Default::default(), numbers: vec![], fed: vec![], nothing: None };
         Slots { programs, at_once: true, did: 0.0, behind: false, worked: None, slots: HashMap::new(), stacks: vec![], desk, coarse: None }
     }
     /// the last picture showed something older: another one has to follow
@@ -616,7 +622,7 @@ impl Slots {
                     // it goes on nevertheless, by one step
                     budget = (budget - (self.did - before)).max(1.0);
                 }
-                while budget > 0.0 && work.layer < work.to.areas.len() && (self.at_once || begun.elapsed().as_secs_f64() * 1e3 < ORDERS) {
+                while budget > 0.0 && work.layer < work.to.areas.len() && (self.at_once || begun.elapsed().as_secs_f64() * 1e3 < ORDERS && self.desk.new.get() < NEW) {
                     let did = Slots::further(&mut self.desk, Some(&mut self.slots), common, queue, e, work, programs.budget(), self.at_once);
                     self.did += did;
                     budget -= did;
