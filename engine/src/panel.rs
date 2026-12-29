@@ -121,6 +121,13 @@ pub struct Ui {
     pub large: bool,
     pub contrast: bool,
     pub playing: bool,
+    /// how far the needle of the ticker's metronome leans to the right, in whole degrees
+    pub swing: f32,
+    /// what the ticker's row says, and of which state of the graph that is
+    pub ticker: crate::rows::TickerSays,
+    pub ticker_at: Option<(u64, u64)>,
+    /// the last step of the ticker had nothing to do
+    pub idle: Option<bool>,
     /// lists shown with all they have
     pub whole: HashSet<Id>,
 }
@@ -411,6 +418,12 @@ impl Panel {
         (self.s, self.window, self.home, self.side.left, self.side.high) = (scale as f32, window, home, left, high);
         for _ in 0..3 {
             let epoch = self.glyphs.epoch;
+            if self.open && ticker(doc) && (self.dirty || self.ui.ticker_at != Some((g.now, g.kinds_changed()))) {
+                let says = crate::rows::ticker_says(g, self.ui.idle.filter(|_| self.ui.playing));
+                self.ui.ticker_at = Some((g.now, g.kinds_changed()));
+                self.dirty |= says != self.ui.ticker;
+                self.ui.ticker = says;
+            }
             if self.open && self.dirty && ticker(doc) {
                 let w = self.width();
                 self.ticker = crate::menus::Ticker::new(&mut Pen::new(&mut self.glyphs), &self.ui, doc, w).high();

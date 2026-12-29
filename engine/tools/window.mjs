@@ -44,8 +44,8 @@ window.named = name => {
   return [r.x + r.width / 2, r.y + r.height / 2];
 };`;
 
-export async function open({ width, height, scale }) {
-  const d = await start({ width, height, scale, options: { keypad: true, expressions: true, settingsMenu: true, zoomButtons: true, authorFeatures: false, border: false } });
+export async function open({ width, height, scale, real }) {
+  const d = await start({ width, height, scale, real, options: { keypad: true, expressions: true, settingsMenu: true, zoomButtons: true, authorFeatures: false, border: false } });
   await d.page.evaluate(READ + TREE);
   await d.page.evaluate(() => { window.copied = ''; });
   return d;

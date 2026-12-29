@@ -123,8 +123,8 @@ icons! {
     BellLarge ("distribution-large") "s4.5 M1 79.5 C18 79.5 23 68 30 48 C36 30 39.5 21 44.5 21 C49.5 21 53 30 59 48 C66 68 71 79.5 88 79.5"
     BellEnds ("distribution-ends") "f M4 82 C18 81 24 71 29 59 L29 82 Z|f M85 82 C71 81 65 71 60 59 L60 82 Z"
     Needle ("needle") "f M45 0 L57.4 45 L45 90 L32.6 45 Z"
-    Bar ("bar") "f R41.7 5 6.6 80 3"
-    BarEdge ("bar-edge") "f R38.3 1.7 13.3 86.6 5"
+    Bar ("bar") "f R43.33 3.33 3.33 40 1.67"
+    BarEdge ("bar-edge") "f R41.67 1.67 6.67 43.33 3.33"
     Slash ("slash") "f R42.8 5 4.4 80 0"
     Shuffle ("randomize") "s11 M1 15 C18 15 26 20 36 34 M1 75 C40 75 36 16 72 16 M51 57 C56 66 62 72 72 72|f M70 -1 L93 15.5 L70 33 Z|f M70 55 L93 72 L70 89 Z"
     BellFilled ("distribution-fill") "f M9.7 58 L9.7 51 C28 50 34 33 45 33 C56 33 62 50 76.5 51 L76.5 58 Z"
@@ -150,7 +150,7 @@ pub fn draw(which: u16, s: f32, turned: u16) -> Option<Drawn> {
     let side = (s + 2.0 * air).ceil() as u32;
     let mut pixels = vec![0; (side * side * 4) as usize];
     let mut map = PixmapMut::from_bytes(&mut pixels, side, side)?;
-    let place = Transform::from_translate(air, air).pre_scale(u, u).pre_concat(Transform::from_rotate_at(turned as f32, 45.0, 45.0));
+    let place = Transform::from_translate(air, air).pre_scale(u, u).pre_concat(Transform::from_rotate_at(turned as f32, 45.0, if which == Icon::Bar as u16 || which == Icon::BarEdge as u16 { 43.33 } else { 45.0 }));
     for part in SHAPES.get(which as usize)?.split('|').filter(|p| !p.is_empty()) {
         let (head, body) = part.split_once(' ').map(|(h, b)| if h.contains(['M', 'O', 'R']) { let k = h.find(['M', 'O', 'R']).unwrap(); (&part[..k], &part[k..]) } else { (h, b) })?;
         let path = path(body)?;
@@ -243,7 +243,7 @@ mod tests {
         for (k, (i, name)) in ALL.iter().enumerate() {
             for size in [9.0, 16.0, 90.0] {
                 let Some((off, [w, h], pixels)) = draw(*i as u16, size, 0) else { panic!("{i:?} doesn't draw") };
-                assert!(pixels.iter().any(|&p| p > 90), "{i:?} {name} is empty at {size}");
+                assert!(pixels.iter().any(|&p| p > 60), "{i:?} {name} is empty at {size}");
                 if size == 90.0 {
                     for y in 0..h as usize {
                         for x in 0..w as usize {

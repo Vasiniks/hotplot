@@ -101,6 +101,8 @@ pub struct Desk {
     /// sliders on their way: where they are, before their steps round it
     plays: HashMap<Id, f64>,
     ran: f64,
+    /// when the metronome began to swing
+    swings: Option<f64>,
     /// the slider that is held was moved: a step to take back
     slid: bool,
     /// the picture that is chosen is for this state of an item: "hoveredImage"
@@ -128,11 +130,12 @@ impl Desk {
     pub fn new(state: &Json, g: &mut Graph, panel: bool) -> Desk {
         let doc = Doc::new(state);
         let mut d = Desk { panel: Panel::new(&doc, panel), doc, scale: 1.0, window: (0, 0), first: [0.0; 4], view: [0.0; 4], mouse: (-1.0, -1.0), from: (0.0, 0.0), held: Held::Nothing, again: true, other: false, clicks: vec![], wants: vec![], then: None, hand: Hand::default(), shift: false, viewed: f64::NEG_INFINITY, dragged: false, ready: false, glides: false,
-            pulled: None, time: 0.0, blinked: 0.0, rests: 0.0, plays: HashMap::new(), ran: 0.0, slid: false, state_of_picture: None };
+            pulled: None, time: 0.0, blinked: 0.0, rests: 0.0, plays: HashMap::new(), ran: 0.0, swings: None, slid: false, state_of_picture: None };
         d.first = d.saved_view();
         d.view = d.first;
         d.around(g);
         d.panel.ui.playing = state["expressions"]["ticker"]["playing"] == true;
+        d.panel.ui.swing = crate::menus::LEANS;
         d.doc.loaded(g);
         d
     }
@@ -150,6 +153,7 @@ impl Desk {
         (ui.focus, ui.chosen, ui.menu, ui.edit, ui.search, ui.limits) = (None, None, None, false, None, None);
         (ui.whole, ui.sideways, ui.errors, ui.failed) = Default::default();
         ui.playing = state["expressions"]["ticker"]["playing"] == true;
+        (ui.idle, ui.ticker_at) = (None, None);
         self.first = self.saved_view();
         self.view = self.first;
         self.hand.clear();
@@ -1365,6 +1369,20 @@ impl Desk {
                 let maximum = self.mouse.0 / self.scale > self.panel.pixels(self.window.0, self.scale) as f64 / self.scale / 2.0;
                 self.focus(g, Place::new(&id, if maximum { "slider/max" } else { "slider/min" }), At::All);
             }
+            Act::AddSlider(id, name) if id.is_empty() => {
+                // for the ticker: at the top of the list. What only its time needs begins at 0 and doesn't go below
+                let says = self.panel.ui.ticker.clone();
+                self.begin(g, "");
+                let mut k = 0;
+                for (n, name_) in says.names.iter().enumerate().filter(|n| name.as_ref().is_none_or(|w| **w == **n.1)) {
+                    let mut e = self.made("expression");
+                    (e["latex"], e["hidden"]) = (json!(format!("{name_}={}", (n < says.first) as u8)), json!(true));
+                    if n >= says.first { e["slider"] = json!({ "hardMin": true, "min": "0" }) }
+                    self.doc.insert(k, e);
+                    k += 1;
+                }
+                self.load(g);
+            }
             Act::AddSlider(id, name) => {
                 let i = of(&self.doc, &id)?;
                 let names = match name {
@@ -1820,6 +1838,8 @@ impl Desk {
         }
         let on = !self.panel.ui.playing;
         self.panel.ui.playing = on;
+        self.panel.ui.idle = None;
+        self.panel.ui.ticker_at = None;
         self.doc.put_head(&["expressions", "ticker", "playing"], if on { json!(true) } else { Json::Null });
         self.panel.touch();
         self.again = true;
@@ -2078,6 +2098,17 @@ impl Desk {
             self.run_sliders(g, dt.min(250.0));
         }
         self.ran = time;
+        // the metronome
+        let by = if self.ticks(g) { crate::menus::swing(time - *self.swings.get_or_insert(time)).round() } else { self.swings = None; crate::menus::LEANS };
+        if self.panel.ui.swing != by {
+            self.panel.ui.swing = by;
+            self.panel.touch();
+            self.again = true;
+        }
+    }
+    /// a metronome is seen that swings
+    fn ticks(&self, g: &Graph) -> bool {
+        self.panel.open && self.panel.ui.playing && g.ticker.is_some() && !self.panel.ui.ticker.off()
     }
     /// is there a slider that plays?
     pub fn moves(&self) -> bool {
@@ -2090,7 +2121,7 @@ impl Desk {
         if let Held::List(act, since) = &self.held { if self.is_sign(act) { t = t.min(since + LONG - self.time) } }
         if self.rests > 0.0 && self.panel.tab { t = t.min(self.rests + REST - self.time) }
         if let Some(b) = &self.panel.ui.toast { t = t.min(b.1 - self.time) }
-        if self.glides || self.moves() || self.panel.ui.risen != if self.panel.ui.keys() { 1.0 } else { 0.0 } { t = 0.0 }
+        if self.glides || self.moves() || self.swings.is_some() || self.panel.ui.risen != if self.panel.ui.keys() { 1.0 } else { 0.0 } { t = 0.0 }
         t.max(0.0)
     }
     /// the row (or the menu) with what is typed is written again
@@ -3333,6 +3364,22 @@ mod tests {
         let stop = d.panel.ui.stop.as_ref().map(|s| match &*s.0 { "" => "sign", crate::panel::FIRST => &all.iter().find(|h| h.act != Act::Nothing).unwrap().name, n => n }.to_string());
         json!({ "menu": all[0].at, "holds": all.iter().filter(|h| !matches!(h.act, Act::Nothing | Act::Field(..) | Act::Index(_))).map(|h| h.name.to_string()).collect::<Vec<_>>(), "works": field.or(stop) })
     }
+    /// the row of the ticker, as tools/window-cases.mjs says it
+    fn ticker_of(d: &mut Desk, g: &mut Graph) -> Json {
+        d.update(g);
+        d.at(g, d.time);
+        let s = d.panel.ui.ticker.clone();
+        let row = crate::panel::ticker(&d.doc);
+        let text = d.doc.head["expressions"]["ticker"]["handlerLatex"].as_str().unwrap_or("").to_string();
+        let mut names: Vec<_> = s.names.iter().take(4).map(|n| crate::parse::shown_name(n).replace('_', "")).collect();
+        if s.names.len() > 1 { names.push("all".into()) }
+        if row { json!({ "ticker": s.wrong, "step": s.step, "off": s.off() || text.is_empty(), "swings": d.swings.is_some(), "names": names }) } else { json!({ "ticker": null }) }
+    }
+    fn other_ticker(a: &Json, b: &Json) -> Option<String> {
+        // Desmos reads the formula out before it says what is wrong with it
+        let same = match (a["ticker"].as_str(), b["ticker"].as_str()) { (Some(a), Some(b)) => b.ends_with(a), (a, b) => a == b };
+        (!same || ["step", "off", "swings", "names"].iter().any(|k| a[k] != b[k])).then(|| format!("the ticker says\n    {a}\n  and not\n    {b}"))
+    }
     fn other_menu(a: &Json, b: &Json) -> Option<String> {
         if a["menu"].is_null() || b["menu"].is_null() {
             return (a["menu"] != b["menu"]).then(|| format!("the menu is {} and not {}", a["menu"], b["menu"]));
@@ -3354,16 +3401,16 @@ mod tests {
             }
             let mut state = crate::doc::Doc::blank();
             if !case["list"].as_array().unwrap().is_empty() { state["expressions"]["list"] = case["list"].clone() }
+            if case["ticker"].is_object() { state["expressions"]["ticker"] = case["ticker"].clone() }
             let mut g = Graph::load(&state, (800.0, 800.0)).unwrap();
             let mut d = Desk::new(&state, &mut g, true);
             d.resize(&mut g, (1200, 800), 1.0);
             let mut seen = case["seen"].as_array().unwrap().iter();
             for (k, step) in case["steps"].as_array().unwrap().iter().enumerate() {
-                if step == "menu" {
+                if step == "menu" || step == "ticker" {
                     let Some(want) = seen.next() else { break };
                     count += 1;
-                    let ours = menu_of(&mut d, &mut g);
-                    if let Some(t) = other_menu(&ours, want) {
+                    if let Some(t) = if step == "menu" { other_menu(&menu_of(&mut d, &mut g), want) } else { other_ticker(&ticker_of(&mut d, &mut g), want) } {
                         bad.push(format!("{name}, after step {k}: {t}"));
                         break;
                     }

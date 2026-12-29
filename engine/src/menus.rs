@@ -13,11 +13,26 @@ const LINE: Color = grey(226);
 /// the light blue of what is chosen
 const PALE: Color = [47.0 / 255.0, 114.0 / 255.0, 220.0 / 255.0, 0.25];
 
-/// a metronome's needle, which leans to the left, with an edge around it
-fn needle(pen: &mut Pen, cx: f32, cy: f32, size: f32, around: Color, c: Color) {
-    let (x, y) = (cx - 0.225 * size, cy - 0.01 * size);
-    pen.turned(Icon::BarEdge, size, x, y, -20.0, around);
-    pen.turned(Icon::Bar, size, x, y, -20.0, c);
+/// a metronome's needle, with an edge around it: it turns about its lower end. `by`: how far it leans to the right, in degrees
+fn needle(pen: &mut Pen, cx: f32, cy: f32, size: f32, by: f32, around: Color, c: Color) {
+    let one = size / 13.52;
+    pen.turned(Icon::BarEdge, 27.0 * one, cx, cy + 5.5 * one, by, around);
+    pen.turned(Icon::Bar, 27.0 * one, cx, cy + 5.5 * one, by, c);
+}
+/// where the needle of a metronome at rest is
+pub const LEANS: f32 = -20.0;
+/// The needle some milliseconds after the ticker began: to the right and back in half a second, whatever the ticker's
+/// own step is, slowly at both ends (the curve that style sheets call ease-in-out)
+pub fn swing(ms: f64) -> f32 {
+    let half = (ms / 250.0).rem_euclid(2.0);
+    let x = if half > 1.0 { 2.0 - half } else { half };
+    // x(t) = 1.26 t (1-t)² + 1.74 t² (1-t) + t³, y(t) = 3 t² - 2 t³
+    let (mut low, mut high) = (0.0, 1.0);
+    for _ in 0..20 {
+        let t: f64 = (low + high) / 2.0;
+        if 1.26 * t * (1.0 - t).powi(2) + 1.74 * t * t * (1.0 - t) + t.powi(3) < x { low = t } else { high = t }
+    }
+    (-20.0 + 40.0 * (3.0 * low * low - 2.0 * low.powi(3))) as f32
 }
 
 /// The row of the ticker: how wide and high its two fields are, and whether "every ..." has a line of its own
@@ -25,6 +40,8 @@ pub struct Ticker {
     wide: [f32; 2],
     high: [f32; 2],
     below: bool,
+    /// a line with buttons for sliders
+    offers: bool,
 }
 /// where the first field begins
 const RUN: f32 = 76.89;
@@ -36,10 +53,11 @@ impl Ticker {
         let act = pen.still_with(&act, 16.6, BLACK, most - 22.0, &Place::new("", "expressions/ticker/handlerLatex").words());
         let step = pen.measure(&step, 16.6);
         let wide = [(act.end + 22.0).clamp(75.0, most), (step.0 + 4.0).max(30.0)];
-        Ticker { wide, high: [act.height + 3.0, step.1 + 3.0], below: RUN + wide[0] + 6.0 + 88.36 + wide[1] > w - 36.0 }
+        Ticker { wide, high: [act.height + 3.0, step.1 + 3.0], below: RUN + wide[0] + 6.0 + 88.36 + wide[1] > w - 36.0, offers: !ui.ticker.names.is_empty() }
     }
     pub fn high(&self) -> f32 {
-        if self.below { self.high[0] + self.high[1] + 21.0 } else { self.high[0].max(self.high[1]) + 19.0 }
+        let fields = if self.below { self.high[0] + self.high[1] + 21.0 } else { self.high[0].max(self.high[1]) + 19.0 };
+        fields + if self.offers { 34.0 } else { 0.0 }
     }
 }
 /// what a field of the ticker holds, also while it is typed
@@ -57,38 +75,45 @@ pub fn ticker(pen: &mut Pen, ui: &mut Ui, doc: &Doc, y: f32, w: f32) {
     pen.rect([0.0, y, w, high], grey(238));
     pen.rect([0.0, y + high - 1.0, w, 1.0], ink(0.2));
     pen.hit([0.0, y, w, high], Act::Nothing, "");
-    let over = ui.hover == Some(Act::TickerPlay);
-    let empty = t["handlerLatex"].as_str().unwrap_or("").is_empty();
-    let c = ink(if empty { 0.2 } else if over { 0.8 } else { 0.5 });
+    let says = ui.ticker.clone();
+    // it can't be started
+    let off = t["handlerLatex"].as_str().unwrap_or("").is_empty() || says.off();
+    let playing = ui.playing && !off;
+    let c = ink(if off { 0.2 } else { 0.5 });
     let (cx, cy) = (19.5, y + 19.5);
     pen.ring(cx, cy, 14.5, 2.0, c);
     pen.icon(Icon::Metronome, 13.52, cx + 1.0, cy - 0.5, c);
-    needle(pen, cx + 1.0, cy - 0.5, 13.52, grey(238), if empty { grey(194) } else { grey(119) });
-    if !empty {
+    needle(pen, cx + 1.0, cy - 0.5, 13.52, ui.swing, grey(238), if off { grey(194) } else { grey(119) });
+    if !off {
         pen.disc(30.25, y + 30.25, 8.0, grey(238));
         pen.ring(30.25, y + 30.25, 7.25, 1.0, c);
-        pen.icon(if ui.playing { Icon::Pause } else { Icon::Play }, 5.2, 30.75, y + 30.25, c);
-        pen.hit([5.0, y + 5.0, 33.0, 33.0], Act::TickerPlay, if ui.playing { "pause" } else { "play" });
+        pen.icon(if playing { Icon::Pause } else { Icon::Play }, 5.2, 30.75, y + 30.25, c);
+        pen.hit([5.0, y + 5.0, 33.0, 33.0], Act::TickerPlay, if playing { "pause" } else { "play" });
     }
     let label = grey(102);
     let act = t["handlerLatex"].as_str().unwrap_or("").to_string();
     let step = t["minStepLatex"].as_str().unwrap_or("").to_string();
-    let line = |pen: &mut Pen, x: f32, y: f32, w: f32, on: bool| pen.rect(if on { [x, y - 1.0, w, 2.0] } else { [x, y, w, 1.0] }, if on { BLUE } else { ink(0.2) });
+    let line = |pen: &mut Pen, x: f32, y: f32, w: f32, on: bool, wrong: bool| pen.rect([x, y - 1.0, w, if on || wrong { 2.0 } else { 1.0 }], if wrong { rgb(225, 88, 85) } else if on { BLUE } else { ink(0.2) });
     // all on a line have their middles at one height
     let ([w1, w2], [h1, h2]) = (size.wide, size.high);
     let m1 = y + 9.0 + if size.below { h1 } else { h1.max(h2) } / 2.0;
     let (x, m2) = if size.below { (44.0, y + 11.0 + h1 + h2 / 2.0) } else { (RUN + w1 + 6.0, m1) };
-    pen.line("Run", SMALL, label, 44.0, m1 - 10.3, 17.0);
+    pen.line("Run", SMALL, label, 44.0, m1 - 10.5, 17.0);
     let at = Place::new("", "expressions/ticker/handlerLatex");
-    line(pen, RUN, m1 + h1 / 2.0, w1, ui.focused("", &at.path));
+    line(pen, RUN, m1 + h1 / 2.0, w1, ui.focused("", &at.path), says.wrong.is_some());
     field(pen, ui, at, &act, 16.6, BLACK, RUN + 2.0, m1 - h1 / 2.0 + 0.6, w1 - 22.0, [RUN, m1 - h1 / 2.0 - 3.0, w1, h1 + 4.4], "Ticker Handler");
-    pen.line("every", SMALL, label, x, m2 - 10.3, 17.0);
+    if let Some(t) = &says.wrong {
+        pen.icon(Icon::Warning, 14.0, RUN + w1 - 5.75, m1 - 2.33, rgb(230, 107, 60));
+        pen.hit([RUN + w1 - 14.0, m1 - 10.33, 16.5, 17.5], Act::Wrong("".into(), t.as_str().into()), "Error");
+    }
+    if !says.names.is_empty() { crate::rows::offer(pen, ui, &"".into(), 44.0, y + high - 38.0, &says.names, label) }
+    pen.line("every", SMALL, label, x, m2 - 10.5, 17.0);
     let x = x + 42.17;
     let at = Place::new("", "expressions/ticker/minStepLatex");
-    line(pen, x, m2 + h2 / 2.0, w2, ui.focused("", &at.path));
+    line(pen, x, m2 + h2 / 2.0, w2, ui.focused("", &at.path), says.step);
     if typed(ui, doc, "minStepLatex").is_empty() { pen.maths("0", 14.44, ink(0.47), x + 2.0, m2 - 8.8); }
     field(pen, ui, at, &step, 16.6, BLACK, x + 2.0, m2 - h2 / 2.0 + 0.5, 1e6, [x, m2 - h2 / 2.0 - 3.0, w2, h2 + 4.4], "Ticker Minimum Step");
-    pen.line("ms", SMALL, label, x + w2, m2 - 10.3, 17.0);
+    pen.line("ms", SMALL, label, x + w2 + 1.0, m2 - 10.5, 17.0);
     let x = x + w2 + 33.73;
     pen.icon(Icon::Question, 12.92, x, m2 - 0.8, grey(170));
     pen.hit([x - 10.0, m2 - 17.0, 20.0, 34.0], Act::Nothing, "Ticker help");
@@ -176,7 +201,7 @@ fn plus(pen: &mut Pen, ui: &Ui, doc: &Doc, at: [f32; 2]) {
         } else {
             pen.icon(icon, size, cx, cy, c);
             if word == "inference" { pen.icon(Icon::BellEnds, size, cx, cy, ink(0.15)) }
-            if word == "ticker" { needle(pen, cx, cy, size, WHITE, grey(128)) }
+            if word == "ticker" { needle(pen, cx, cy, size, LEANS, WHITE, grey(128)) }
         }
         pen.line(word, 12.8, c, x + 51.0, y + top, high - 1.0);
         pen.hit([x + 1.0, y + top - 7.0, 124.0, high + 14.0], act, name);

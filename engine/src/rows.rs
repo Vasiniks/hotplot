@@ -830,29 +830,7 @@ impl Row<'_, '_> {
     }
 
     fn add_sliders(&mut self, x: f32, y: f32, names: &[String]) {
-        self.pen.line("add slider:", 12.8, ink(0.6), x, y + 7.0, 15.0);
-        let mut at = x + 64.06;
-        let one = names.len() == 1;
-        for n in names.iter().take(4) {
-            let (tw, th) = self.pen.measure(n, 14.72);
-            let w = (tw + 12.0).max(35.0);
-            let act = Act::AddSlider(self.id.clone(), Some(n.as_str().into()));
-            let over = self.hover(&act);
-            let r = [at, y + 1.5, w, 26.0];
-            if one { self.pen.blue_button(r, over) } else { self.pen.button(r, over) }
-            self.pen.maths(n, 14.72, if one { WHITE } else { BLACK }, at + (w - tw) / 2.0, y + 1.5 + (26.0 - th) / 2.0 - 1.0);
-            self.pen.hit(r, act, n.as_str());
-            at += w + 3.0;
-        }
-        if !one {
-            let act = Act::AddSlider(self.id.clone(), None);
-            let r = [at, y + 1.5, 35.0, 26.0];
-            let over = self.hover(&act);
-            self.pen.blue_button(r, over);
-            let w = self.pen.g.width(Face::Upright, "all", 13.6);
-            self.pen.text(Face::Upright, "all", 13.6, WHITE, at + (35.0 - w) / 2.0, y + 1.5 + 17.5);
-            self.pen.hit(r, act, "all");
-        }
+        offer(&mut self.pen, self.ui, &self.id, x, y, names, ink(0.6));
     }
 
     // ---------------------------------------------------------------- what it is worth
@@ -1334,13 +1312,114 @@ pub fn trouble(g: &mut Graph, i: usize, used: &mut Vec<(u32, bool)>) -> Option<T
     }
     Some(Trouble { text: found?, names: says.offers })
 }
+/// "add slider: a b all": a slider for every name that nothing defines
+pub fn offer(pen: &mut Pen, ui: &Ui, id: &Id, x: f32, y: f32, names: &[String], c: Color) {
+    pen.line("add slider:", 12.8, c, x, y + 7.0, 15.0);
+    let mut at = x + 64.06;
+    let one = names.len() == 1;
+    for n in names.iter().take(4) {
+        let (tw, th) = pen.measure(n, 14.72);
+        let w = (tw + 12.0).max(35.0);
+        let act = Act::AddSlider(id.clone(), Some(n.as_str().into()));
+        let over = ui.hover.as_ref() == Some(&act);
+        let r = [at, y + 1.5, w, 26.0];
+        if one { pen.blue_button(r, over) } else { pen.button(r, over) }
+        pen.maths(n, 14.72, if one { WHITE } else { BLACK }, at + (w - tw) / 2.0, y + 1.5 + (26.0 - th) / 2.0 - 1.0);
+        pen.hit(r, act, n.as_str());
+        at += w + 3.0;
+    }
+    if !one {
+        let act = Act::AddSlider(id.clone(), None);
+        let r = [at, y + 1.5, 35.0, 26.0];
+        pen.blue_button(r, ui.hover.as_ref() == Some(&act));
+        let w = pen.g.width(Face::Upright, "all", 13.6);
+        pen.text(Face::Upright, "all", 13.6, WHITE, at + (35.0 - w) / 2.0, y + 1.5 + 17.5);
+        pen.hit(r, act, "all");
+    }
+}
+
+/// what the row of the ticker has to say
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct TickerSays {
+    /// what is wrong with what it runs
+    pub wrong: Option<String>,
+    /// the least time between two steps is no number above zero
+    pub step: bool,
+    /// it has nothing to do as things are: its condition isn't fulfilled
+    pub idle: bool,
+    /// names nothing defines, and how many of them stand in what it runs; those behind are in the time
+    pub names: Vec<String>,
+    pub first: usize,
+}
+impl TickerSays {
+    /// it can't be started
+    pub fn off(&self) -> bool {
+        self.wrong.is_some() || self.step || self.idle
+    }
+}
+/// names nothing defines in a formula: those it reads as they stand there, then those it writes to
+fn unknown_in(g: &Graph, d: u32) -> [Vec<crate::parse::Name>; 2] {
+    let Some(ast) = &g.defs[d as usize].ast else { return Default::default() };
+    let mut all = [vec![], vec![]];
+    let free = |n: crate::parse::Name| {
+        let d = &g.defs[n as usize];
+        let name = &g.names.list[n as usize];
+        d.ast.is_none() && !d.fixed && d.error.is_none() && !name.starts_with("\\dt") && !name.starts_with("\\index")
+    };
+    crate::graph::names_in_order(ast, &mut vec![], &mut |n| if free(n) && !all[0].contains(&n) { all[0].push(n) });
+    ast.walk(&mut |a| if let Ast::Set(n, _) = a { if free(*n) && !all[0].contains(n) && !all[1].contains(n) { all[1].push(*n) } });
+    all
+}
+/// What the row of the ticker says of the graph's one. `runs`: it runs, whether it is idle was seen by its last step.
+pub fn ticker_says(g: &mut Graph, idle: Option<bool>) -> TickerSays {
+    let mut says = TickerSays::default();
+    let Some(d) = g.ticker else { return says };
+    let plane = |n: &str| matches!(n, "x" | "y");
+    g.ready(d);
+    let [reads, writes] = unknown_in(g, d);
+    let names: Vec<_> = reads.iter().chain(&writes).copied().collect();
+    let def = &g.defs[d as usize];
+    if let Some(e) = &def.error {
+        let unknown = e.text.starts_with("Too many variables") || e.text.starts_with("Variable '") && e.text.ends_with("defined to be updated.");
+        // a formula that writes nothing: that comes first
+        let mut acts = false;
+        if let Some(a) = &def.ast { a.walk(&mut |a| acts |= matches!(a, Ast::Set(..))) }
+        says.wrong = Some(if unknown && !acts {
+            "This should be an action. Try 'a\u{2192}a+1'.".into()
+        } else if e.text == "Cannot use an equality here." {
+            "Sorry, I don't understand this.".into()
+        } else if unknown && !reads.is_empty() {
+            format!("Too many variables. Try defining {}.", crate::check::listed(&names.iter().map(|&n| g.shown_name(n)).collect::<Vec<_>>(), "or"))
+        } else { e.text.clone() });
+    } else if def.ty != Ty::Action {
+        says.wrong = Some("This should be an action. Try 'a\u{2192}a+1'.".into());
+    } else {
+        says.idle = match idle {
+            Some(idle) => idle,
+            // only a condition can leave it with nothing to do
+            None => matches!(def.ast.as_deref(), Some(Ast::When(..))) && g.act_of(d).is_ok_and(|w| w.is_empty()),
+        };
+    }
+    let shown = |g: &Graph, all: Vec<crate::parse::Name>| all.into_iter().map(|n| g.names.list[n as usize].clone()).filter(|n| !plane(n)).collect::<Vec<_>>();
+    if says.wrong.as_ref().is_some_and(|w| w.starts_with("Too many") || w.starts_with("Variable '")) { says.names = shown(g, names) }
+    says.first = says.names.len();
+    if let Some(m) = g.min_step {
+        g.fresh(m);
+        let def = &g.defs[m as usize];
+        says.step = def.error.is_some() || def.ty != Ty::Num || !(def.val.num().v() >= 0.0);
+        let [names, _] = unknown_in(g, m);
+        for n in shown(g, names) { if !says.names.contains(&n) { says.names.push(n) } }
+    }
+    says
+}
+
 /// names in a formula that nothing defines, in the order they stand there
 fn names_unknown(g: &mut Graph, d: u32, latex: &str) -> Vec<String> {
     let Some(ast) = g.defs[d as usize].ast.clone() else { return vec![] };
     let mut all = vec![];
     let mut bound = std::collections::HashSet::new();
     crate::graph::names_in(&ast, &mut g.defs[d as usize].params.clone().unwrap_or_default(), &mut bound);
-    ast.walk(&mut |a| if let crate::parse::Ast::Set(n, _) = a { bound.insert(*n); });
+    ast.walk(&mut |a| if let Ast::Set(n, _) = a { bound.insert(*n); });
     for n in bound {
         let def = &g.defs[n as usize];
         let name = g.names.list[n as usize].clone();
