@@ -549,6 +549,24 @@ mod tests {
         let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/table.json").to_string();
         std::thread::Builder::new().stack_size(512 << 20).spawn(|| compare_graphs(file)).unwrap().join().unwrap();
     }
+    /// tests/integrals.json: integrals with what the real Desmos said: "same" to the last bits, "close" to 8 digits, "differs" where Desmos
+    /// itself is off (it halves the way 30 times at most) or both miss a narrow hill
+    #[test]
+    fn integrals_as_in_desmos() {
+        let all: Json = serde_json::from_str(include_str!("../tests/integrals.json")).unwrap();
+        let mut g = Graph::load(&json!({ "expressions": { "list": [] }, "graph": { "viewport": {} } }), (1000.0, 600.0)).unwrap();
+        let number = |v: &Json| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()));
+        let mut bad = vec![];
+        for row in all.as_array().unwrap() {
+            let within = match row[2].as_str() { Some("same") => 4e-16, Some("close") => 1e-8, _ => continue };
+            let ours = g.eval(row[0].as_str().unwrap()).map_or_else(|e| json!(e), |v| print::to_json(&v.0));
+            let ok = number(&ours).zip(number(&row[1])).is_some_and(|(a, b)| a == b || a.is_nan() && b.is_nan() || (a - b).abs() <= within * b.abs());
+            if !ok {
+                bad.push(format!("{}: here {ours}, Desmos {}", row[0], row[1]));
+            }
+        }
+        assert!(bad.is_empty(), "{} differ:\n{}", bad.len(), bad.join("\n"));
+    }
     /// tests/exact.json: definitions, and formulas with what the real Desmos said of them, the same to the last bit: where it counts in
     /// fractions and where in floats
     #[test]

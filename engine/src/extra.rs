@@ -756,13 +756,36 @@ fn poly_gamma(n: f64, x: f64) -> f64 {
 
 // ---------------------------------------------------------------- integrals
 
-const PLACES: [f64; 8] = [0.991455371120812639206854697526329, 0.949107912342758524526189684047851, 0.864864423359769072789712788640926, 0.741531185599394439863864773280788,
-    0.586087235467691130294144691693013, 0.405845151377397166906606412076961, 0.207784955007898467600689403773245, 0.0];
-const FINE: [f64; 8] = [0.022935322010529224963732008058970, 0.063092092629978553290700663189204, 0.104790010322250183839876322541518, 0.140653259715525918745189590510238,
-    0.169004726639267902826583426598550, 0.190350578064785409913256402421014, 0.204432940075298892414161999234649, 0.209482141084727828012999174891714];
-const COARSE: [f64; 4] = [0.129484966168869693270611432679082, 0.279705391489276667901467771423780, 0.381830050505118944950369775488975, 0.417959183673469387755102040816327];
+/// from one place to the next, in the t of x = tanh(pi / 2 sinh(t))
+const STEP: f64 = 0.09856311095410077;
+/// how far a place is from the end of [-1, 1], and its weight
+fn places() -> &'static [(f64, f64); 33] {
+    static ALL: std::sync::OnceLock<[(f64, f64); 33]> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| std::array::from_fn(|k| {
+        let t = k as f64 * STEP;
+        let u = PI / 2.0 * t.sinh();
+        (2.0 / (1.0 + (2.0 * u).exp()), STEP * PI / 2.0 * t.cosh() / u.cosh().powi(2))
+    }))
+}
+/// a part of the way
+struct Part {
+    a: f64,
+    b: f64,
+    area: f64,
+    /// how far off the area may be, and whether that is near enough
+    off: f64,
+    good: bool,
+    /// the length on which f has no value
+    lost: f64,
+    /// f grows at an end as fast as 1/x or faster: no area
+    endless: bool,
+}
 
-/// The area under f, by Gauss and Kronrod, halving where it isn't exact yet. Desmos has a method of its own: the last digits differ.
+/// The area under f with 65 places that crowd at both ends ("tanh-sinh"), so that an end where f has no value or grows without end does no harm.
+/// Sums over each second and each fourth place tell how fast it comes near, and so how far off it still is. Where that is too much the worst
+/// part is halved. Found out by asking Desmos for the integrals of small steps: places, weights and limits are the same, also when the answer is
+/// "undefined": f without a value on more than 2^-26 of the way, or growing faster than about x^-0.963 at an end. Desmos gives up after 30
+/// halvings (the sine from 0 to 1000 is -26.99 there); here it goes on.
 pub fn integral(a: f64, b: f64, f: &mut dyn FnMut(f64) -> f64) -> f64 {
     if a.is_nan() || b.is_nan() {
         return f64::NAN;
@@ -780,46 +803,79 @@ pub fn integral(a: f64, b: f64, f: &mut dyn FnMut(f64) -> f64) -> f64 {
         return integral(-b, f64::INFINITY, &mut |x| f(-x));
     }
     if b.is_infinite() {
+        // the same height for ever
+        let far = [1e3, 1e10, 1e100, 1e200].map(|x| f(x));
+        if far[0].is_finite() && far[0] != 0.0 && far.iter().all(|y| *y == far[0]) {
+            return far[0] * f64::INFINITY;
+        }
         // x = a + (1 - s) / s: the far end comes to 0, where numbers are finest
         return integral(0.0, 1.0, &mut |s| f(a + (1.0 - s) / s) / s / s);
     }
-    let mut piece = |a: f64, b: f64| {
-        let (m, h) = ((a + b) / 2.0, (b - a) / 2.0);
-        let (mut fine, mut coarse) = (0.0, 0.0);
-        for i in 0..8 {
-            let y = if i == 7 { f(m) } else { f(m - h * PLACES[i]) + f(m + h * PLACES[i]) };
-            fine += FINE[i] * y;
-            if i % 2 == 1 {
-                coarse += COARSE[i / 2] * y;
+    let whole = b - a;
+    let mut part = |a: f64, b: f64| -> Part {
+        let (h, m) = ((b - a) / 2.0, (a + b) / 2.0);
+        let middle = f(m);
+        let hole = !middle.is_finite();
+        let middle = if hole { 0.0 } else { middle };
+        let mut lost = 0.0;
+        let mut at = |x: f64, weight: f64| {
+            let y = f(x);
+            if y.is_finite() { y } else { lost += weight * h; 0.0 }
+        };
+        let mut most = 0f64;
+        let mut sums = [1.0, 2.0, 4.0].map(|s| s * places()[0].1 * middle);
+        let mut ends = [[0f64; 2]; 2];
+        for (k, (away, weight)) in places().iter().enumerate().skip(1) {
+            if k == 32 && most == 0.0 && middle == 0.0 {
+                break;
+            }
+            let y = [at(a + h * away, *weight), at(b - h * away, *weight)];
+            most = most.max(y[0].abs()).max(y[1].abs());
+            if k == 20 || k == 24 {
+                ends[k / 4 - 5] = y.map(f64::abs);
+            }
+            for (i, s) in [1usize, 2, 4].into_iter().enumerate() {
+                if k % s == 0 {
+                    sums[i] += s as f64 * weight * (y[0] + y[1]);
+                }
             }
         }
-        (fine * h, ((fine - coarse) * h).abs())
+        let [area, half, quarter] = sums.map(|s| s * h);
+        let (last, before) = ((area - half).abs(), (half - quarter).abs());
+        let off = if before == 0.0 { last / 4.0 } else { last * (last / before).powi(2) };
+        let nearer = (places()[20].0 / places()[24].0).ln();
+        let endless = (0..2).any(|i| ends[0][i] > 0.0 && (ends[1][i] / ends[0][i]).ln() / nearer > 0.9635);
+        // no value in the middle: only what cancels to nothing (1/x from -1 to 1) may stay whole
+        if hole && (area != 0.0 || b - a < whole) {
+            return Part { a, b, area, off: f64::INFINITY, good: false, lost: lost + places()[0].1 * h, endless };
+        }
+        Part { a, b, area, off, good: off <= 2f64.powi(-49) * (1.81708 * most * (b - a)).max(1.0), lost, endless }
     };
-    let (whole, off) = piece(a, b);
-    let mut open = vec![(a, b, whole, off)];
-    let (mut sum, mut count) = (0.0, 0);
-    let mut size = whole.abs();
-    while let Some((a, b, y, off)) = open.pop() {
-        if !y.is_finite() {
-            return f64::NAN;
-        }
-        let m = (a + b) / 2.0;
-        if (m <= a || m >= b) && off > 1e-9 * size {
-            return f64::NAN;
-        }
-        if off <= 1e-14 * size.max(1e-300) || off <= 1e-15 * y.abs() || m <= a || m >= b {
-            sum += y;
+    let mut open = vec![part(a, b)];
+    let mut done: Vec<Part> = vec![];
+    let mut poles = vec![];
+    for _ in 0..4000 {
+        let Some(k) = (0..open.len()).filter(|&k| !open[k].good).max_by(|&i, &j| open[i].off.total_cmp(&open[j].off)) else { break };
+        let p = open.swap_remove(k);
+        let m = (p.a + p.b) / 2.0;
+        if m <= p.a || m >= p.b || p.b - p.a < whole * 2f64.powi(-60) {
+            // a place inside where f grows without end: as fast as 1/x beside it?
+            poles.push(m);
+            done.push(p);
             continue;
         }
-        count += 1;
-        if count > 4000 {
-            return if off < 1e-7 * size.max(1.0) { sum + y + open.iter().map(|o| o.2).sum::<f64>() } else { f64::NAN };
-        }
-        for (a, b) in [(a, m), (m, b)] {
-            let (y, off) = piece(a, b);
-            size = size.max(y.abs());
-            open.push((a, b, y, off));
+        for p in [part(p.a, m), part(m, p.b)] {
+            if p.good { done.push(p) } else { open.push(p) }
         }
     }
-    sum
+    done.extend(open);
+    let pole = poles.iter().any(|m| [-1.0, 1.0].iter().any(|side| {
+        let y = [20, 30].map(|k| f(m + side * whole * 2f64.powi(-k)).abs());
+        y[0] > 0.0 && (y[1] / y[0]).log2() / 10.0 > 0.9635
+    }));
+    if pole || done.iter().any(|p| p.endless) || done.iter().map(|p| p.lost).sum::<f64>() > whole * 2f64.powi(-26) {
+        return f64::NAN;
+    }
+    done.sort_by(|a, b| a.a.total_cmp(&b.a));
+    done.iter().map(|p| p.area).sum()
 }
