@@ -97,6 +97,7 @@ With the list there (`run`, `shot --panel`, `bench --panel`) also these. Places 
  {"whole": "m_{oney}"}, {"hide": "m_{oney}"},           all elements of its long list; its dot clicked
  {"slide": "m_{oney}", "to": 0.5},                      the knob, from 0 to 1
  {"press": [500, 300]}, {"press": "Graph Settings"},    a click, at a place or on a button by its name (that of Desmos for screen readers)
+ {"press": [18, 76], "shift": true},                    with Shift held: the menu of an item
  {"press": "key 7"},                                    a key of the keypad
  {"hold": [18, 76], "for": 1300}, {"move": [9, 9]},     held down so many milliseconds; the mouse moved there
  {"mouse": [[500, 300], [540, 300]]},                   pressed at the first place, let go at the last; with "held": true not let go
@@ -226,8 +227,10 @@ network within 4e-12 after 60 steps of training.
 examples: 0.6 to 1.2 on average; there the letters differ a little, and Desmos's own mark in the corner is counted.
 
 **Small tests**, `cargo test`: 16,296 formulas with everything Desmos says of them ([values.md](engine/values.md)), 1,560 older ones, 136 graphs with clicks, 52 actions with Desmos's answers; sliders; curves; the list and the window's mouse and
-keys (the 136 graphs with clicks again with the list closed, open and at several widths, at 100, 125 and 150%); 138 rows of clicks and keys in the window, after which
-the graph's JSON is that of Desmos (`window.json`, asked by `tools/window-cases.mjs`).
+keys (the 136 graphs with clicks again with the list closed, open and at several widths, at 100, 125 and 150%); 228 rows of clicks and keys in the window, after which
+the graph's JSON is that of Desmos (`window.json`, asked by `tools/window-cases.mjs`; between the steps `"report"` asks for the JSON, what is chosen and what can be
+undone, `"menu"` for what stands in an open menu and where, `"ticker"` for what the ticker's row says). `tools/desmos.mjs` can open its page at a real zoom of the
+browser (`real`), where Desmos rounds lines and letters as it does for its users.
 
 Known to be different:
 
