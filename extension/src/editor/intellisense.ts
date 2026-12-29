@@ -40,6 +40,7 @@ const BLOCKS: [string, string, string][] = [
   ['num', 'num ${1:name} = ${0:1}', 'A number'],
   ['point', 'point ${1:name} = (${2:0}, ${3:0})\n    show: yes', 'A point you see'],
   ['list', 'list ${1:name} = [$0]', 'A list'],
+  ['matrix', 'matrix ${1:name} = [${2:1}, ${3:0}; ${4:0}, ${5:1}]', 'A matrix: ; stands between its rows'],
   ['color', 'color ${1:name} = rgb(${2:255}, ${3:120}, ${4:0})', 'A colour'],
 ];
 const FORMULAS: [string, string, string][] = [
@@ -78,7 +79,7 @@ export function registerIntellisense(project: Project, words: Words, live: Live)
     const t = project.type(name);
     if (!t || b.kind === 'part' || b.kind === 'sequence') return SAYS[b.kind];
     const [what, many, params] = t, said = what === 'color' ? 'colour' : what;
-    return params ? `function that gives ${many ? 'a list' : said === 'equation' ? 'an equation' : `a ${said}`}` : many ? `list of ${said}s` : said;
+    return params ? `function that gives ${many ? 'a list' : said === 'equation' ? 'an equation' : `a ${said}`}` : many ? `list of ${said === 'matrix' ? 'matrice' : said}s` : said;
   };
   const kindText = ([what, many, params]: [string, boolean, ...unknown[]]) => params ? 'function' : many ? 'list' : what === 'color' ? 'colour' : what;
   const signature = (b: Block) => project.card(b.name!)?.text.replace(/^part /, '') ?? b.title;
@@ -117,6 +118,7 @@ export function registerIntellisense(project: Project, words: Words, live: Live)
         const c = project.card(owner), t = project.type(owner);
         if (c?.holds) for (const n of c.holds) add(n, Icon.Field, c.about?.[n] ?? `of ${owner}`, '0');
         else if (t?.[1]) for (const n of ['length', 'total', 'mean', 'min', 'max', 'sort', 'shuffle', 'unique', 'random']) add(n, Icon.Method, 'of a list', '0', card(n));
+        else if (t?.[0] === 'matrix') for (const n of ['det', 'trace', 'rank', 'rref', 'transpose', 'rows', 'columns']) add(n, Icon.Method, 'of a matrix', '0', card(n));
         if (!c && (!t || t[0] === 'point')) for (const n of ['x', 'y']) add(n, Icon.Field, 'coordinate', '1');
         return { suggestions: out };
       }
@@ -246,7 +248,7 @@ export function registerIntellisense(project: Project, words: Words, live: Live)
       if (!w) return null;
       const reject = (rejectReason: string) => ({ edits: [], rejectReason });
       if (!/^(?:[A-Za-z]|[\u0370-\u03ff])[A-Za-z0-9_]*$/.test(to)) return reject('A name is letters and digits, and starts with a letter.');
-      if (functions.has(to) || hidden.has(to) || words.keywords.includes(to)) return reject(`${to} already means something in Hotplot.`);
+      if (functions.has(to) && !words.yields.includes(to) || hidden.has(to) || words.keywords.includes(to)) return reject(`${to} already means something in Hotplot.`);
       if (to !== w.name && definition(model, p.lineNumber, to)) return reject(`${to} is already used.`);
       return { edits: spots(model, p.lineNumber, w.name).map(s => ({ resource: s.model.uri, versionId: s.model.getVersionId(), textEdit: { range: at(s.place, w.name), text: to } })) };
     },

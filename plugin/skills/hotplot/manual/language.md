@@ -24,8 +24,10 @@ Why a type in front, when an action can turn a number into a list? It tells a re
 
 ## Values
 
-`p.x`, `list.length`, `[0, 0.5...10]`, `f'(x)` (the slope of `f`), `clamp(a, 0, 10)`, and every [function of Desmos](functions.md). `2^3^2` is `2^(3^2)`.
+`p.x`, `list.length`, `[0, 0.5...10]`, `f'(x)` (the slope of `f`), `derivative(x^2, x)` (the slope of a formula along `x`), `clamp(a, 0, 10)`, `log(x, 2)` (to the base 2), `nthroot(x, 3)`, `factorial(5)`, and every [function of Desmos](functions.md). `2^3^2` is `2^(3^2)`.
 `(a + b) with a = 1, b = 2` names values for one formula.
+A parameter or loop may be called `theta`: `fcn petal(theta) = cos(3 * theta)`. Alone, `theta` is the angle in `r = 1 + cos(theta)`.
+`i` is a name like any other. Only in a graph that calculates with complex numbers (`"graph": {"complex": true}` in `graph.json`) it is the imaginary unit, and nothing else can be called so: `num z = 2 + 3 * i`.
 
 ## Lists
 
@@ -44,7 +46,7 @@ list grid = [(a, b) for a = [1...3], b = [1...2]]
 - Two lists in a formula go in pairs, as long as the shorter one.
 - `sort(list, by)` uses the order of another list: `cheapestFirst[1]` is the place of the lowest price.
 - A place that doesn't exist, `max([])` and a division by zero give no value.
-- A list holds one kind of thing, and no lists.
+- A list holds one kind of thing, and no lists: for rows and columns there are [matrices](matrices.md).
 - A yes/no *name* in brackets would be a place, 1 or 0: write `prices[isSold == 1]`.
 
 ## Functions that call themselves

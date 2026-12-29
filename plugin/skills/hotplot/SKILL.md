@@ -15,6 +15,7 @@ Text that compiles to a Desmos graph. A project is a folder with a `main.plot`; 
 | `manual/see.md` | curves, areas, pictures, every option, what lies on top |
 | `manual/happen.md` | what `sequence` and the ticker can do, chance |
 | `manual/data.md` | `match`, `record`, `when`, all of `table`, `enum` and `part` |
+| `manual/matrices.md` | matrices: `[1, 2; 3, 4]`, solving equations, turning points |
 | `manual/testing.md` | a longer `play` script, what a mistake means |
 | `manual/projects.md` | `import` of a graph, several files, all commands |
 | `manual/functions.md` | Desmos's functions, the hidden ones too. Search it, don't read it |
@@ -29,7 +30,7 @@ Complete programs: `examples/shop` (table, part, sequence), `examples/motion` (t
    |---|---|
    | `var` | what actions change. It may even become another type |
    | `num` `point` `color` `shape` | a formula or a fixed value: no action writes it (`check --strict` makes sure). Yes/no is a `num` |
-   | `list` | the same with several values |
+   | `list` `matrix` | the same with several values |
    | `fcn` `action` | takes values in brackets; makes something happen |
    | `quote` | `quote "why"` explains what stands under it, and is seen in Desmos. Not inside of a function or an action. There are no comments |
 

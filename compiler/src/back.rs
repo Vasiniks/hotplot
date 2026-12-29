@@ -522,7 +522,12 @@ impl<'a> Back<'a> {
             block = Block::new(&rows.join("\n"), line)?;
         }
         let words: IndexSet<&Str> = a.options.keys().chain(b.options.keys()).collect();
-        for k in words.into_iter().filter(|k| a.options.get(*k) != b.options.get(*k)) {
+        // what went without saying doesn't for another kind
+        let is_other = |k: &Str, block: &Block| old.kind != new.kind && !block.options.contains_key(k);
+        for k in words {
+            if a.options.get(k) == b.options.get(k) && !is_other(k, &block) {
+                continue;
+            }
             match b.options.get(k) {
                 Some(new) => {
                     let new = with_note(block.options.get(k).map_or(&[], |rows| rows), new.clone());

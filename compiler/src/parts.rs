@@ -753,6 +753,13 @@ impl Dots<'_> {
                     _ => Member(a, part.clone()),
                 }
             }
+            Dot(a, part, xs) => {
+                let (a, xs) = (go(a)?, xs.iter().map(go).collect::<Result<_>>()?);
+                match &*a {
+                    Name(group) if self.holds.contains_key(group) && !own.contains(group) => Call(self.name(at, group, part)?, xs, Held(false)), // sell.score(3), a function of the part
+                    _ => Dot(a, part.clone(), xs),
+                }
+            }
             Call(n, xs, _) if n.contains('.') => {
                 let new = self.path(at, n, own)?;
                 if new.contains('.') {

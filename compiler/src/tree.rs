@@ -81,6 +81,14 @@ pub enum Node {
     Range(Tree, Option<Tree>),
     At(Tree, Vec<Tree>),
     Member(Tree, Str),
+    /// `a.cdf(0, 1)`: a function behind a point, with more values
+    Dot(Tree, Str, Vec<Tree>),
+    /// its rows
+    Matrix(Vec<Vec<Tree>>),
+    /// `[i + j for i = [1...2]; j = [1...3]]`: always a `Node::For` with two names
+    Grid(Tree),
+    /// the rows and the columns in `A[1; 2]`; none: all of them. Only in `Node::At`
+    Cell(Vec<Tree>, Vec<Tree>),
     Not(Tree),
     And(Vec<Tree>),
     Or(Vec<Tree>),
@@ -181,7 +189,10 @@ impl Node {
             Latex(pieces) => pieces.iter().filter_map(|p| if let Piece::Name(n) = p { Some(n) } else { None }).collect(),
             Call(_, xs, _) | Builtin(_, xs, _) | Slope(_, xs) | List(xs) | Group(xs) | And(xs) | Or(xs) => xs.iter().collect(),
             Op(_, a, b, _) | Differs(a, b) | In(a, b) => vec![a, b],
-            Neg(a) | Abs(a) | Member(a, _) | Not(a) | Set(_, a) | Keep(_, a) => vec![a],
+            Dot(a, _, xs) => std::iter::once(a).chain(xs).collect(),
+            Matrix(rows) => rows.iter().flatten().collect(),
+            Cell(rows, columns) => rows.iter().chain(columns).collect(),
+            Neg(a) | Abs(a) | Member(a, _) | Grid(a) | Not(a) | Set(_, a) | Keep(_, a) => vec![a],
             Range(a, b) => std::iter::once(a).chain(b).collect(),
             At(a, xs) => std::iter::once(a).chain(xs).collect(),
             Compare(a, rest) => std::iter::once(a).chain(rest.iter().map(|(_, b)| b)).collect(),
@@ -229,15 +240,76 @@ pub fn names_in(x: &Tree) -> Vec<Str> {
     out
 }
 
-/// the names `for` / `with` bind in a tree: (is it a `for`, name)
-pub fn bound_in(x: &Tree) -> Vec<(bool, Str)> {
-    let mut out = vec![];
-    each(x, |y| {
-        if let For(_, binds) | With(_, binds) = &**y {
-            out.extend(binds.iter().map(|(n, _)| (matches!(**y, For(..)), n.clone())));
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bound {
+    For,
+    With,
+    /// may have the name of a definition
+    Sum,
+    Curve,
+}
+
+/// the names `for` / `with`, a sum or a curve bind in a tree
+pub fn bound_in(x: &Tree) -> Vec<(Bound, Str)> {
+    let (mut out, mut open) = (vec![], vec![x]);
+    while let Some(x) = open.pop() {
+        out.extend(curve_of(x).into_iter().map(|n| (Bound::Curve, n)));
+        let from = open.len();
+        match &**x {
+            For(_, binds) => out.extend(binds.iter().map(|(n, _)| (Bound::For, n.clone()))),
+            With(_, binds) => out.extend(binds.iter().map(|(n, _)| (Bound::With, n.clone()))),
+            _ => {}
         }
-    });
+        if let Some((n, inside)) = sum_of(x) {
+            out.push((Bound::Sum, n.clone()));
+            open.extend(inside.children());
+        } else {
+            open.extend(x.children());
+        }
+        open[from..].reverse();
+    }
     out
+}
+
+/// the name a sum, product or integral runs over, and the loop it is kept as
+pub fn sum_of(x: &Node) -> Option<(&Str, &Tree)> {
+    let Builtin(f, xs, _) = x else { return None };
+    let (true, [inside]) = (matches!(&**f, "sum" | "prod" | "int"), &xs[..]) else { return None };
+    let For(_, binds) = &**inside else { return None };
+    binds.first().map(|(n, _)| (n, inside))
+}
+
+/// the parameters of a curve y(t) = 2 * t, else none. Desmos draws it, but defines nothing called y by it
+pub fn curve_of(x: &Node) -> Vec<Str> {
+    let Compare(first, rest) = x else { return vec![] };
+    let (Call(y, xs, _), [(Sign::Equal, _)]) = (&**first, &rest[..]) else { return vec![] };
+    let own: Vec<Str> = xs.iter().filter_map(|x| if let Name(n) = &**x { Some(n.clone()) } else { None }).collect();
+    if matches!(&**y, "x" | "y") && own.len() == xs.len() { own } else { vec![] }
+}
+
+/// \theta alone is Desmos's angle, a word; where a loop, a sum or a function calls its own value so, it is a name:
+/// θ in the graph, theta in the source
+pub fn own_theta(x: &Tree, own: &[Str], called: &str) -> Tree {
+    if !own.iter().any(|n| **n == *called) {
+        return x.clone();
+    }
+    if **x == Word("theta") { name(called) } else { over(x, &mut |y| own_theta(y, own, called)) }
+}
+
+/// the same in the source, for every loop and curve in a tree
+pub fn thetas(x: &Tree) -> Tree {
+    let x = over(x, &mut thetas);
+    let names = |binds: &Binds| binds.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+    match &*x {
+        For(a, binds) => Rc::new(For(own_theta(a, &names(binds), "theta"), binds.clone())),
+        With(a, binds) => Rc::new(With(own_theta(a, &names(binds), "theta"), binds.clone())),
+        Compare(a, rest) if rest.len() == 1 => {
+            let head = if a.children().iter().any(|y| ***y == Word("theta")) { own_theta(a, &["theta".into()], "theta") } else { a.clone() }; // y(theta) = ...
+            let own = curve_of(&Compare(head.clone(), rest.clone()));
+            if own.is_empty() { x } else { Rc::new(Compare(head, vec![(Sign::Equal, own_theta(&rest[0].1, &own, "theta"))])) }
+        }
+        _ => x,
+    }
 }
 
 /// the tree with f(y) in place of each child y. Down a sum or product f isn't asked about each step, only about its parts:
@@ -278,6 +350,10 @@ pub fn try_over<E>(x: &Tree, f: &mut dyn FnMut(&Tree) -> Result<Tree, E>) -> Res
         Abs(a) => Abs(f(a)?),
         Not(a) => Not(f(a)?),
         Member(a, part) => Member(f(a)?, part.clone()),
+        Dot(a, part, xs) => Dot(f(a)?, part.clone(), all(xs, f)?),
+        Matrix(rows) => Matrix(rows.iter().map(|row| all(row, f)).collect::<Result<_, E>>()?),
+        Grid(a) => Grid(f(a)?),
+        Cell(rows, columns) => Cell(all(rows, f)?, all(columns, f)?),
         List(xs) => List(all(xs, f)?),
         Group(xs) => Group(all(xs, f)?),
         And(xs) => And(all(xs, f)?),
@@ -322,6 +398,29 @@ pub fn rename(x: &Tree, f: &mut dyn FnMut(&Str) -> Str) -> Tree {
             Rc::new(if matches!(**x, For(..)) { For(a, binds) } else { With(a, binds) })
         }
         _ => over(x, &mut |y| rename(y, f)),
+    }
+}
+
+/// `distribution.cdf(1)` as the call it is: `cdf(distribution, 1)`
+pub fn called(x: &Tree) -> Tree {
+    let Dot(a, f, xs) = &**x else { return x.clone() };
+    builtin(f, std::iter::once(a).chain(xs).cloned().collect())
+}
+
+/// `A^T` is A turned over, as in Desmos, where nothing is called T: that T is a word then. named: is T defined, or bound around x?
+pub fn transposed(x: &Tree, named: bool) -> Tree {
+    if named {
+        return x.clone();
+    }
+    if let For(a, binds) | With(a, binds) = &**x {
+        let a = transposed(a, binds.iter().any(|(n, _)| &**n == "T"));
+        let binds = binds.iter().map(|(n, v)| (n.clone(), transposed(v, false))).collect();
+        return Rc::new(if matches!(**x, For(..)) { For(a, binds) } else { With(a, binds) });
+    }
+    let x = over(x, &mut |y| transposed(y, false));
+    match &*x {
+        Op('^', a, b, held) if matches!(&**b, Name(n) if &**n == "T") => Rc::new(Op('^', a.clone(), word("T"), *held)),
+        _ => x,
     }
 }
 
@@ -419,6 +518,10 @@ fn write_repr(x: &Tree, out: &mut String) {
         Range(..) => "range",
         At(..) => "at",
         Member(..) => "member",
+        Dot(..) => "dot",
+        Matrix(_) => "matrix",
+        Grid(_) => "grid",
+        Cell(..) => "cell",
         Not(_) => "not",
         And(_) => "and",
         Or(_) => "or",
@@ -477,7 +580,20 @@ fn write_repr(x: &Tree, out: &mut String) {
             tree(a, out);
             tree(b, out);
         }
-        Neg(a) | Abs(a) | Not(a) => tree(a, out),
+        Neg(a) | Abs(a) | Not(a) | Grid(a) => tree(a, out),
+        Dot(a, part, xs) => {
+            tree(a, out);
+            text(part, out);
+            list(xs, out);
+        }
+        Matrix(rows) => {
+            out.push_str(", ");
+            listed(out, rows.len(), &mut |n, out| listed(out, rows[n].len(), &mut |k, out| write_repr(&rows[n][k], out)));
+        }
+        Cell(rows, columns) => {
+            list(rows, out);
+            list(columns, out);
+        }
         List(xs) | Group(xs) | And(xs) | Or(xs) => list(xs, out),
         Range(a, b) => {
             tree(a, out);

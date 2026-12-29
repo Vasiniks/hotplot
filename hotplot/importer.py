@@ -14,16 +14,16 @@ import re
 from pathlib import Path
 
 from . import syntax
-from .build import FIELD_OF, FREE, IN_LABEL, WORD, Builder, compile_project, load as load_source
+from .build import FIELD_OF, FREE, IN_LABEL, WORD, Builder, compile_project, is_complex, load as load_source
 from .differ import differences
-from .formula import raw, read, show, split_define
-from .graphs import FORMULAS, INSIDE, MOVES, PICTURE, Kinds, functions, labels, load, spots
+from .formula import SUMS, raw, read, show, split_define
+from .graphs import FORMULAS, INSIDE, MOVES, PICTURE, Kinds, functions, labels, load, spots, ticker_spots
 from .check import endless, late, rings, sets_of
 from .groups import arrange, dot, inner
 from .names import desmos, guess, guess_local
 from .short import expand_all, sayable, shorten_all
 from .project import EMPTY, Project
-from .tree import bound_in, children, is_action, is_constant, names_in, rename
+from .tree import bound_in, called, children, is_action, is_constant, names_in, over, rename, transposed
 
 SOURCE_OF = {v: k for k, v in FIELD_OF.items()}
 MENTION = re.compile(r"(?<![A-Za-z0-9_\\])([A-Za-z])_(?:\{([A-Za-z0-9]+)\}|([A-Za-z0-9]+))")
@@ -74,6 +74,7 @@ class Taker:
         self.state = project.hook("before", json.loads(json.dumps(state)))
         self.items = self.state["expressions"]["list"]
         self.fns = functions(self.state)
+        self.free = FREE | {"i"} if is_complex(self.state) else FREE
         self.problems, self.remarks = [], []
         self.pictures, self.count = {}, {}
         self.memory = json.loads(json.dumps(EMPTY))
@@ -90,6 +91,8 @@ class Taker:
         for e in self.items:
             if e["type"] == "expression" and e.get("latex", "").strip("\\ "):
                 n, params, b = split_define(e["latex"])
+                if n in self.free and n not in self.fns:       # i=3 among complex numbers, r(t)=t beside r=2: they define nothing
+                    n, params, b = None, None, e["latex"]
                 if n in self.defined:
                     self.remarks.append(f"{n} is defined twice (id {self.defined[n]} and {e['id']}): the second one is kept as a shape")
                     n, params, b = None, None, e["latex"]
@@ -124,7 +127,7 @@ class Taker:
                 break
             self.actions |= more
         self.kinds = Kinds(self.trees, self.params)
-        self.complex = bool(self.state.get("graph", {}).get("complex"))
+        self.complex = is_complex(self.state)
         self.assigned = set()
         for e in self.items:
             for d, k in spots(e):
@@ -133,6 +136,7 @@ class Taker:
     # ---- names
     def give_names(self):
         table, new = self.table, {}
+        self.calls = asked = self.asked()                                  # rows(matrix) and a value called rows: then that one gets another name
         rule = getattr(self.project.hooks, "names", None)
         by_rule = rule(self) if rule and table else {}
         for n in self.defined:
@@ -147,7 +151,7 @@ class Taker:
                     self.problems.append(f"no name for {n}")
                 name = n[3].lower() + n[4:-1] if n in self.actions and n.startswith("A_{") else guess(n)
                 name = name if re.match(r"[A-Za-z]", name) else guess(n)
-                name = name + "Value" if name in syntax.RESERVED or name in syntax.FRAGILE else name
+                name = name + "Value" if name in syntax.RESERVED or name in syntax.FRAGILE or name in asked or name in self.free - FREE else name
                 base, k = name, 2
                 while name in new.values() or name in self.known.values():
                     name, k = f"{base}{k}", k + 1
@@ -156,7 +160,7 @@ class Taker:
         for n, s in new.items():
             if s in syntax.RESERVED:
                 self.problems.append(f"{n}: '{s}' is a word of the language")
-            if s in syntax.FRAGILE:                           # its calls and the hidden function's couldn't be told apart
+            if s in syntax.FRAGILE or s in asked:             # its calls and the hidden function's couldn't be told apart
                 self.problems.append(f"{n}: '{s}' is a hidden function of Desmos, choose another name")
             if self.project.set["graphNames"] == "source":
                 d = desmos(s)
@@ -170,17 +174,33 @@ class Taker:
         if table:
             self.problems += [f"names.txt names {n}, which the graph no longer defines" for n in table.new if n not in self.defined]
 
+    def asked(self):
+        """the functions of Desmos this graph calls whose names a program may take for itself"""
+        out = set()
+
+        def look(x):
+            if x[0] == "call" and x[1][0] == "\\" and x[1][1:] in syntax.YIELDS:
+                out.add(x[1][1:])
+            for y in children(x):
+                look(y)
+        for e in self.items:
+            for d, k in spots(e):
+                look(self.body[e["id"]][2] if d is e and k == "latex" and e["id"] in self.body else read(d[k], self.fns))
+        for d, k in ticker_spots(self.state):
+            look(read(d[k], self.fns))
+        return out
+
     def names_of(self, key, tree, params=(), old=None):
         """a function: the source name of every name in one formula; its own (parameters, for, with) by table or letter.
         None: this formula can't be told in the source"""
         table, own = self.table, list(params)
         for word, s in bound_in(tree):
-            if s in self.defined and word == "for":
+            if s in self.defined and (word == "for" or word == "sum" and s in names_in(without_sums(tree, s))):
                 return None
-            if s not in self.defined and s not in own:
+            if (s not in self.defined or word == "sum") and s not in own and not (word == "curve" and s in FREE):
                 own.append(s)
         mine = {v: k for k, v in self.memory["locals"].get(key, {}).items()}
-        used = {self.new[n] for n in names_in(tree) if n in self.new} | syntax.RESERVED | set(mine.values())
+        used = {self.new[n] for n in names_in(tree) if n in self.new} | syntax.RESERVED - {"theta"} | self.calls | self.free - FREE | set(mine.values())
         for s in own:
             if s in mine:
                 continue
@@ -192,7 +212,7 @@ class Taker:
             while name in used or name in mine.values() or name in self.memory["names"]:
                 name, k = f"{want}{k}", k + 1
             mine[s] = name
-        free = [n for n in names_in(tree) if n not in mine and n not in self.new and n not in FREE]
+        free = [n for n in names_in(tree) if n not in mine and n not in self.new and n not in self.free]
         if tree[0] != "latex" and free:
             self.missing(f"{key} reads {free[0]}, which nothing defines")
             return None
@@ -202,6 +222,7 @@ class Taker:
 
     def told(self, key, tree, params=(), old=None, drawn=False):
         """a formula with the names of the source"""
+        tree = transposed(tree, self.defined, frozenset(params))
         f = self.names_of(key, tree, params, old) if self.known_words(tree) and sayable(tree, drawn) else None
         if f is None:                                         # as it stands, then
             text = show(tree)
@@ -213,7 +234,8 @@ class Taker:
         return rename(tree, f)
 
     def known_words(self, x):
-        return not (x[0] == "call" and x[1][0] == "\\" and x[1][1:] not in syntax.BUILTINS | set(syntax.FRAGILE)) and all(map(self.known_words, children(x)))
+        x = called(x)
+        return not (x[0] == "call" and x[1][0] == "\\" and x[1] not in SUMS and x[1][1:] not in syntax.BUILTINS | syntax.YIELDS | set(syntax.FRAGILE)) and all(map(self.known_words, children(x)))
 
     def doing(self, key, tree, params=(), old=None):
         """the same for an action; one that isn't made of statements stands as it is"""
@@ -335,6 +357,8 @@ class Taker:
                     d["fields"]["hidden"] = ("json", True)    # said of a function that would be a curve
             if d["kind"] == "draw" and hidden:
                 d["fields"]["hidden"] = ("json", True)
+            if act and "slider" in rest:                      # left there by what the row was before
+                keep["slider"] = rest.pop("slider")
             if "slider" in rest:
                 self.slider(d, key, rest.pop("slider"), keep)
             if "color" in rest and "colorLatex" in rest or act:
@@ -540,6 +564,13 @@ class Taker:
         return files
 
 
+def without_sums(x, n):
+    """a tree without what stands in the sums over n"""
+    if x[0] == "call" and x[1] in SUMS and x[2][0][2][0][0] == n:
+        return without_sums(x[2][0][2][0][1], n)
+    return over(x, lambda y: without_sums(y, n))
+
+
 def join(parts):
     out = []
     for p in parts:
@@ -605,7 +636,7 @@ def learn_spelling(taker, project):
     decls, run, rest, _ = load_source(project)
     expand_all(decls + ([run] if run else []))
     memory = taker.memory
-    b = Builder(project, decls, memory)
+    b = Builder(project, decls, memory, rest)
     made = {e["id"]: e for e in b.build(run, rest)[0]["expressions"]["list"]}
     want = {e["id"]: e for e in taker.items}
     key_of = {x["id"]: x["key"] for x in memory["items"] if "key" in x}

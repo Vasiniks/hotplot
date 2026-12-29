@@ -6,12 +6,13 @@ from .graphs import FORMULAS, INSIDE
 from .names import desmos
 from .steps import endless, late
 from .syntax import BUILTINS, COLORS, TYPES
-from .tree import bound_in, children, each_formula, is_action, names_in, over, rename
+from .tree import bound_in, called, children, each_formula, is_action, names_in, over, rename
 
-ARGS = {"max": (1, None), "min": (1, None), "sin": (1, 1), "cos": (1, 1), "tan": (1, 1), "log": (1, 1), "ln": (1, 1),
+ARGS = {"max": (1, None), "min": (1, None), "sin": (1, 1), "cos": (1, 1), "tan": (1, 1), "log": (1, 2), "ln": (1, 1),
         "exp": (1, 1), "floor": (1, 1), "ceil": (1, 1), "round": (1, 2), "mod": (2, 2), "sign": (1, 1), "join": (1, None),
         "sort": (1, 2), "shuffle": (1, 2), "unique": (1, 1), "random": (0, 3), "total": (1, 1), "length": (1, 1),
-        "polygon": (1, None), "rgb": (3, 3), "hsv": (3, 3), "mean": (1, None), "distance": (2, 2), **{n: x[:2] for n, x in FRAGILE.items()}}
+        "polygon": (1, None), "rgb": (3, 3), "hsv": (3, 3), "mean": (1, None), "distance": (2, 2), "nthroot": (2, 2), "derivative": (2, 2),
+        **dict.fromkeys(("det", "trace", "rref", "rank", "rows", "columns", "transpose"), (1, 1)), **{n: x[:2] for n, x in FRAGILE.items()}}
 FREE = set("exytr")                                           # letters that mean something to Desmos by themselves
 
 # what may stand under a line as `word: value`: the fields Desmos's own code lists for its items (API v1.13), and the language's own words
@@ -79,6 +80,15 @@ def loops_apart(x, defs, d, mine):
             n = new
         binds.append((n, v))
     return ("for", body, binds)
+
+
+def without_unit(x, d):
+    """`for i in ...` in a graph with complex numbers, where Desmos takes i for nothing but their unit: the loop's own gets another name"""
+    x = over(x, lambda y: without_unit(y, d))
+    if x[0] not in ("for", "with") or "i" not in [n for n, _ in x[2]]:
+        return x
+    new = unused("i", (), d)
+    return (x[0], rename(x[1], lambda y: new if y == "i" else y), [(new if n == "i" else n, v) for n, v in x[2]])
 
 
 def sets_of(x, actions, seen=()):
@@ -202,6 +212,7 @@ def check(decls, builder=None, new_names=True):
     earlier graph gave. Returns [message]."""
     bad, defs = [], {}
     kept = builder.names if builder and not new_names else {}
+    unit = builder and builder.complex                        # i is no name, but the unit of the complex numbers
 
     def say(d, message, what=None):
         bad.append(f"{d['file']}:{d.get('lines', {}).get(what, d['line'])}: {message}" + (f" (used in {d['used']})" if d.get("used") else ""))
@@ -212,6 +223,8 @@ def check(decls, builder=None, new_names=True):
         if k != "raw" and (k not in ("define", "action") or d.get("nameless")):
             continue
         for n in d["defines"] if k == "raw" else [d["name"]]:
+            if n == "i" and unit and k != "raw":
+                say(d, "i is the imaginary unit here, this graph calculates with complex numbers (graph.json): choose another name")
             if n in ("x", "y", "e") and k != "raw":
                 say(d, f"{n} means something to Desmos by itself ({'2.718...' if n == 'e' else 'curves use it'}): choose another name")
             if n in defs:
@@ -237,12 +250,14 @@ def check(decls, builder=None, new_names=True):
         for p in own:
             if p in mine:
                 continue
-            if p in defs:                                     # inside the function the name means the parameter
+            if p in defs or p == "i" and unit:                # inside the function the name means the parameter
                 n = unused(p, defs, d)
                 d["params"] = [n if x == p else x for x in d["params"]]
                 d["body"] = rename(d["body"], lambda x, p=p, n=n: n if x == p else x)
         own = d.get("params") or []
         each_formula(d, lambda x: loops_apart(x, defs, d, mine))
+        if unit and "i" not in mine:
+            each_formula(d, lambda x: without_unit(x, d))
         for x, v in d.get("fields", {}).items():
             setting = not isinstance(v, str) and v[0] == "json" and not isinstance(v[1], bool)       # json "{...}", as Desmos has it
             old = builder and x in builder.was.get(key, {}).get("order", "").split(",")      # the imported graph had it
@@ -253,7 +268,7 @@ def check(decls, builder=None, new_names=True):
                 say(d, f"there is no colour {x[1]}: {', '.join(COLORS)}, or rgb(255, 120, 0)", what)
                 continue
             bound = bound_in(x)
-            known = set(own) | {n for _, n in bound}
+            known = set(own) | {n for _, n in bound} | ({"i"} if unit else set())
             walk(x, act, d, known, defs, fns, actions, lambda m, d=d, what=what: say(d, m, what))
             if defs.get(d.get("name")) is d and what == "body":    # not a drawing whose title is the name of a definition
                 reads[d["name"]] = {n for n in names_in(x) if n in defs and n not in known} - set(
@@ -410,12 +425,16 @@ def walk(x, act, d, known, defs, fns, actions, say):
         return say("a value stands where an action is needed")
     if k == "set":
         say("an action (->) stands inside a value")
+    x = called(x)
+    k = x[0]
     if k in ("name", "call", "slope"):
         n = x[1]
         if k == "call" and n[0] == "\\":
             lo, hi = ARGS.get(n[1:], (0, None))
             if len(x[2]) < lo or hi is not None and len(x[2]) > hi:
                 say(f"{n[1:]}() takes {lo if lo == hi else f'{lo} to {hi}' if hi else f'{lo} or more'} values, not {len(x[2])}")
+            elif n == "\\derivative" and x[2][1][0] != "name" and x[2][1] != ("word", "theta"):
+                say("derivative(x^2, x) wants a name behind the comma: what the slope is along")
         elif n in known:
             if k == "call":
                 say(f"{n} is not a function (write {n} * (...) for a product)")

@@ -76,7 +76,7 @@ class Formulas(unittest.TestCase):
         self.assertEqual(show(parse(r"\frac{a}{b}^{2}")), rf"{L}\frac{{a}}{{b}}{R}^{{2}}")
 
     def test_what_it_has_no_words_for_stays(self):
-        for s in (r"\sum_{n=1}^{5}n^{2}", r"\int_{0}^{1}xdx", r"y_{1}\sim mx_{1}+b", r"5!", r"\sqrt[3]{x}", r"\log_{2}\left(8\right)"):
+        for s in (r"y_{1}\sim mx_{1}+b", r"f''\left(3\right)", r"\int_{0}^{1}x+1dx", r"\sin b\cos b", r"\sin^{3}x", r"b^{2}^{3}", r"2 3"):
             self.assertEqual(show(read(s)), s)
             self.assertEqual(read(s)[0], "latex")
 
@@ -906,14 +906,14 @@ class Language(Folder):
         start = "list a = [1, 2]\nlist b = [3, 4]\nlist z = [(1, 2), (3, 4)]\n"
         both = lambda word, value: start + f"{word} q = {value}"  # noqa: E731
         plots = ("polygon", "rgb", "hsv", "okhsv", "oklab", "oklch", "stats", "tone", "histogram", "dotplot", "boxplot")
-        cases = [("list" if c["value"].startswith("[") else "point" if c["value"].startswith("(") else "num", c["example"])
+        cases = [("matrix" if ";" in c["value"] and not c["value"].startswith("[[") else "list" if c["value"].startswith("[") else "point" if c["value"].startswith("(") else "num", c["example"])
                  for n, c in about().items() if c.get("example") and n not in plots]
         cases += [("num", v) for v in ("random(a)", "a.random", "gcd(a)", "quantile(a, 0.5)", "corr(a, b)", "random()", "length(z)")]
         cases += [("list", v) for v in ("random(a, 1)", "random(3)", "quantile(a, [0.1, 0.9])", "gcd(a, 2)", "max(a, 2)")] + [("point", "random(z)"), ("list", "random(z, 2)")]
         for word, value in cases:
             with self.subTest(value=value):
                 self.built(both(word, value))
-                wrong = {"num": "list", "list": "num", "point": "list"}[word]
+                wrong = {"num": "list", "list": "num", "point": "list", "matrix": "list"}[word]
                 self.assertIn(f"write {word}", self.refused(both(wrong, value)))
 
     def test_functions_of_the_geometry_tool(self):
@@ -924,9 +924,9 @@ class Language(Folder):
 
     def test_every_function_is_explained(self):
         from hotplot.functions import about
-        from hotplot.syntax import BUILTINS
+        from hotplot.syntax import BUILTINS, YIELDS
         cards = about()
-        self.assertEqual(sorted(BUILTINS - set(cards)), [])
+        self.assertEqual(sorted((BUILTINS | YIELDS) - set(cards)), [])
         for name, card in cards.items():
             if card.get("example"):
                 with self.subTest(name=name):

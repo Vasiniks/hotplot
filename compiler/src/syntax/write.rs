@@ -51,6 +51,7 @@ fn level(x: &Node) -> u32 {
 /// what stands before the brackets, the brackets, and the items in them
 fn in_brackets(x: &Node) -> Option<(String, char, &[Tree], char)> {
     Some(match x {
+        Builtin(f, xs, _) if let Some((word, ..)) = sum_parts(f, xs) => (word.into(), '(', xs, ')'),
         Call(f, xs, _) | Builtin(f, xs, _) => (f.to_string(), '(', xs, ')'),
         Slope(f, xs) => (format!("{f}'"), '(', xs, ')'),
         Abs(a) => ("abs".into(), '(', std::slice::from_ref(a), ')'),
@@ -105,6 +106,13 @@ fn put_items(xs: &[Tree], out: &mut String) {
 
 /// a drawn equation or inequality: with = in place of ==
 pub fn equation(x: &Tree) -> Option<String> {
+    if let For(a, binds) | With(a, binds) = &**x {
+        let mut out = equation(a)? + " " + bind_word(x);
+        for (n, (name, v)) in binds.iter().enumerate() {
+            out += &format!("{} {name} = {}", if n > 0 { "," } else { "" }, show_in(v, 10));
+        }
+        return Some(out).filter(|s| len(s) <= WIDE);
+    }
     let Compare(first, rest) = &**x else { return None };
     let mut out = show_in(first, SUM);
     for (sign, b) in rest {
@@ -195,6 +203,38 @@ fn put(x: &Tree, out: &mut String) {
             put_in(a, before_point(a), out);
             out.push('.');
             out.push_str(part);
+        }
+        Dot(a, part, xs) => {
+            put_in(a, before_point(a), out);
+            out.push_str(&format!(".{part}("));
+            put_items(xs, out);
+            out.push(')');
+        }
+        Matrix(rows) => {
+            for (n, row) in rows.iter().enumerate() {
+                out.push_str(if n > 0 { "; " } else { "[" });
+                for (k, y) in row.iter().enumerate() {
+                    out.push_str(if k > 0 { ", " } else { "" });
+                    put_in(y, 10, out);
+                }
+            }
+            out.push_str(if rows.len() == 1 { ";]" } else { "]" });
+        }
+        Grid(a) => {
+            let For(body, binds) = &**a else { return };
+            out.push('[');
+            put_in(&unmatched(body), LOGIC, out);
+            for (n, (name, v)) in binds.iter().enumerate() {
+                out.push_str(if n > 0 { "; " } else { " for " });
+                out.push_str(&format!("{name} = "));
+                put_in(v, 10, out);
+            }
+            out.push(']');
+        }
+        Cell(rows, columns) => {
+            put_items(rows, out);
+            out.push_str(if columns.is_empty() { ";" } else { "; " });
+            put_items(columns, out);
         }
         Range(a, b) => {
             put_in(a, SUM, out);
@@ -296,13 +336,19 @@ fn tall(x: &Tree, base: usize, col: usize) -> String {
         _ => in_brackets(x),
     };
     if let Some((name, open, xs, close)) = bracketed {
-        if let [one] = xs {
+        let parts: Vec<String>;
+        if let Builtin(f, ..) = &**x
+            && let Some((_, n, low, high, body)) = sum_parts(f, xs)
+        {
+            parts = vec![format!("{n} = {}", show_in(low, SUM)), show_at(high, 10, inner, inner), show_at(body, 10, inner, inner)];
+        } else if let [one] = xs {
             // one long value in brackets goes on in the line
             let before = format!("{name}{open}");
             let inside = if matches!(**one, Range(..)) { flat(one) } else { show_at(one, 0, base, end(&before, col)) };
             return format!("{before}{inside}{close}");
+        } else {
+            parts = xs.iter().map(|v| if matches!(**v, Range(..)) { flat(v) } else { show_at(v, 10, inner, inner) }).collect();
         }
-        let parts: Vec<String> = xs.iter().map(|v| if matches!(**v, Range(..)) { flat(v) } else { show_at(v, 10, inner, inner) }).collect();
         let short = parts.iter().all(|p| !p.contains('\n') && len(p) < 40);
         let inside = if short { fill(parts, inner) } else { parts.join(&format!(",{pad}")) };
         return format!("{name}{open}{pad}{inside}{close}");
@@ -332,6 +378,15 @@ fn tall(x: &Tree, base: usize, col: usize) -> String {
             out
         }
         Neg(a) => format!("-{}", show_at(a, 40, base, col + 1)),
+        Matrix(rows) => {
+            // a line for each row
+            let rows: Vec<String> = rows.iter().map(|row| {
+                let parts: Vec<String> = row.iter().map(|y| show_at(y, 10, inner, inner)).collect();
+                let short = parts.iter().all(|p| !p.contains('\n') && len(p) < 40);
+                if short { fill(parts, inner) } else { parts.join(&format!(",{pad}")) }
+            }).collect();
+            format!("[{pad}{}{}]", rows.join(&format!(";{pad}")), if rows.len() == 1 { ";" } else { "" })
+        }
         Member(a, part) => format!("{}.{part}", show_at(a, before_point(a), base, col)),
         When(cases, other) => {
             let here = if col == base { base } else { inner }; // where its other lines start

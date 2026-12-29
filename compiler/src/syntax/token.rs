@@ -1,5 +1,5 @@
 //! A row of a source, taken apart into numbers, names, texts and signs.
-use super::words::{BUILTINS, WORDS, is_builtin};
+use super::words::{BUILTINS, WORDS, is_builtin, yields};
 use crate::python::close_matches;
 use crate::signs::{ALONE, GREEK, SIGNS, TYPED, is_letter};
 use crate::tree::{Node, Str, Tree, builtin, num};
@@ -54,7 +54,7 @@ pub fn scan(row: &str, at: usize) -> Option<(Raw, usize)> {
         }
         c if TYPED.iter().any(|&(t, _)| t == c) => (Raw::Typed, c.len_utf8()),
         _ => (Raw::Sign, ["...", "..", "->", "==", "!=", "<=", ">="].iter().find(|s| rest.starts_with(**s)).map_or_else(
-            || "-+*/^=<>(),.:[]'".contains(first).then_some(1),
+            || "-+*/^=<>(),;.:[]'".contains(first).then_some(1),
             |s| Some(s.len()),
         )?),
     };
@@ -162,7 +162,7 @@ pub fn token(raw: Raw, text: &str) -> Result<Option<(What, Str)>, String> {
         Raw::Latex => {
             let word = &text[1..];
             let greek = || GREEK.iter().find(|(w, _)| *w == word).map(|(_, letter)| Str::from(letter.to_string()));
-            let own = || (is_builtin(word) || WORDS.contains(&word)).then(|| word.into());
+            let own = || (is_builtin(word) || yields(word) || WORDS.contains(&word)).then(|| word.into());
             match SIGNS.iter().find(|(w, _)| *w == word).map(|(_, s)| Str::from(*s)).or_else(greek).or_else(own) {
                 Some(said) => said,
                 None => {

@@ -83,6 +83,27 @@ class Back(unittest.TestCase):
         self.assertIn("num Red = 2 * Speed", r["files"]["main.plot"])
         self.assertEqual(r["ids"], {"src-speed": "src-Speed", "9": "src-Red"})
 
+    def test_what_a_slider_left_behind(self):
+        """typing y=x over a = 3 leaves the slider's settings in the row"""
+        full = {"hardMin": True, "min": "0", "max": "9", "step": "1"}
+        for latex in ("y=x", "x+1", r"\left(1,2\right)", r"f\left(x\right)=x", "a=3", "a=b)(", r"a\to 3"):
+            for slider in ({"min": "1"}, {"isPlaying": True, "min": "1"}, {"hardMin": True, "min": "0"}, {"playDirection": -1, "max": "9"}, full):
+                with self.subTest(latex=latex, slider=slider):
+                    graph = {"version": 11, "graph": {}, "expressions": {"list": [{"type": "expression", "id": "1", "latex": latex, "slider": slider}]}}
+                    made = call({"do": "import", "graph": graph})
+                    self.assertIn("files", made)
+                    again = call({"do": "compile", "files": made["files"]})["graph"]["expressions"]["list"]
+                    self.assertEqual(again[0]["slider"], slider)
+
+    def test_hidden_stays_when_it_no_longer_can_be_read(self):
+        text = "fcn f(x) = x^3\n"
+        before = Source({"main.plot": text}, "main.plot").graph
+        after = json.loads(json.dumps(before))
+        after["expressions"]["list"][0]["latex"] = r"f\left(x\right)==x^{3}"
+        r = write_back({"main.plot": text}, "main.plot", before, after)
+        self.assertEqual(r["left"], [])
+        self.assertIn("show: no", r["files"]["main.plot"])
+
     def test_renamed_in_one_line_only(self):
         r = self.after(lambda g, e: e["src-speed"].update(latex="v=3"))
         self.assertEqual(r["files"]["main.plot"], PROGRAM)

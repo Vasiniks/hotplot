@@ -8,7 +8,8 @@ python tests/same.py --web            asks the browser build (node web/build.mjs
 python tests/same.py --big FOLDER     and a large project as well (only read; without its hooks, extraNames and builds)
 python tests/same.py --record         writes tests/answers.json, which `cargo test` replays without Python: some of everything
 
-Groups: examples (the playground's, the manual's), docs (the blocks in the documentation and the manual), texts (quotes and labels over
+Groups: examples (the playground's, the manual's), desmos (every function and notation of documented.txt, matrices.txt and
+spellings.txt, built and taken over), docs (the blocks in the documentation and the manual), texts (quotes and labels over
 several rows, today's way and the old one), tests (every program and graph that
 the Python tests touch), made (all of those with random mistakes in them), graphs (the graphs they make, taken over, and with
 random changes in them), back (such changes written back into the programs), deep (brackets in brackets), commands (the
@@ -31,7 +32,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 SKILL = ROOT / "plugin" / "skills" / "hotplot"
-GROUPS = ["examples", "docs", "texts", "tests", "made", "graphs", "back", "renames", "deep", "commands"]
+GROUPS = ["examples", "desmos", "docs", "texts", "tests", "made", "graphs", "back", "renames", "deep", "commands"]
 PROGRAMS, EXE = Path(os.environ.get("HOTPLOT_PROGRAMS") or HERE.parent / "target" / "release"), ".exe" if os.name == "nt" else ""
 LONG = 1500                                                    # a recorded answer that is longer is only its sha1
 
@@ -98,6 +99,51 @@ def examples():
     yield {"do": "sing"}
 
 
+def desmos():
+    for name in ("documented.txt", "matrices.txt"):
+        given, formulas = rows_of(HERE / name)
+        head = "\n".join(row[0] for row in given)
+        yield {"do": "import", "graph": graph_of([row[-1] for row in given] + [row[-1 if name[0] == "d" else 1] for row in formulas])}
+        for row in formulas:
+            if not row[1].startswith("-") or name[0] == "m":
+                yield from asks_of({"main.plot": f"{head}\nresult = {row[1 if name[0] == 'd' else 0]}\n"})
+    yield from spellings()
+
+
+def spellings(seed=7, each=4):
+    """spellings.txt and the programs of its formulas: all in one graph, each alone with another behind it, with and without complex numbers"""
+    given, formulas = rows_of(HERE / "spellings.txt")
+    setup, those, r = [row[0] for row in given], [row[0] for row in formulas], random.Random(seed)
+    for settings in ({}, {"complex": True}):
+        yield {"do": "import", "graph": graph_of(setup + [f"Z_{{q{n}}}={s}" for n, s in enumerate(those)], **settings)}
+        for s in those:
+            for _ in range(each):
+                a, b, name = r.choice(those), r.choice(those), r.choice(["i", "n", "t", r"\theta", "c", "x", "d"])
+                rows = [s, s + a, r.choice(["y", "x", "r", "f", "e"]) + rf"\left({name}\right)={s}", r.choice(["r=", "i=", "y=", "a_{1}="]) + b + r.choice(["+", "-", r"\cdot ", "", "^2", "!", ","]) + s]
+                yield {"do": "import", "graph": graph_of(setup + rows, **settings)}
+    head = "\n".join(row[1] for row in given)
+    for row in formulas:
+        if row[1] != "latex":
+            for v in (row[1], f"[{row[1]} for i = [1...3]]", f"sum(theta = 1, 3, theta * ({row[1]}))"):
+                yield from asks_of({"main.plot": f"{head}\nresult = {v}\ny(t) = {v}\n", **({"graph.json": dump({"graph": {"complex": True}, "expressions": None})} if len(v) % 2 else {})})
+
+
+def rows_of(path):
+    """(what is given, the formulas) of documented.txt or matrices.txt: [the parts between |]"""
+    out, now = {}, None
+    for row in path.read_text("utf-8").splitlines():
+        if row.startswith("== "):
+            now = row[3:]
+        elif row.strip() and now:
+            out.setdefault(now, []).append(row.split(" | ", 2))
+    return out.pop("given"), [row for rows in out.values() for row in rows]
+
+
+def graph_of(formulas, **settings):
+    items = [{"type": "expression", "id": str(n), "latex": s} for n, s in enumerate(formulas, 1)]
+    return {"version": 11, "graph": {"viewport": {"xmin": -10, "ymin": -10, "xmax": 10, "ymax": 10}, **settings}, "expressions": {"list": items}}
+
+
 def docs():
     for p in [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md")), *sorted(SKILL.rglob("*.md"))]:
         for block in re.findall(r"^```\w*\n(.*?)^```", p.read_text("utf-8"), re.M | re.S):
@@ -155,7 +201,7 @@ def tests():
 
 WORDS = ["=", "->", "(", ")", "[", "]", ",", ":", ".", "...", "+", "-", "*", "/", "^", "if", "then", "else", "for", "in", "with", "match", "when", "draw", "var", "x", "y", "1", "2.5",
          "a", "b", "0", '"', "#", "##", "\\", "'", "<", ">=", "==", "and", "not", "or", "folder", "table", "enum", "record", "part", "sequence", "every", "ticker", "test", "action", "wait",
-         "show", "label", "color", "click", "red", "yes", "no", "to", "of", "sum", "total", "length", "polygon", "latex", "include", "layers", "point", "number", "quote", "\\n", "\\\n", "φ", "@", "    ", "\n"]
+         "show", "label", "color", "click", "red", "yes", "no", "to", "of", "sum", "total", "length", "polygon", "latex", "include", "layers", "point", "number", "quote", ";", "matrix", ".cdf(", "^T", "theta", "i", "y(t) = ", "fcn", "derivative(", "factorial(", "sum(k = 1, 3, ", "\\n", "\\\n", "φ", "@", "    ", "\n"]
 PIECE = re.compile(r"\w+|\s+|->|\.\.\.|[<>=!]=|.", re.S)
 
 
@@ -191,7 +237,7 @@ def broken(text, r):
 
 def made(seed=1, each=6):
     r = random.Random(seed)
-    for q in [q for g in (examples, docs, tests) for q in g()]:
+    for q in [q for g in (examples, desmos, docs, tests) for q in g()]:
         if q["do"] == "compile" and "main.plot" in q["files"]:
             size = len(q["files"]["main.plot"])
             for _ in range(each if size < 3000 else 2):
@@ -217,7 +263,7 @@ def texts(seed=1, many=1500):
 
 
 LATEX = [r"\left(", r"\right)", "+", "-", "=", ",", "x", "y", "a", "2", "0.5", r"\cdot ", r"\frac{1}{2}", r"\sin", "_{b}", "^{2}", r"\left\{", r"\right\}", r"\to ", "[", "]", "...", ">", r"\le ",
-         ":", r"\operatorname{for}", r"\operatorname{with}", r"\operatorname{length}", ".x", ".y", r"\sqrt{2}", r"\pi ", " ", "'", "!", r"\left|", r"\right|", "S_{hown}", r"\phi", "R", "}", "{"]
+         ":", r"\operatorname{for}", r"\operatorname{with}", r"\operatorname{length}", ".x", ".y", r"\sqrt{2}", r"\pi ", " ", "'", "!", r"\left|", r"\right|", "S_{hown}", r"\phi", "R", "}", "{", r"\begin{bmatrix}", r"\end{bmatrix}", "&", r"\\", ";", "^{T}", r"\log_{2}", r"\sqrt[3]{x}", r"\det", r".\operatorname{cdf}", r"\theta", "i", "t", "3", "^", "^2", r"\frac", r"\frac{d}{dx}", r"\sum_{n=1}^{3}", r"\int_{0}^{1}", "dx", r"\cos", r"\ln", "^{-1}", r"y\left(t\right)="]
 
 
 def changed(graph, r):
@@ -245,9 +291,11 @@ def changed(graph, r):
         elif how == 6:
             items.append({"type": "expression", "id": str(r.randrange(10 ** 6)), "latex": "".join(r.choice(LATEX) for _ in range(r.randrange(1, 9)))})
         elif how == 7:
-            items.append(r.choice([{"type": "expression", "id": "empty"}, {"type": "folder", "id": "f1", "title": "New one"}, {"type": "text", "id": "t1", "text": "a note $a _b_"},
+            new = r.choice([{"type": "expression", "id": "empty"}, {"type": "folder", "id": "f1", "title": "New one"}, {"type": "text", "id": "t1", "text": "a note $a _b_"},
                                    {"type": "table", "id": "tab", "columns": [{"latex": "x_{1}", "values": ["1", "2"], "id": "c1"}, {"latex": "y_{1}", "values": ["a", ""], "id": "c2"}]},
-                                   {"type": "regression", "id": "r1", "title": "Odd"}, {"type": "image", "id": "i1", "image_url": "https://example.com/a.png", "name": "far"}]))
+                                   {"type": "regression", "id": "r1", "title": "Odd"}, {"type": "image", "id": "i1", "image_url": "https://example.com/a.png", "name": "far"}])
+            if all(x["id"] != new["id"] for x in items):       # in Desmos no two have the same
+                items.append(new)
         elif isinstance(e.get("latex"), str):
             pieces = re.findall(r"\\[A-Za-z]+|_\{\w+\}|.", e["latex"], re.S)
             n = r.randrange(len(pieces) + 1)
@@ -259,7 +307,7 @@ def changed(graph, r):
 def programs():
     """the programs of the other groups that make a graph, with that graph"""
     seen = set()
-    for q in [q for g in (examples, docs, tests) for q in g()]:
+    for q in [q for g in (examples, desmos, docs, tests) for q in g()]:
         if q["do"] == "compile" and dump(q) not in seen:
             seen.add(dump(q))
             graph = python(q).get("graph")
@@ -414,7 +462,7 @@ def difference(a, b, at=""):
 def record(seed=5):
     """tests/answers.json: a line for each request, with its answer"""
     r, rows = random.Random(seed), []
-    for group, most in (("examples", 1000), ("docs", 1000), ("tests", 3000), ("made", 2000), ("graphs", 400), ("back", 400), ("renames", 200), ("deep", 60)):
+    for group, most in (("examples", 1000), ("desmos", 400), ("docs", 1000), ("tests", 3000), ("made", 2000), ("graphs", 400), ("back", 400), ("renames", 200), ("deep", 60)):
         asks = {dump(q): q for q in globals()[group]()}
         asks = [q for text, q in asks.items() if len(text) < (100_000 if group == "examples" else 6000)]
         for q in asks if len(asks) <= most else r.sample(asks, most):

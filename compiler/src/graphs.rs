@@ -2,8 +2,8 @@
 use crate::formula::{normal, read, show, split_define};
 use crate::fragile::is_fragile;
 use crate::json::{self, Object, dump};
-use crate::python::{strip, without_backslashes};
-use crate::tree::{Names, Node, Piece, Str, Tree, any, names_in};
+use crate::python::{is_space, strip, without_backslashes};
+use crate::tree::{Names, Node, Piece, Str, Tree, any, called, names_in};
 use Node::*;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -176,8 +176,27 @@ pub fn ticker_spots(state: &mut Object, f: &mut dyn FnMut(&mut String)) {
 
 /// the names defined with parameters. prefix: how notes that keep a definition start
 pub fn functions(state: &Object, prefix: Option<&str>) -> Names {
-    let defined = items(state).iter().filter_map(Value::as_object).map(|e| split_define(formula_of(e, prefix)));
-    defined.filter(|d| d.params.is_some()).filter_map(|d| d.name).collect()
+    let (mut out, mut curves) = (Names::new(), 0);
+    for formula in items(state).iter().filter_map(Value::as_object).map(|e| formula_of(e, prefix)) {
+        let d = split_define(formula);
+        curves += usize::from(d.name.as_deref() == Some("r") || starts_radius(formula));
+        out.extend(d.name.filter(|_| d.params.is_some()));
+    }
+    if curves > 1 {
+        out.remove("r"); // r(t)=... beside r=...: two curves, and r(2) is a mistake in Desmos
+    }
+    out
+}
+
+/// r=...
+fn starts_radius(formula: &str) -> bool {
+    let after = |mut s: &str| {
+        while let Some(rest) = s.strip_prefix("\\ ").or_else(|| s.strip_prefix(is_space)) {
+            s = rest;
+        }
+        s.to_string()
+    };
+    after(formula).strip_prefix('r').is_some_and(|s| after(s).starts_with('='))
 }
 
 pub fn formula_of<'a>(e: &'a Object, prefix: Option<&str>) -> &'a str {
@@ -258,6 +277,7 @@ pub enum What {
     Point,
     Shape,
     Color,
+    Matrix,
     Action,
     Equation,
 }
@@ -269,6 +289,7 @@ impl What {
             What::Point => "point",
             What::Shape => "shape",
             What::Color => "color",
+            What::Matrix => "matrix",
             What::Action => "action",
             What::Equation => "equation",
         }
@@ -303,6 +324,7 @@ fn made_by(f: &str) -> Option<What> {
         | "translate" | "reflect" => What::Shape,
         "rgb" | "hsv" | "okhsv" | "oklab" | "oklch" | "lab" => What::Color,
         "midpoint" => What::Point,
+        "transpose" | "rref" | "rows" | "columns" => What::Matrix,
         _ => return None,
     })
 }
@@ -312,7 +334,13 @@ fn makes_one(f: &str) -> bool {
     matches!(
         f,
         "total" | "length" | "count" | "mean" | "median" | "max" | "min" | "stdev" | "stdevp" | "var" | "varp" | "mad" | "cov" | "covp" | "corr" | "spearman" | "polygon"
+            | "discretedist" | "ztest" | "ttest" | "zproptest" | "chisqtest" | "chisqgof" | "tscore"
     )
+}
+
+/// a list of matrices
+fn makes_matrices(f: &str) -> bool {
+    matches!(f, "rows" | "columns")
 }
 
 impl Kinds {
@@ -341,6 +369,7 @@ impl Kinds {
     /// own: names that are no definitions
     pub fn kind(&mut self, x: &Tree, own: &[Str]) -> What {
         let Some(_room) = crate::room::enter() else { return What::Number };
+        let x = &called(x);
         match &**x {
             Set(..) => What::Action,
             Name(n) => if own.contains(n) { What::Number } else { self.of(n) },
@@ -357,8 +386,13 @@ impl Kinds {
                     at = a;
                 }
                 parts.push(at);
-                self.first_special(parts.into_iter().rev(), own)
+                let kinds: Vec<What> = parts.into_iter().rev().map(|y| self.kind(y, own)).filter(|what| *what != What::Number).collect();
+                let other = kinds.iter().find(|what| **what != What::Matrix); // a matrix times a point is a point
+                other.or(kinds.first()).copied().unwrap_or(What::Number)
             }
+            Matrix(_) | Grid(_) => What::Matrix,
+            At(_, xs) if let Some(Cell(rows, columns)) = xs.first().map(|x| &**x) && [rows, columns].iter().all(|ys| matches!(&ys[..], [y] if !self.several(y, own))) => What::Number,
+            Member(_, part) if made_by(part) == Some(What::Matrix) => What::Matrix,
             Neg(a) | At(a, _) | For(a, _) | With(a, _) => self.kind(a, own),
             List(xs) => xs.first().map_or(What::Number, |x| self.kind(x, own)),
             Group(xs) => {
@@ -377,6 +411,11 @@ impl Kinds {
         }
     }
 
+    /// A[x; 1] takes several rows when x is a list
+    fn several(&mut self, x: &Tree, own: &[Str]) -> bool {
+        matches!(**x, Range(..)) || self.many(x, &own.iter().map(|n| (n.clone(), false)).collect())
+    }
+
     /// is this a list? What a parameter is isn't known: it counts as one value
     pub fn many(&mut self, x: &Tree, own: &Lists) -> bool {
         self.many_in(x, own, &[])
@@ -385,6 +424,7 @@ impl Kinds {
     /// seen: the functions this stands in
     fn many_in(&mut self, x: &Tree, own: &Lists, seen: &[Str]) -> bool {
         let Some(_room) = crate::room::enter() else { return false };
+        let x = &called(x);
         match &**x {
             List(_) | For(..) | Range(..) => true,
             Name(n) => own.get(n).copied().unwrap_or_else(|| self.defined_many(n, seen)),
@@ -411,7 +451,7 @@ impl Kinds {
                 ("gcd" | "lcm", [_]) => false,
                 ("random", [from]) => !self.many_in(from, own, seen), // random(list) picks one, random(3) and random(list, 1) make a list
                 ("random", [_, ..]) => true,
-                (f, _) => !makes_one(f) && self.any_many(xs, own, seen),
+                (f, _) => makes_matrices(f) || !makes_one(f) && self.any_many(xs, own, seen),
             },
             With(a, binds) => {
                 let mut inner = own.clone();
@@ -421,8 +461,9 @@ impl Kinds {
                 }
                 self.many_in(a, &inner, seen)
             }
-            At(_, xs) => self.any_many(xs, own, seen),
-            Member(a, part) => !makes_one(part) && &**part != "random" && self.many_in(a, own, seen),
+            At(a, xs) => if matches!(xs.first().map(|x| &**x), Some(Cell(..))) { self.many_in(a, own, seen) } else { self.any_many(xs, own, seen) },
+            Grid(_) => false,
+            Member(a, part) => makes_matrices(part) || !makes_one(part) && &**part != "random" && self.many_in(a, own, seen),
             Op(..) => {
                 let (mut parts, mut at) = (vec![], x);
                 while let Op(_, a, b, _) = &**at {

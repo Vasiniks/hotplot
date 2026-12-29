@@ -283,7 +283,7 @@ class Back:
             own = [x for x in block.under if len(x.tokens) > 1 and x.tokens[1][1] == ":"]
             block = Block("\n".join(text.split("\n")[:(own[-1].number if own else line)]), line)
         for k in {**a.options, **b.options}:
-            if a.options.get(k) != b.options.get(k):
+            if a.options.get(k) != b.options.get(k) or old["kind"] != new["kind"] and k not in block.options:      # what went without saying doesn't for another kind
                 if k in b.options:
                     block.options[k] = with_note(block.options.get(k, []), b.options[k])
                 elif not (old.get("shown") and new["kind"] == "define" and not new.get("shown")):     # hidden: its color waits

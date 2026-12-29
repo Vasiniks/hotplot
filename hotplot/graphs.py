@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .formula import normal, read, show, split_define
 from .fragile import FRAGILE
-from .tree import children, names_in
+from .tree import called, children, names_in
 
 # fields of an item that hold a formula
 FORMULAS = ("center", "width", "height", "angle", "opacity", "mask", "colorLatex", "fillOpacity", "lineOpacity", "lineWidth",
@@ -16,6 +16,7 @@ INSIDE = {"clickableInfo": ("latex",), "slider": ("min", "max", "step", "animati
           "parametricDomain": ("min", "max"), "polarDomain": ("min", "max"), "cdf": ("min", "max"),
           "vizProps": ("binAlignment", "breadth", "axisOffset")}
 IN_LABEL = re.compile(r"\$\{([A-Za-z])_(?:\{([A-Za-z0-9]+)\}|([A-Za-z0-9]+))\}|\$\{([A-Za-z])\}")
+RADIUS = re.compile(r"(?:\\ |\s)*r(?:\\ |\s)*=")
 PICTURE = re.compile(r"data:image/([a-z+]+);base64,")
 
 
@@ -83,12 +84,13 @@ def ticker_spots(state):
 
 def functions(state, prefix=None):
     """the names defined with parameters (prefix: how notes that keep a definition start)"""
-    out = set()
+    out, curves = set(), 0
     for e in state["expressions"]["list"]:
         name, params, _ = split_define(formula_of(e, prefix))
         if params is not None:
             out.add(name)
-    return out
+        curves += name == "r" or RADIUS.match(formula_of(e, prefix)) is not None
+    return out - {"r"} if curves > 1 else out                 # r(t)=... beside r=...: two curves, and r(2) is a mistake in Desmos
 
 
 def formula_of(e, prefix=None):
@@ -128,7 +130,8 @@ class Kinds:
     MADE = {"polygon": "shape", "segment": "shape", "line": "shape", "ray": "shape", "vector": "shape", "circle": "shape",
             "arc": "shape", "triangle": "shape", "rgb": "color", "hsv": "color", "okhsv": "color", "oklab": "color",
             "oklch": "color", "lab": "color", "midpoint": "point", "histogram": "shape", "dotplot": "shape",
-            "boxplot": "shape", "rotate": "shape", "dilate": "shape", "translate": "shape", "reflect": "shape"}
+            "boxplot": "shape", "rotate": "shape", "dilate": "shape", "translate": "shape", "reflect": "shape",
+            "transpose": "matrix", "rref": "matrix", "rows": "matrix", "columns": "matrix"}
 
     def __init__(self, trees, params):
         self.trees, self.params, self.known = trees, params, {}
@@ -142,6 +145,7 @@ class Kinds:
         return self.known[name]
 
     def kind(self, x, own=frozenset()):
+        x = called(x)
         k = x[0]
         if k == "set":
             return "action"
@@ -155,7 +159,14 @@ class Kinds:
                 return self.MADE[f[1:]]
             return self.kind(x[2][0], own) if f[1:] in self.FIRST and x[2] else "number"
         if k == "op":
-            return next((s for s in (self.kind(x[2], own), self.kind(x[3], own)) if s != "number"), "number")
+            both = [s for s in (self.kind(x[2], own), self.kind(x[3], own)) if s != "number"]
+            return next((s for s in both if s != "matrix"), "matrix") if both else "number"        # a matrix times a point is a point
+        if k in ("matrix", "grid"):
+            return "matrix"
+        if k == "at" and x[2][0:1] and x[2][0][0] == "cell" and all(len(ys) == 1 and not self.several(ys[0], own) for ys in x[2][0][1:]):
+            return "number"
+        if k == "member" and self.MADE.get(x[2]) == "matrix":
+            return "matrix"
         if k in ("neg", "at"):
             return self.kind(x[1], own)
         if k == "list":
@@ -173,8 +184,14 @@ class Kinds:
             return "equation"
         return "number"
 
+    def several(self, x, own):
+        """A[x; 1] takes several rows when x is a list"""
+        return x[0] == "range" or self.many(x, own)
+
     LISTS = {"join", "sort", "shuffle", "unique", "repeat"}
-    ONE = {"total", "length", "count", "mean", "median", "max", "min", "stdev", "stdevp", "var", "varp", "mad", "cov", "covp", "corr", "spearman", "polygon"}
+    ONE = {"total", "length", "count", "mean", "median", "max", "min", "stdev", "stdevp", "var", "varp", "mad", "cov", "covp", "corr", "spearman", "polygon",
+           "discretedist", "ztest", "ttest", "zproptest", "chisqtest", "chisqgof", "tscore"}
+    MATRICES = {"rows", "columns"}                            # give a list of matrices
 
     def listed(self, name, seen):
         """is this definition a list, by itself?"""
@@ -191,6 +208,7 @@ class Kinds:
 
     def many(self, x, own=(), seen=()):
         """is this a list? What a parameter is isn't known: it counts as one value"""
+        x = called(x)
         k, go = x[0], lambda y: self.many(y, own, seen)
         if k in ("list", "for", "range"):
             return True
@@ -218,13 +236,15 @@ class Kinds:
                 return False
             if f == "random":                                 # random(list) picks one, random(3) and random(list, 1) make a list
                 return len(x[2]) > 1 or len(x[2]) == 1 and not go(x[2][0])
-            return f in self.LISTS or f not in self.ONE and any(go(y) for y in x[2])
+            return f in self.LISTS | self.MATRICES or f not in self.ONE and any(go(y) for y in x[2])
         if k == "with":
             return self.many(x[1], {**(own if isinstance(own, dict) else dict.fromkeys(own, False)), **{n: go(v) for n, v in x[2]}}, seen)
         if k == "at":
-            return any(go(y) for y in x[2])
+            return any(go(y) for y in x[2]) if not x[2] or x[2][0][0] != "cell" else go(x[1])
+        if k == "grid":
+            return False
         if k == "member":
-            return x[2] not in self.ONE | {"random"} and go(x[1])
+            return x[2] in self.MATRICES or x[2] not in self.ONE | {"random"} and go(x[1])
         if k == "when":
             return any(go(c) or go(v) for c, v in x[1]) or bool(x[2]) and go(x[2])
         return any(go(y) for y in children(x))
