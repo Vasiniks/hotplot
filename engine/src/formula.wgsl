@@ -127,7 +127,7 @@ fn formula(@builtin(position) position: vec4f) -> @location(0) u32 {
         let below = state(others[1]);
         let across = state(others[2]);
         if (out == 2u) { return out; }
-        out |= ((right | below | across) & 2u) | (right & 1u) << 29u | (below & 1u) << 30u | (across & 1u) << 31u;
+        out |= ((right | below | across) & 2u) | ((right & 1u) << 29u) | ((below & 1u) << 30u) | ((across & 1u) << 31u);
         b = vec2f(number(min(c.x + 1, area.cells.x - 1)), number(area.cells.x + min(c.y + 1, area.cells.y - 1)));
     }
     // `value` stands only once in here: a long formula takes long to be made ready for the card

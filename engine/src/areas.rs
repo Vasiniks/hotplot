@@ -435,6 +435,24 @@ pub fn check(value: &str) {
     for text in [OWN, &format!("{OWN}\n{FORMULA}\n{value}")] {
         let m = naga::front::wgsl::parse_str(text).unwrap_or_else(|e| panic!("{}", e.emit_to_string(text)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&m).unwrap_or_else(|e| panic!("{}", e.emit_to_string(text)));
+        // browsers want brackets where naga wants none: between | & ^ and shifts
+        for (n, line) in text.lines().enumerate() {
+            let line = line.split("//").next().unwrap().replace("||", ";").replace("&&", ";").replace("<<", "s").replace(">>", "s");
+            let mut open = vec![' '];
+            for (k, c) in line.char_indices() {
+                let alone = line[..k].ends_with(' ') && line[k + c.len_utf8()..].starts_with(' ');
+                match c {
+                    '(' | '[' | '{' => open.push(' '),
+                    ')' | ']' | '}' if open.len() > 1 => { open.pop(); }
+                    ';' | ',' | '=' | '<' | '>' => *open.last_mut().unwrap() = ' ',
+                    '|' | '&' | '^' | 's' if alone => {
+                        assert!([' ', c].contains(open.last().unwrap()), "line {}: a bracket is missing: {line}", n + 1);
+                        *open.last_mut().unwrap() = c;
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 }
 

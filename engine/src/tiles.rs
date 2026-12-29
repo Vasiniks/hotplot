@@ -259,7 +259,11 @@ pub fn tile(f: &mut Values, grid: &Grid, [tx, ty]: [i32; 2], n: usize, line_only
             }
             if !line_only {
                 for j in 1..shape.len().saturating_sub(1) {
-                    out.area.push([shape[0].0, shape[j].0, shape[j + 1].0]);
+                    let t = [shape[0].0, shape[j].0, shape[j + 1].0];
+                    // a border through a corner
+                    if t[0] != t[1] && t[1] != t[2] && t[2] != t[0] {
+                        out.area.push(t);
+                    }
                 }
             }
             pieces.extend(borders.into_iter().filter(|b| b[0].3 != b[1].3 && b[0].0 != b[1].0 && b[0].3 != NONE && b[1].3 != NONE).map(|[a, b]| [a.3, b.3]));

@@ -215,6 +215,24 @@ impl Graph {
         self.kept.extend(kept.map(|k| (i, k)));
         Some(drawn)
     }
+    /// In a window what is shown may be behind, or drawn by the card alone: then the curves as they are now, so many pixels around a place.
+    pub fn curves_at(&mut self, i: usize, at: [f64; 2], around: f64) -> Option<Arc<Vec<Drawn>>> {
+        if !self.busy.contains(&i) && !self.tasks.contains_key(&i) {
+            return None;
+        }
+        let v = crate::scene::View::new(self, 1.0);
+        let p = v.pixel(at);
+        let ([left, top], [right, bottom]) = (v.under(p[0] - around, p[1] - around), v.under(p[0] + around, p[1] + around));
+        let whole = (self.viewport, self.size, self.kept.remove(&i));
+        (self.viewport, self.size) = ([left, right, bottom, top], (2.0 * around, 2.0 * around));
+        let task = self.to_trace(i, &mut vec![], 0.0);
+        (self.viewport, self.size) = (whole.0, whole.1);
+        self.kept.remove(&i);
+        self.kept.extend(whole.2.map(|k| (i, k)));
+        let mut task = task?;
+        task.go(None);
+        Some(task.done().0)
+    }
     /// the functions of a curve and what they give; None if there is nothing to draw
     fn functions(&mut self, c: &Curve) -> Option<Vec<(Rc<Code>, Ty)>> {
         let mut fs = vec![];

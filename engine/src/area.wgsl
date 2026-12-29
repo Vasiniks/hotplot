@@ -128,7 +128,7 @@ const NOWHERE = 0u;
 // beside a name: the left end of the bit itself is p
 const FROM_P = 0x80000000u;
 fn name(p: vec2i, half: u32) -> u32 {
-    return 1u | half << 1u | u32(p.x) << 2u | u32(p.y) << 15u;
+    return 1u | (half << 1u) | (u32(p.x) << 2u) | (u32(p.y) << 15u);
 }
 fn spot(name: u32) -> vec2i {
     return vec2i(i32((name >> 2u) & 8191u), i32((name >> 15u) & 8191u));

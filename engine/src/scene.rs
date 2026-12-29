@@ -1671,6 +1671,29 @@ mod tests {
             assert!(waits > 100.0 && (waits / window - 1.0).abs() < 0.01, "{latex} {look}: {waits} and {window}");
         }
     }
+    /// what is shown in a window may be behind, or the card's alone: a click goes by what is there now
+    #[test]
+    fn a_click_hits_what_moves() {
+        for latex in ["(x-a)^2+y^2<1", "y>(x-a)^2", "(a+\\cos(t),\\sin(t))", "\\sin(a)x^2+y^2=1"] {
+            let mut g = Graph::load(&json!({ "expressions": { "list": [
+                { "type": "expression", "id": "0", "latex": "a=-5", "slider": { "hardMin": true, "hardMax": true, "min": "-9", "max": "9" } },
+                { "type": "expression", "id": "1", "latex": latex, "color": "#c74440", "clickableInfo": { "enabled": true, "latex": "b\\to b+1" } },
+                { "type": "expression", "id": "2", "latex": "b=0" }] }, "graph": { "viewport": {} } }), (1000.0, 600.0)).unwrap();
+            let waits = |g: &mut Graph, live: bool| { g.live = live; g.now += 1; g.shown[1] = None; [(-5.0, 1.0), (4.0, 1.0), (1.0, 0.0)].map(|p| g.hit(p.0, p.1)) };
+            let mut scene = Scene::new(&g, (vec![[None; 3]; 3], vec![]), 1.0);
+            scene.live = true;
+            scene.draw(&mut g, &mut Sheet::default());
+            let def = g.slider(0).unwrap().def;
+            for a in [4.0, -5.0, 0.5] {
+                g.now += 1;
+                g.set_value(def, crate::value::Val::Num(crate::num::float(a)), crate::value::Ty::Num);
+                let window = waits(&mut g, true);
+                g.tasks.clear();
+                assert_eq!(window, waits(&mut g, false), "{latex}, a={a}");
+                g.tasks.clear();
+            }
+        }
+    }
     /// no place that is left out lies further off
     #[test]
     fn fewer_places_same_line() {

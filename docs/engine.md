@@ -113,6 +113,18 @@ With the list there (`run`, `shot --panel`, `bench --panel`) also these. Places 
 decides whether it ends is worked out element by element. In curves and areas they are written out where it is known how deep they go; then
 the graphics card can take them too.
 
+**Areas and equations in x and y** (also in r and θ, lists of them, with conditions and the graph's own functions) are worked out by the graphics card in a
+window and in a page: the formula becomes a program of the card, and values that change go in as numbers, so a moving slider makes no new program.
+The first look at a new formula, until its program is made, comes from the processor, and so does what the card can't have:
+
+- chains (`1<xy<2`), lists of more than 32, lines wider than 8 pixels, `n!`, `\gcd`, `\operatorname{lcm}`, distributions and the like, integrals, statistics, sorting, recursion of unknown depth,
+  formulas of more than 4,000 steps; areas beside `y<f(x)`, `x<f(y)`, which are quick there
+- where 24 binary digits are too few. For every view 192 places are worked out with 53 digits and with 24; where the border would be off by more than
+  0.15 pixels, or a value is undefined only in one of them, the place counts as wrong. With more than 2 % of them wrong the processor draws the area: far zooms do that
+- an area under the mouse that can be clicked, and everything with `--areas processor`; `shot` without `--areas` too
+
+While the paper moves, the processor's curves and areas are drawn from the last ones, moved, until the new ones are there; at rest they are as exact as `shot`.
+
 **What it can't do it says.** An unknown function or notation is an error at load, with the item's name. An item that can't be
 drawn and a picture that can't be had are named too. A mistake that Desmos
 reports as well ("Cannot add a point and a number") is no such error: the definition is in error, as it is there.
