@@ -49,6 +49,7 @@ struct Crossing {
     within: [(f64, f64); 2],
     above: bool,
     whole: f64,
+    least: f64,
     /// what it is known to be
     at: f64,
     values: [f64; 2],
@@ -154,7 +155,7 @@ pub fn tile(f: &mut Values, grid: &Grid, [tx, ty]: [i32; 2], n: usize, line_only
                 let i = ((y * N + x) * 3 + way) * n + k;
                 if (a[k] >= 0.0) != (b[k] >= 0.0) && on[i] == NONE {
                     on[i] = found.len() as u32;
-                    found.push(Crossing { ends: [place(x, y), place(to_x, to_y)], k, within: [(0.0, a[k]), (1.0, b[k])], above: a[k] >= 0.0, whole: (a[k] - b[k]).abs(), at: 0.0, values: [0.0; 2], jumps: false, open: true });
+                    found.push(Crossing { ends: [place(x, y), place(to_x, to_y)], k, within: [(0.0, a[k]), (1.0, b[k])], above: a[k] >= 0.0, whole: (a[k] - b[k]).abs(), least: a[k].abs().min(b[k].abs()), at: 0.0, values: [0.0; 2], jumps: false, open: true });
                     keys.push(key(left + x as i32, top + y as i32, way as u64 * 2 + k as u64));
                 }
             }
@@ -289,12 +290,13 @@ fn settle(f: &mut Values, n: usize, all: &mut [Crossing]) {
                 continue;
             }
             c.within[((x >= 0.0) != c.above) as usize] = (c.at, x);
-            if step == 1 && x.abs() <= c.whole * 0.02 {
+            // beside a pole one side is so high that everything looks like nothing: it has to be little for both
+            if step == 1 && x.abs() <= c.whole * 0.02 && x.abs() <= c.least * 0.25 && c.whole.is_finite() {
                 c.open = false;
             } else if step == 6 {
                 // the nearer both sides, the steeper a jump
                 let steep = (c.within[0].1 - c.within[1].1).abs() / (c.within[1].0 - c.within[0].0);
-                c.jumps = !(steep <= c.whole * 8.0);
+                c.jumps = !(steep <= c.whole * 8.0) || !c.whole.is_finite();
             }
             c.at = guess(c.within);
         }
