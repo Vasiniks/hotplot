@@ -439,7 +439,7 @@ impl<'a> Pen<'a> {
     pub fn check(&mut self, x: f32, y: f32, w: f32, on: bool) {
         self.rim([x, y, w, w], [3.0; 4], 1.0, grey(187));
         if on {
-            self.icon(crate::glyphs::Icon::Check, w * 1.046, x + w * 0.105 + w * 0.523, y - w * 0.157 + w * 0.523, BLUE);
+            self.icon(crate::glyphs::Icon::Check, w * 1.046, x + w * 0.105 + w * 0.523 + 0.9, y - w * 0.157 + w * 0.523 + 0.9, BLUE);
         }
     }
     /// the box a menu lies in, with its arrow pointing left at `arrow` (below its top), or up at `arrow` (from its left)

@@ -726,7 +726,7 @@ fn style(pen: &mut Pen, ui: &mut Ui, g: &mut Graph, doc: &Doc, id: &Id, column: 
                     // without its point it has its own
                     if !points { s.value(&e, Icon::Opacity, "pointOpacity", "1", "Label Opacity") }
                     let top = s.y;
-                    s.pen.middle("A", 16.0, grey(148), [s.x + 11.0, top + 12.0, 16.0, 16.0]);
+                    s.pen.line("A", 16.0, grey(148), s.x + 11.0, top + 13.0, 16.0);
                     s.value(&e, Icon::Dot, "labelSize", "1", "Label Size");
                     // the letter stands for the sign
                     let n = s.pen.marks.iter().rposition(|m| matches!(m.ink, crate::glyphs::Ink::Sign { icon: Icon::Dot, .. })).unwrap();
@@ -749,7 +749,8 @@ fn style(pen: &mut Pen, ui: &mut Ui, g: &mut Graph, doc: &Doc, id: &Id, column: 
                         let (px, py) = (cx + dx * cos + dy * sin, cy - dx * sin + dy * cos);
                         let act = s.put("labelOrientation", if v == "default" { Json::Null } else { json!(v) });
                         if v == "default" && now == "center" {
-                            s.pen.disc(px, py, 5.0, BLUE);
+                            s.pen.turned(Icon::Needle, 29.0, px, py, by, grey(221));
+                            s.pen.disc(px, py, 6.0, BLUE);
                         } else if v == "default" {
                             s.pen.turned(Icon::Needle, 29.0, px, py, by, grey(221));
                             s.pen.disc(px, py, 5.0, WHITE);
@@ -760,7 +761,7 @@ fn style(pen: &mut Pen, ui: &mut Ui, g: &mut Graph, doc: &Doc, id: &Id, column: 
                         }
                         s.pen.hit([px - 13.0, py - 13.0, 26.0, 26.0], act, name);
                     }
-                    s.y = top + if points { 77.0 } else { 66.4 };
+                    s.y = top + if points { 77.0 } else { 65.8 };
                     let rim = e["suppressTextOutline"] != true;
                     s.tick("Text outline", rim, Act::Put(id.clone(), path(&base, "suppressTextOutline"), if rim { json!(true) } else { Json::Null }));
                 }
