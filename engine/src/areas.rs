@@ -179,6 +179,13 @@ impl Area {
         let sight = [offset[0] - l.beyond[0], offset[1] - l.beyond[1], offset[0] + size.0 + l.beyond[0], offset[1] + size.1 + l.beyond[1]];
         Area { id, program, cells, numbers, element: element as f32, turn: if below { -1.0 } else { 1.0 }, offset: offset.map(|x| x as f32), width: l.width as f32, dash: l.dash.map(|x| x as f32), sight: sight.map(|x| x as f32), fill: l.fill, line: l.line }
     }
+    /// another one for everything that looks otherwise
+    pub fn stamp(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        self.numbers.iter().chain(&self.offset).for_each(|x| x.to_bits().hash(&mut h));
+        h.finish()
+    }
     fn dashed(&self) -> bool {
         self.dash[0] > 0.0 && self.line[3] > 0.0 && self.width > 0.0
     }
@@ -347,5 +354,93 @@ pub fn check(value: &str) {
     for text in [OWN, &format!("{OWN}\n{FORMULA}\n{value}")] {
         let m = naga::front::wgsl::parse_str(text).unwrap_or_else(|e| panic!("{}", e.emit_to_string(text)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&m).unwrap_or_else(|e| panic!("{}", e.emit_to_string(text)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::gpu::Gpu;
+    use crate::graph::Graph;
+    use crate::scene::{Scene, Sheet};
+    use serde_json::json;
+
+    /// how light a pixel is where a black area without a border covers a part of it
+    fn truth(g: &mut Graph, x: usize, y: usize) -> i32 {
+        let (steps, many) = g.steps(1, None).unwrap();
+        let [left, right, bottom, top] = g.viewport;
+        let place = |k: usize| ((k % 8) as f64 + 0.5) / 8.0;
+        let xs: Vec<f64> = (0..64).map(|k| left + (x as f64 + place(k)) * (right - left) / g.size.0).collect();
+        let ys: Vec<f64> = (0..64).map(|k| top - (y as f64 + place(k / 8)) * (top - bottom) / g.size.1).collect();
+        let below = matches!(g.items[1].curve.as_ref().unwrap().parts[0].1, crate::parse::Cmp::Lt | crate::parse::Cmp::Le);
+        let mut covered = [false; 64];
+        for e in 0..many {
+            let (plan, mut out) = (steps.plan(e), vec![]);
+            plan.all(&mut plan.desk(), &[&xs, &ys, &[e as f64; 64]], &mut out);
+            covered.iter_mut().zip(out.chunks(plan.flat.outs.len())).for_each(|(c, v)| *c |= if below { v[0] < 0.0 } else { v[0] > 0.0 });
+        }
+        255 - covered.iter().filter(|c| **c).count() as i32 * 255 / 64
+    }
+
+    /// The card draws what the processor does, but for the pixels beside a border; and while a slider moves its program stays. Without a real
+    /// card there is nothing to try.
+    #[test]
+    fn the_card_draws_the_same() {
+        let Ok((mut gpu, adapter)) = pollster::block_on(Gpu::new(&wgpu::Instance::default(), None)) else { return };
+        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+            return;
+        }
+        const SIZE: (f64, f64) = (500.0, 300.0);
+        for latex in ["\\sin(\\frac{x^2+y^2}{9})<\\cos(\\frac{axy}{9})", "\\frac{\\cos(x)}{\\sin(y)}+a\\frac{\\sin(x)}{\\cos(x)}<\\sin(x)", "\\sum_{n=1}^{12}\\frac{\\sin(nx)}{n}\\ge a\\cos(y)", "r<3+a\\sin(5\\theta)", "x^2+(y-[-2,0,2])^2<\\frac{a}{4}",
+            "\\left\\{x<0:x^2-y^2,x+y^3\\right\\}>a", "x^2-y^2>1\\left\\{x+ay>0\\right\\}", "\\frac{a}{xy}>1", "\\tan(\\frac{x^2+y^2}{9})=a", "\\ln(xy)+\\sqrt{x}<a"] {
+            // with borders, then the filled area alone: there a border that is half a pixel off shows
+            for lines in [true, false] {
+            let load = || Graph::load(&json!({ "expressions": { "list": [{ "type": "expression", "id": "1", "latex": "a=1" }, { "type": "expression", "id": "2", "latex": latex, "color": "#000000", "lines": latex.ends_with("=a") || lines, "fillOpacity": if lines { "0.4" } else { "1" } }] }, "graph": { "viewport": {} } }), SIZE).unwrap();
+            let mut g = load();
+            let mut on_card = Scene::new(&g, (vec![[None; 3]; 2], vec![]), 1.0);
+            on_card.for_window(&gpu);
+            on_card.programs = Some(gpu.areas.programs.clone());
+            let programs = |g: &Gpu| g.areas.programs.known.lock().unwrap().len();
+            let mut first = None;
+            for a in [1.0, 1.3, 2.9] {
+                let mut other = load();
+                for g in [&mut g, &mut other] {
+                    let d = g.items[0].def.unwrap();
+                    g.now += 1;
+                    g.set_value(d, crate::value::Val::Num(crate::num::float(a)), crate::value::Ty::Num);
+                }
+                let mut sheet = Sheet::default();
+                on_card.draw(&mut g, &mut sheet);
+                while on_card.behind() {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    on_card.draw(&mut g, &mut sheet);
+                }
+                assert!(!sheet.areas.is_empty(), "{latex}: the processor drew it");
+                assert_eq!(*first.get_or_insert(programs(&gpu)), programs(&gpu), "{latex}: another program for a={a}");
+                let card = gpu.picture_of(&mut sheet, None, SIZE.0 as u32, SIZE.1 as u32);
+                let mut scene = Scene::new(&other, (vec![[None; 3]; 2], vec![]), 1.0);
+                scene.draw(&mut other, &mut sheet);
+                let waits = gpu.picture_of(&mut sheet, None, SIZE.0 as u32, SIZE.1 as u32);
+                // where neither picture changes within 3 pixels both are the same
+                let (w, h) = (SIZE.0 as usize, SIZE.1 as usize);
+                let at = |p: &[u8], x: usize, y: usize| p[(y * w + x) * 4 + 1] as i32;
+                let (mut off, mut far) = (0, 0);
+                for y in 3..h - 3 {
+                    for x in 3..w - 3 {
+                        if !lines && !latex.ends_with("=a") && (at(&card, x, y) - at(&waits, x, y)).abs() > 100 {
+                            // the processor misses thin ends: what is right the formula itself says, at 64 places in the pixel
+                            let right = truth(&mut g, x, y);
+                            far += (right - at(&card, x, y)).abs().gt(&(right - at(&waits, x, y)).abs()) as usize;
+                        }
+                        if (at(&card, x, y) - at(&waits, x, y)).abs() > 8 {
+                            let near = |p: &[u8]| { let all = (y - 3..=y + 3).flat_map(|v| (x - 3..=x + 3).map(move |u| (u, v))).map(|(u, v)| at(p, u, v)); all.clone().max().unwrap() - all.min().unwrap() > 60 };
+                            off += !(near(&card) || near(&waits)) as usize;
+                        }
+                    }
+                }
+                assert!(off <= 5, "{latex}, a={a}: {off} pixels differ away from borders");
+                assert!(lines || far <= 12, "{latex}, a={a}: in {far} pixels the processor is nearer to the formula");
+            }
+            }
+        }
     }
 }

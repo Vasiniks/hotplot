@@ -1,9 +1,9 @@
 // How smoothly Desmos moves a graph: the counterpart of `hotplot-engine smooth`.
-//   node smooth.mjs graph.json [--size 2560x1440] [--seconds 2] [--desmodder folder] [--shot a.png]
+//   node smooth.mjs graph.json [--size 2560x1440] [--seconds 2] [--desmodder folder [--lines no]] [--shot a.png]
 // Dragged, zoomed and with its sliders moving as in play.rs (`moved`). A browser shows as many pictures as it can; printed is the time from each
 // to the next: the median and the worst twentieth. Desmos works curves out beside its pictures: also printed is how often it brought new ones, and
 // how long after the movement the last came.
-// With --desmodder (the unpacked extension) areas are drawn by its GLesmos; then the graph is opened on desmos.com, in a new empty profile.
+// With --desmodder (the unpacked extension) areas are drawn by its GLesmos, with their borders unless --lines no (as it is by itself); then the graph is opened on desmos.com, in a new empty profile.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,8 +12,10 @@ import { mayRun, playwright, turn } from './desmos.mjs';
 const args = process.argv.slice(2);
 const option = name => { const i = args.indexOf(name); return i < 0 ? null : args.splice(i, 2)[1]; };
 const [width, height] = (option('--size') || '2560x1440').split('x').map(Number);
-const seconds = Number(option('--seconds') || 2), extension = option('--desmodder'), shot = option('--shot');
+const seconds = Number(option('--seconds') || 2), extension = option('--desmodder'), shot = option('--shot'), lines = option('--lines') !== 'no';
 const state = JSON.parse(fs.readFileSync(args[0], 'utf8'));
+// sliders move only when that is what is timed
+for (const e of state.expressions.list) if (e.slider) delete e.slider.isPlaying;
 // a browser waits for no screen, and has the graphics card though nobody sees it
 const flags = ['--disable-gpu-vsync', '--disable-frame-rate-limit', '--enable-gpu', '--ignore-gpu-blocklist', '--force_high_performance_gpu', ...(process.platform === 'win32' ? ['--use-angle=d3d11'] : [])];
 
@@ -28,8 +30,13 @@ page = browser.pages()[0] || await browser.newPage();
 try {
   await page.goto('https://www.desmos.com/calculator', { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => window.Calc && window.Calc.setState, null, { timeout: 60000 });
-  if (extension) await page.waitForFunction(() => window.DSM && window.DSM.glesmos, null, { timeout: 60000 });
-  const told = await page.evaluate(async ({ state, extension }) => {
+  if (extension) {
+    await page.waitForFunction(() => window.DSM && window.DSM.enablePlugin, null, { timeout: 60000 });
+    // off until somebody wants it
+    await page.evaluate(() => { if (!DSM.glesmos) DSM.enablePlugin('GLesmos'); });
+    await page.waitForFunction(() => window.DSM.glesmos, null, { timeout: 10000 });
+  }
+  const told = await page.evaluate(async ({ state, extension, lines }) => {
     const gl = document.createElement('canvas').getContext('webgl2'), info = gl && gl.getExtension('WEBGL_debug_renderer_info');
     Calc.updateSettings({ expressionsCollapsed: true });
     Calc.setState(state);
@@ -37,13 +44,13 @@ try {
     const on = [];
     if (extension) for (const e of Calc.getState().expressions.list) if (e.type === 'expression' && DSM.glesmos.canBeGLesmos(e.id)) {
       if (!DSM.glesmos.isGlesmosMode(e.id)) DSM.glesmos.toggleGlesmos(e.id);
-      if (DSM.glesmos.isInequality(e.id) && !DSM.glesmos.isGLesmosLinesConfirmed(e.id)) DSM.glesmos.toggleGLesmosLinesConfirmed(e.id);
+      if (lines && DSM.glesmos.isInequality(e.id) && !DSM.glesmos.isGLesmosLinesConfirmed(e.id)) DSM.glesmos.toggleGLesmosLinesConfirmed(e.id);
       on.push(e.id);
     }
     await new Promise(r => setTimeout(r, 3000));
     return { card: gl ? gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER) : 'no WebGL', on, version: window.Desmos && Desmos.version };
-  }, { state, extension: !!extension });
-  console.log(`Desmos${extension ? ' with GLesmos for ' + (told.on.length ? 'items ' + told.on.join(', ') : 'nothing') : ''} at ${width} x ${height} (${told.card}); milliseconds: median, worst twentieth`);
+  }, { state, extension: !!extension, lines });
+  console.log(`Desmos${extension ? ' with GLesmos for ' + (told.on.length ? 'items ' + told.on.join(', ') + (lines ? '' : ', no borders') : 'nothing') : ''} at ${width} x ${height} (${told.card}); milliseconds: median, worst twentieth`);
   if (shot) await page.screenshot({ path: shot });
   for (const what of ['still', 'dragged', 'zoomed', 'time']) {
     const r = await page.evaluate(async ({ what, seconds }) => {

@@ -120,7 +120,7 @@ fn command() -> Result<(), String> {
         }
         "shot" if panel == Some(true) => window::shot_of_window(&mut g, &json, &folder, rest.first().ok_or("shot wants a file: shot graph.json picture.png")?, window, scale.unwrap_or(1.0), &script(clicks)?)?,
         "shot" => window::shot(&mut g, &folder, rest.first().ok_or("shot wants a file: shot graph.json picture.png")?, scale.unwrap_or(1.0), runs.unwrap_or(0), mouse.as_ref().and_then(|m| m.as_array()).map_or(&[][..], |m| m), areas.is_some())?,
-        "smooth" => window::smooth(&mut g, &folder, scale.unwrap_or(1.0), runs.unwrap_or(120))?,
+        "smooth" => window::smooth(&mut g, &folder, scale.unwrap_or(1.0), runs.unwrap_or(120), seconds)?,
         "bench" => {
             let file = rest.first().ok_or("bench wants a script: bench graph.json script.json")?;
             let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;

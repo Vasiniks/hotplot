@@ -326,6 +326,10 @@ impl Inked {
             }
         }
     }
+    #[cfg(test)]
+    pub fn all(&self) -> f32 {
+        self.own.iter().sum()
+    }
     /// boxes of the same size are as many squares wide and high, wherever they lie
     fn cells([l, t, r, b]: [f64; 4]) -> [i64; 4] {
         let (x, y) = ((l / 2.0).floor() as i64, (t / 2.0 + 0.25).floor() as i64);

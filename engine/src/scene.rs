@@ -1626,6 +1626,28 @@ mod tests {
         (sheet, all.to_vec())
     }
 
+    /// In a window curves are worked out beside the pictures; when that is done the window shows what a picture that waits does.
+    #[test]
+    fn a_window_shows_the_same() {
+        for (latex, look) in [("x^2+y^2<9", json!({})), ("x^2+y^2<9", json!({ "lineOpacity": "0.5" })), ("y=\\sin(x)", json!({})), ("y=\\sin(x)", json!({ "lineOpacity": "0.5", "lineStyle": "DASHED" })), ("\\sin(xy)=\\frac{1}{2}", json!({}))] {
+            let mut e = json!({ "type": "expression", "id": "1", "latex": latex, "color": "#c74440" });
+            look.as_object().unwrap().iter().for_each(|(k, v)| e[k] = v.clone());
+            let covered = |live: bool| {
+                let mut g = Graph::load(&json!({ "expressions": { "list": [e] }, "graph": { "viewport": {} } }), (400.0, 240.0)).unwrap();
+                let mut scene = Scene::new(&g, (vec![[None; 3]; 1], vec![]), 1.0);
+                scene.live = live;
+                let mut sheet = Sheet::default();
+                scene.draw(&mut g, &mut sheet);
+                while let Some(ms) = scene.due() {
+                    std::thread::sleep(std::time::Duration::from_secs_f64(ms / 1e3));
+                    scene.draw(&mut g, &mut sheet);
+                }
+                Inked::new(&sheet, 1.0, (400.0, 240.0), |_| Some(1.0)).all()
+            };
+            let (waits, window) = (covered(false), covered(true));
+            assert!(waits > 100.0 && (waits / window - 1.0).abs() < 0.01, "{latex} {look}: {waits} and {window}");
+        }
+    }
     /// no place that is left out lies further off
     #[test]
     fn fewer_places_same_line() {
