@@ -177,8 +177,8 @@ impl Num {
         if b.n == 0.0 {
             return NAN;
         }
-        if b.v().is_infinite() && self.v().is_finite() && (self.v() < 0.0) == (b.v() < 0.0) {
-            return self;
+        if b.v().is_infinite() && self.v().is_finite() {
+            return if self.v() == 0.0 || (self.v() < 0.0) == (b.v() < 0.0) { self } else { b };
         }
         self.sub(b.mul(self.div(b).floor()))
     }

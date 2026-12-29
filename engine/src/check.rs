@@ -125,10 +125,16 @@ impl Graph {
         let all: Vec<Name> = params.iter().chain(&own).copied().collect();
         self.defs[n as usize].error = None;
         self.put(n, Some(all.clone()), Ok(body), usize::MAX);
+        self.fits(n, &all, own.len(), true)
+    }
+    /// Is there any kind of arguments a function can be called with? `more`: so many at the end are numbers in any case; `copy`: it was only made to be asked
+    fn fits(&mut self, n: Name, all: &[Name], more: usize, copy: bool) -> Result<Ty, Error> {
+        let params = &all[..all.len() - more];
         let numbers = vec![Ty::Num; all.len()];
-        let first = self.instance(n, &all, &numbers, &[]).map(|i| i.1);
-        self.forget(n);
-        if first.is_ok() || params.is_empty() {
+        let first = self.instance(n, all, &numbers, &[]).map(|i| i.1);
+        if copy { self.forget(n) }
+        let own = crate::graph::no_use(&self.shown_name(n), &numbers);
+        if first.as_ref().map_or_else(|e| e.text.starts_with(crate::graph::OTHER_KIND) || !copy && e.text == own, |_| true) || params.is_empty() {
             return first;
         }
         // a function can be meant for other kinds: it is wrong if it fits none of them
@@ -144,11 +150,12 @@ impl Graph {
             tries.extend((0..k).flat_map(|i| KINDS[3..].iter().map(move |&t| (0..k).map(|j| if i == j { t } else { Ty::Num }).collect())));
         }
         for t in tries {
-            let kinds: Vec<Ty> = t.into_iter().chain(vec![Ty::Num; own.len()]).collect();
-            let done = self.instance(n, &all, &kinds, &[]).map(|i| i.1);
-            self.forget(n);
+            let kinds: Vec<Ty> = t.into_iter().chain(vec![Ty::Num; more]).collect();
+            let done = self.instance(n, all, &kinds, &[]).map(|i| i.1);
+            if copy { self.forget(n) }
             match done {
                 Ok(_) => return Ok(Ty::Empty), // of a kind only a call decides
+                Err(e) if e.text.starts_with(crate::graph::OTHER_KIND) => return Ok(Ty::Empty),
                 Err(e) => errors.push(e),
             }
         }
@@ -569,7 +576,12 @@ impl Graph {
                 }
             }
             let free: Vec<Name> = f.all.iter().chain(&f.through).copied().collect();
-            if let Err(e) = self.kind_with(label, a, params, &free) {
+            let kind = if free.is_empty() && self.calls_itself(h) { self.fits(h, params, 0, false) } else { self.kind_with(label, a, params, &free) };
+            if let Err(e) = kind {
+                if e.text == crate::graph::no_use(&shown, &vec![Ty::Num; params.len()]) {
+                    // only who calls it is told
+                    return Ok(());
+                }
                 if e.text == crate::graph::NOT_YET {
                     return Err(self.endless_text(h).into());
                 }

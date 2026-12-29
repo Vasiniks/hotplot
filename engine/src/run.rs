@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 pub const LONGEST: usize = 10_000;
 /// so many calls of functions that call themselves may be open at once, as in Desmos
-const DEEPEST: usize = 10_000;
+pub const DEEPEST: usize = 10_000;
 /// so many one inside the other at once, with what the stack takes. A browser's is small: what lies deeper is worked out first there (`inner_first`)
 pub const STEP: usize = if cfg!(target_arch = "wasm32") { 150 } else { DEEPEST };
 /// a call that has to wait for the stack: the function, what it is given, that as a key, and how many calls are open around it
@@ -270,7 +270,7 @@ impl Graph {
             self.too_deep = false;
         }
         // (three times STEP: there are things that can't be kept for later, as actions)
-        if self.too_deep || self.around + self.depth >= DEEPEST || self.depth >= self.step.saturating_mul(3) {
+        if self.too_deep || self.around + self.depth >= DEEPEST + self.codes[code as usize].last as usize || self.depth >= self.step.saturating_mul(3) {
             self.too_deep = true;
             return or;
         }
@@ -282,9 +282,27 @@ impl Graph {
     /// a function that calls itself in several places: what it gave for the same numbers is remembered, as in Desmos
     fn value_of(&mut self, c: &Code, code: u32, args: &[Id]) -> Option<Val> {
         let of = &self.codes[code as usize];
-        if !of.again || !(of.remember || self.step < DEEPEST) {
+        if !of.again {
             return None;
         }
+        if let Some(place) = of.climb.as_ref().map(|c| c.place) {
+            let n = self.num(c, args[place]).v();
+            let y = self.climbed_before(code, n).or_else(|| {
+                // (short ones call themselves as all others do)
+                (n.abs() + 1.0 >= DEEPEST as f64).then(|| {
+                    let args = args.iter().map(|&a| self.val(c, a)).collect();
+                    self.climb(code, args)
+                })?
+            });
+            if let Some(v) = y {
+                return Some(if self.plain { v } else { v.settled() });
+            }
+        }
+        let of = &self.codes[code as usize];
+        if !(of.remember || self.step < DEEPEST) {
+            return None;
+        }
+        let deepest = DEEPEST + of.last as usize;
         let ty = of.tys[of.root as usize];
         let mut key = Vec::with_capacity(args.len() * 2);
         for &a in args {
@@ -312,7 +330,7 @@ impl Graph {
         if let Some(v) = self.known.get(&key) {
             return Some(if self.plain { v.clone() } else { v.clone().settled() });
         }
-        if self.step < DEEPEST && self.depth >= self.step && self.around + self.depth < DEEPEST {
+        if self.step < DEEPEST && self.depth >= self.step && self.around + self.depth < deepest {
             if !std::mem::replace(&mut self.too_deep, true) {
                 let args = args.iter().map(|&a| self.val(c, a)).collect();
                 self.waits = Some(Waits { code, args, key: key.1, around: self.around + self.depth });
@@ -337,15 +355,13 @@ impl Graph {
         todo.extend(self.waits.take());
         while let Some(w) = todo.pop() {
             (self.draws, self.too_deep, self.around, self.depth) = (draws, false, w.around, 1);
-            let (code, from, key) = (self.codes[w.code as usize].clone(), self.slots.len(), std::mem::take(&mut self.loop_key));
-            self.slots.extend(w.args.iter().map(|v| counted(v.clone(), |n| !n.is_plain(), Num::plain)));
-            let plain = std::mem::replace(&mut self.plain, true);
-            let v = self.framed(&code, from, |g, c| g.val(c, c.root));
-            (self.loop_key, self.around, self.depth, self.plain) = (key, 0, 0, plain);
+            let code = self.codes[w.code as usize].clone();
+            let v = self.of_itself(&code, w.args.clone());
+            (self.around, self.depth) = (0, 0);
             match self.waits.take() {
                 Some(inner) => todo.extend([w, inner]),
                 None if self.too_deep => break,
-                None if todo.is_empty() => return if plain { v } else { v.settled() },
+                None if todo.is_empty() => return if self.plain { v } else { v.settled() },
                 // what was drawn by chance would be another number the next time
                 None if self.draws != draws => break,
                 None => {
@@ -359,6 +375,20 @@ impl Graph {
         }
         self.too_deep = true;
         nothing
+    }
+    /// what a function gives for these values: nothing around it plays a part
+    pub fn of_itself(&mut self, code: &Rc<Code>, args: Vec<Val>) -> Val {
+        let (from, key, plain) = (self.slots.len(), std::mem::take(&mut self.loop_key), std::mem::replace(&mut self.plain, true));
+        self.slots.extend(args.into_iter().map(|v| counted(v, |n| !n.is_plain(), Num::plain)));
+        let v = self.framed(code, from, |g, c| g.val(c, c.root));
+        (self.loop_key, self.plain) = (key, plain);
+        v
+    }
+    /// the value of a definition that is a number
+    pub fn number_of(&mut self, d: u32) -> Option<f64> {
+        self.defs.get(d as usize)?.code.as_ref()?;
+        self.touch(d);
+        match &self.defs[d as usize].val { Val::Num(n) => Some(n.v()), _ => None }
     }
     fn called<T>(&mut self, c: &Code, code: u32, args: &[Id], f: impl FnOnce(&mut Self, &Code) -> T) -> T {
         let (from, plain) = (self.slots.len(), self.plain);

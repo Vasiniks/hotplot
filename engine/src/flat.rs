@@ -1602,7 +1602,7 @@ impl Plan {
                     Bin::Div => each!(a, b, |x, y| x / y + 0.0),
                     Bin::Min => each!(a, b, |x, y| if x.is_nan() || y.is_nan() { f64::NAN } else if x < y { x } else { y }),
                     Bin::Max => each!(a, b, |x, y| if x.is_nan() || y.is_nan() { f64::NAN } else if x < y { y } else { x }),
-                    Bin::Mod => each!(a, b, |x, y| if y == 0.0 { f64::NAN } else { x - y * (x / y).floor() }),
+                    Bin::Mod => each!(a, b, |x, y| if y == 0.0 { f64::NAN } else if y.is_infinite() { float(x).modulo(float(y)).v() } else { x - y * (x / y).floor() }),
                     Bin::Arctan2 => each!(a, b, |x, y| libm::atan2(x + 0.0, y + 0.0)),
                     op => each!(a, b, |x, y| crate::run::bin(op, float(x), float(y)).v()),
                 },

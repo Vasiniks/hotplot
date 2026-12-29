@@ -111,6 +111,24 @@ pub const NOT_YET: &str = "This recursion doesn't reach a base case.";
 /// what it says when a list decides whether it ends: then it is worked out for each element (Compiler::call)
 pub const PER_ELEMENT: &str = "Sorry, I don't understand this.";
 
+/// how it begins when a function calls itself with another kind of argument
+pub const OTHER_KIND: &str = "Expected argument ";
+fn other_kind(own: &[Ty], new: &[Ty]) -> Option<String> {
+    let word = |t: Ty| Some(match t { Ty::Num => "Number", Ty::Point => "Point", Ty::Nums => "ListOfNumber", Ty::Points => "ListOfPoint", Ty::Color => "RGBColor", _ => return None });
+    own.iter().zip(new).enumerate().find_map(|(i, (&own, &new))| {
+        // a list of numbers for a number: element by element
+        (own != new && !(own == Ty::Num && new == Ty::Nums)).then(|| Some(format!("{OTHER_KIND}{} to be {} but found {}.", i + 1, word(own)?, word(new)?)))?
+    })
+}
+/// a function that calls itself with lists where they lead nowhere
+pub fn no_use(name: &str, kinds: &[Ty]) -> String {
+    match kinds {
+        [a] => format!("Function '{name}' cannot be applied to {}.", a.text()),
+        [a, b] => format!("Function '{name}' cannot be applied to {} and {}.", a.text(), b.text()),
+        _ => format!("Function '{name}' cannot be applied to these arguments."),
+    }
+}
+
 pub struct Graph {
     pub names: Names,
     pub defs: Vec<Def>,
@@ -204,6 +222,7 @@ pub struct Graph {
     pub step: usize,
     pub around: usize,
     pub waits: Option<crate::run::Waits>,
+    pub climbed: Option<crate::climb::Climbed>,
     pub known: HashMap<(u32, Vec<u64>), Val>,
     pub known_for: u64,
     pub acting: bool,
@@ -242,7 +261,7 @@ impl Graph {
             draw_places: 0, own: vec![], functions: HashSet::new(), lost: HashSet::new(), defined: HashSet::new(), twice: HashSet::new(), columns: HashSet::new(), own_cells: HashMap::new(), fits: HashMap::new(), recursive: HashSet::new(), started: HashSet::new(), starts: vec![], kinds_changed: 0, said: vec![], ticker: None, min_step: None, dt: 0, index: 1, role: Role::Plain, graph: json["graph"].clone(), options: Json::Null, degrees: json["graph"]["degreeMode"] == true && json["graph"]["complex"] != true, viewport,
             size, shown: vec![], kept: HashMap::new(), slowly: HashMap::new(), live: false, tasks: HashMap::new(), busy: HashSet::new(), drawn: HashMap::new(), more: 0.0,
             now: 1, count: 0, reader: 0, reading: vec![], failed: None, slots: Vec::with_capacity(1 << 14), base: 0, ix: 0, loop_key: 0, plain: false, seed: 0, draws: 0,
-            depth: 0, too_deep: false, step: crate::run::STEP, around: 0, waits: None, known: HashMap::new(), known_for: 0,
+            depth: 0, too_deep: false, step: crate::run::STEP, around: 0, waits: None, climbed: None, known: HashMap::new(), known_for: 0,
             acting: false, drawn_slots: vec![], watch: false, slow: 0.0, compiling: 0.0 };
         for b in json["randomSeed"].as_str().unwrap_or("").bytes() {
             g.seed = (g.seed ^ b as u64).wrapping_mul(0x100000001B3);
@@ -876,11 +895,18 @@ impl Graph {
         self.hangs_on(f, f)
     }
 
+    /// the kinds f is being compiled for, if it is
+    pub fn open_with(&self, f: Name, replaced: &[Name]) -> Option<&[Ty]> {
+        self.open.iter().find(|o| o.key.0 == f && o.key.2 == replaced).map(|o| &o.key.1[..])
+    }
     /// The code of function f for arguments of these kinds. `replaced`: names a `with` around the call replaces, their kinds behind the others.
     ///
     /// A function that calls itself is compiled in rounds. In the first, the branches with such a call are left out: the others say what
     /// kind it gives (as in Desmos, which wants a base case). The next round takes that for granted and must come to the same.
     pub fn instance(&mut self, f: Name, params: &[Name], kinds: &[Ty], replaced: &[Name]) -> Result<(u32, Ty), Error> {
+        if let Some(text) = self.open_with(f, replaced).and_then(|own| other_kind(own, kinds)) {
+            return wrong(text);
+        }
         let key = (f, kinds.to_vec(), replaced.to_vec(), self.kinds_below(f));
         if let Some(&i) = self.instances.get(&key) {
             return Ok(i);
@@ -897,6 +923,15 @@ impl Graph {
             return wrong(NOT_YET);
         }
         let (ast, _) = self.formula(f)?;
+        // (the copies that are only checked stand around it)
+        if self.open.iter().all(|o| self.names.list[o.key.0 as usize].ends_with(' ')) && kinds.iter().any(|k| *k != Ty::Num) && self.calls_itself(f) {
+            // the definition itself is wrong: whoever calls it hears that
+            if let Err(e) = self.instance(f, params, &vec![Ty::Num; kinds.len()], replaced) {
+                if e.text.starts_with(OTHER_KIND) {
+                    return Err(e);
+                }
+            }
+        }
         let with_kinds: Vec<(Name, Ty)> = params.iter().chain(replaced).copied().zip(kinds.iter().copied()).collect();
         let again = self.calls_itself(f);
         let role = std::mem::replace(&mut self.role, Role::Plain);
@@ -925,20 +960,24 @@ impl Graph {
             }
             match (wrong_kind, guess) {
                 (None, _) => break round,
+                (Some(ty), Some(g)) if ty.is_list() && !g.is_list() && ty.element() == g => break wrong(PER_ELEMENT),
                 // [] may turn out to be a list of anything
                 (Some(ty), None | Some(Ty::Empty)) if guess != Some(ty) => self.open[at].guess = Some(ty),
                 _ => break wrong(NOT_YET),
             }
         };
-        self.open.pop();
+        let guess = self.open.pop().and_then(|o| o.guess);
         self.role = role;
         let done = match done {
             Err(e) if e.text == NOT_YET && self.unsolved.len() == asked && !self.names.list[f as usize].contains(' ') => wrong(self.endless_text(f)),
+            Err(e) if e.text == PER_ELEMENT && self.open.iter().all(|o| self.names.list[o.key.0 as usize].ends_with(' ')) && guess.is_some_and(|t| !t.is_list()) => wrong(no_use(&self.shown_name(f), kinds)),
             done => done,
         };
         let (mut code, ty) = done?;
+        let (last, climb) = if again { crate::climb::way_of(self, f, params, &ast) } else { (false, None) };
         if let Some(c) = Rc::get_mut(&mut code) {
             c.again = again;
+            (c.last, c.climb) = (last, climb.filter(|w| replaced.is_empty() && kinds[w.place] == Ty::Num));
         }
         self.codes[place as usize] = code;
         // a function further out is still in its first round: this one is compiled again in the next

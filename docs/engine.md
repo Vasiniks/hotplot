@@ -113,6 +113,9 @@ With the list there (`run`, `shot --panel`, `bench --panel`) also these. Places 
 (more is undefined), a `with` around the call counts inside, too, and what the function gave for the same numbers is remembered. A list that
 decides whether it ends is worked out element by element. In curves and areas they are written out where it is known how deep they go; then
 the graphics card can take them too.
+A function that begins at given numbers and goes on from the ones before (`f(n)={n=0:1,n f(n-1)}`, `f(0)=0`, `f(1)=1`, `f(n)=f(n-1)+f(n-2)`) is a sequence and has no such end: from 10,000 on it is counted up
+from where it begins (`climb.rs`; Desmos does the same, with the same conditions: `n=` a number, as many beginnings as the longest step, a call of itself in every other branch, not only as the last thing it does).
+Here it ends at 10 million.
 
 **Areas and equations in x and y** (also in r and θ, lists of them, with conditions and the graph's own functions) are worked out by the graphics card in a
 window and in a page: the formula becomes a program of the card, and values that change go in as numbers, so a moving slider makes no new program.
@@ -171,6 +174,7 @@ doesn't list (`hotplot`'s hidden functions), statistics and chances (`quantile`,
 | `extra.rs`, `colour.rs` | the functions Desmos doesn't list, integrals; `okhsv` and the like |
 | `play.rs` | actions, ticks, clicks, scripts, and the comparison with a run recorded in Desmos |
 | `frame.rs` | what is on the screen, and what a click meets |
+| `climb.rs` | sequences: functions that call themselves with `n-1`, counted up from their beginning |
 | `curves.rs` | lines and areas given by formulas |
 | `flat.rs`, `crew.rs` | their formulas as one list of small steps, worked out for many places at once; the threads that do it |
 | `tiles.rs` | areas and equations in x and y in tiles of 64 pixels, which stay when the paper moves |
