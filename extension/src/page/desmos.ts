@@ -1,6 +1,6 @@
 // The Desmos calculator of the page.
 import type { Graph } from '../shared/graph.ts';
-import { byId, equal, merged } from '../shared/graph.ts';
+import { byId, equal, merged, own } from '../shared/graph.ts';
 import type { Shown } from '../shared/protocol.ts';
 import { digits, listed } from '../shared/show.ts';
 
@@ -36,6 +36,9 @@ export class Desmos {
 
   constructor(calc: Calculator) { this.calc = calc; }
 
+  /** Desmos can throw its calculator away and make another: the old one knows no graph any more */
+  alive() { return window.Calc === this.calc && !!this.calc.graphpaperBounds; }
+
   state(): Graph { return this.calc.getState(); }
   selected() { return this.calc.selectedExpressionId ?? null; }
 
@@ -62,7 +65,7 @@ export class Desmos {
 
   /** a few formulas or colours: without loading the whole graph again */
   private applyFew(running: Graph, program: Graph, changed: string[]) {
-    const now = byId(running), want = byId(program);
+    const now = byId(own(running)), want = byId(program);
     if (changed.length > 20 || changed.includes('ticker') || !equal([...now.keys()], [...want.keys()])) return false;
     const few: object[] = [];
     for (const id of changed) {
@@ -153,3 +156,9 @@ export function press(e: Element | null) {
   const r = e.getBoundingClientRect(), at = { bubbles: true, cancelable: true, view: window, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2, button: 0, detail: 1 };
   for (const t of PRESS) e.dispatchEvent(t.startsWith('p') ? new PointerEvent(t, { ...at, pointerId: 1, isPrimary: true, pointerType: 'mouse' }) : new MouseEvent(t, at));
 }
+
+/** DesModder's text mode, known by what is on the page */
+export const otherText = {
+  on: () => !!document.querySelector('.dsm-in-text-mode'),
+  close: () => press(document.querySelector('.dsm-text-mode-toggle')),
+};

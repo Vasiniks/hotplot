@@ -27,7 +27,7 @@ export async function start({ width = 1440, height = 900 } = {}) {
   });
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   const page = context.pages()[0] ?? await context.newPage(), log = [];
-  page.on('pageerror', e => log.push(`page error: ${e.message}`));
+  page.on('pageerror', e => log.push(`page error: ${e.message}${(e.stack ?? '').split('\n').slice(1, 4).join('')}`));
   page.on('console', m => { if ((m.type() === 'error' || process.env.LOUD) && /extension:|hotplot/i.test(m.text() + m.location().url)) log.push(`console: ${m.text()} (${m.location().url})`); });
   const open = async (path = '/calculator') => {
     await page.goto(`https://www.desmos.com${path}`, { timeout: 60000 });

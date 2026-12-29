@@ -1,8 +1,8 @@
 // On desmos.com/calculator, in the page's own world: the two buttons, the frames they open, and the graph that goes between them.
 import type { Graph } from '../shared/graph.ts';
-import { merged } from '../shared/graph.ts';
+import { merged, own } from '../shared/graph.ts';
 import type { FromEditor, FromEngine, ToEditor, ToEngine } from '../shared/protocol.ts';
-import { Desmos, press, PRESS } from './desmos.ts';
+import { Desmos, otherText, press, PRESS } from './desmos.ts';
 import { Frame } from './frame.ts';
 
 const SHARE = 'hotplot:width', LEAST = 280, PATIENCE = 5000;
@@ -20,7 +20,7 @@ const element = (tag: string, name: string) => Object.assign(document.createElem
 class Page {
   private editor: Frame<ToEditor, FromEditor> | null = null;
   private engine: Frame<ToEngine, FromEngine> | null = null;
-  private codeButton = button('Code', 'Write this graph as code', () => this.code());
+  private codeButton = button('Code', 'Write this graph as code', () => void this.code());
   private engineButton = button('Engine', 'Run this graph in the Hotplot engine', () => void this.run());
   private code_ = element('div', 'hotplot-code');
   private over = element('div', 'hotplot-engine');
@@ -39,35 +39,63 @@ class Page {
   private readonly base: string;
   private readonly desmos: Desmos;
   private readonly home: HTMLElement;
+  private readonly bar = element('div', 'hotplot-buttons');
+  private readonly gone = new AbortController();
 
   constructor(base: string, desmos: Desmos, home: HTMLElement, header: Element) {
     this.base = base; this.desmos = desmos; this.home = home;
-    const bar = element('div', 'hotplot-buttons');
-    bar.append(this.codeButton, this.engineButton);
-    header.append(bar);
+    const { signal } = this.gone;
+    this.bar.append(this.codeButton, this.engineButton);
+    header.append(this.bar);
     document.body.append(this.room);
     this.width(Number(localStorage.getItem(SHARE)) || 0.42);
     this.drag();
     desmos.listen(() => this.edited(), () => { this.fresh = true; this.opened(); });
     desmos.onSelect(id => this.editor?.say({ type: 'selected', id }));
-    (window as unknown as { navigation?: EventTarget }).navigation?.addEventListener('currententrychange', () => this.moved());
-    addEventListener('resize', () => this.width(this.share));
+    (window as unknown as { navigation?: EventTarget }).navigation?.addEventListener('currententrychange', () => this.moved(), { signal });
+    addEventListener('resize', () => this.width(this.share), { signal });
+    // two programs that write one graph would undo each other's work
+    document.addEventListener('click', () => setTimeout(() => {
+      if (!this.editor || !otherText.on()) return;
+      void this.code();
+      this.note('DesModder’s text mode is open, so the code was closed. Your program is kept.');
+    }, 100), { capture: true, signal });
     // what is saved is what the engine shows
     for (const t of PRESS) document.addEventListener(t, e => {
       const on = this.engine && e.isTrusted && (e.target as Element).closest?.('.dcg-action-save, .dcg-action-share');
       if (!on) return;
       e.preventDefault(); e.stopImmediatePropagation();
       if (t === 'click') void this.bring().then(() => press(on));
-    }, true);
+    }, { capture: true, signal });
     document.addEventListener('keydown', e => {
       if (!this.engine || !e.isTrusted || e.key !== 's' || !(e.ctrlKey || e.metaKey)) return;
       e.preventDefault(); e.stopImmediatePropagation();
       void this.save();
-    }, true);
+    }, { capture: true, signal });
+  }
+
+  /** can it go on here? */
+  works() { return this.bar.isConnected && this.desmos.alive(); }
+
+  /** takes everything away; tells whether the code was open */
+  leave() {
+    const open = !!this.editor;
+    this.gone.abort();
+    this.editor?.remove(); this.editor = null;
+    if (this.engine) this.shut();
+    clearTimeout(this.editing); clearTimeout(this.valuesDue);
+    this.bar.remove(); this.room.remove();
+    this.all.classList.remove('hotplot-coding', 'hotplot-running');
+    return open;
   }
 
   // ---- the code
-  private code() {
+  async code() {
+    if (!this.editor && otherText.on()) {
+      otherText.close();
+      for (let n = 0; n < 20 && otherText.on(); n++) await new Promise(done => setTimeout(done, 50));
+      if (otherText.on()) return this.note('Close DesModder’s text mode first: both would write the same graph.');
+    }
     this.desmos.keeping(() => {
       if (this.editor) {
         this.editor.remove(); this.editor = null;
@@ -94,7 +122,7 @@ class Page {
     else if (m.type === 'run') this.desmos.run(m.latex);
     else if (m.type === 'engine') void this.run();
     else if (m.type === 'save') void this.save();
-    else this.code();
+    else void this.code();
   }
 
   private async apply(m: FromEditor & { type: 'apply' }) {
@@ -102,13 +130,13 @@ class Page {
       if (this.engine) {
         const next = merged(await this.ask(), m.graph, m.changed === 'all' ? 'all' : new Set(m.changed));
         this.engine.say({ type: 'load', graph: this.last = next });
-        this.editor?.say({ type: 'applied', turn: m.turn, graph: next });
+        this.editor?.say({ type: 'applied', turn: m.turn, graph: own(next) });
       } else {
         this.desmos.apply(m.graph, m.changed);
-        this.editor?.say({ type: 'applied', turn: m.turn, graph: this.desmos.state() });
+        this.editor?.say({ type: 'applied', turn: m.turn, graph: own(this.desmos.state()) });
       }
     } catch (e) {
-      this.editor?.say({ type: 'applied', turn: m.turn, graph: this.last ?? this.desmos.state(), error: String((e as Error)?.message ?? e) });
+      this.editor?.say({ type: 'applied', turn: m.turn, graph: own(this.last ?? this.desmos.state()), error: String((e as Error)?.message ?? e) });
     }
   }
 
@@ -116,7 +144,7 @@ class Page {
   private edited() {
     if (!this.editor) return;
     clearTimeout(this.editing);
-    this.editing = window.setTimeout(() => { if (!this.engine) this.editor?.say({ type: 'edited', graph: this.desmos.state(), selected: this.desmos.selected() }); }, 400);
+    this.editing = window.setTimeout(() => { if (!this.engine) this.editor?.say({ type: 'edited', graph: own(this.desmos.state()), selected: this.desmos.selected() }); }, 400);
   }
 
   private opened() {
@@ -124,7 +152,7 @@ class Page {
     const graph = this.engine && this.fresh ? this.desmos.sleep() : this.last ?? this.desmos.state();
     if (this.engine && this.fresh) this.engine.say({ type: 'load', graph: this.last = graph });
     this.fresh = false;
-    this.editor?.say({ type: 'opened', key: this.key, title: document.title.split(' | ')[0]!, graph, engine: !!this.engine });
+    this.editor?.say({ type: 'opened', key: this.key, title: document.title.split(' | ')[0]!, graph: own(graph), engine: !!this.engine });
   }
 
   private moved() {
@@ -200,7 +228,7 @@ class Page {
 
   private fromEngine(m: FromEngine) {
     if (m.type === 'state') { this.last = m.graph; this.asked.get(m.turn)?.done(m.graph); this.asked.delete(m.turn); }
-    else if (m.type === 'edited') { this.last = m.graph; this.editor?.say({ type: 'edited', graph: m.graph, selected: null }); }
+    else if (m.type === 'edited') { this.last = m.graph; this.editor?.say({ type: 'edited', graph: own(m.graph), selected: null }); }
     else if (m.type === 'save') void this.save();
     else if (m.type === 'stats') this.editor?.say({ type: 'engine', on: true, stats: `${m.tick.toFixed(m.tick < 1 ? 2 : 1)} ms per tick` });
     else if (m.type === 'started') { this.engineButton.disabled = false; this.all.classList.add('hotplot-running'); }
@@ -255,9 +283,14 @@ const address = () => location.pathname.split('/')[2] || 'new';
 async function begin() {
   const base = document.documentElement.dataset.hotplot;
   if (!base) return;
-  const calc = await found(() => window.Calc?.controller && window.Calc);
-  const home = await found(() => document.getElementById('graph-container'));
-  const header = await found(() => document.querySelector('.dcg-header .align-left-container'));
-  new Page(base, new Desmos(calc), home, header);
+  for (let coding = false;;) {
+    const calc = await found(() => window.Calc?.controller && window.Calc.graphpaperBounds && window.Calc);
+    const home = await found(() => document.getElementById('graph-container'));
+    const header = await found(() => document.querySelector('.dcg-header .align-left-container'));
+    const page = new Page(base, new Desmos(calc), home, header);
+    if (coding) void page.code();
+    await found(() => !page.works());
+    coding = page.leave();
+  }
 }
 void begin();
