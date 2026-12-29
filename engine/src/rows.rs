@@ -543,7 +543,8 @@ impl Row<'_, '_> {
         let size = self.z(MATHS, 26.4);
         let at = self.pen.hits.len();
         let [high, _] = self.field("latex", &latex, size, BLACK, left, 16.0, end - left, hit, "Expression");
-        let main = high.max(size + 4.0) + 24.0;
+        let cut = maths::cut;
+        let main = high.max(cut(size) + 2.0 * cut(2.0)) + 2.0 * cut(12.0);
         self.pen.hits[at].at[3] = main;
         let b = 1.0 + main;
         let blank = self.json()["latex"].as_str().unwrap_or("").trim().is_empty();
@@ -779,7 +780,7 @@ impl Row<'_, '_> {
                 let (y, h) = (middle - fields[k] / 2.0, fields[k]);
                 let w = small(&mut self.pen, self.ui, at, &typed(key), "", SMALL, to, y, 37.0, h, says);
                 if bad.contains(&key) {
-                    self.pen.rect([to + 1.0, y + h - 2.0, w - 2.0, 2.0], WRONG);
+                    self.pen.rect([to + 1.0, y + h - 2.0, w - 2.0, maths::line(2.0)], WRONG);
                 }
                 to += w;
             }
@@ -794,16 +795,19 @@ impl Row<'_, '_> {
         let (min, max) = (show(s.from, "min"), show(s.to, "max"));
         let (low, high) = (self.pen.limit(&min, self.z(12.8, 24.0), ink(0.6)), self.pen.limit(&max, self.z(12.8, 24.0), ink(0.6)));
         // as high as the higher of them
-        let tall = low.height.max(high.height).max(22.0);
+        let tall = low.height.max(high.height).max(maths::cut(22.0));
         let top = b;
-        let b = (top + (tall - 22.0) / 2.0).round();
+        let b = top + (tall - 22.0) / 2.0;
         let right = self.w - 2.0;
+        // the ends stand in a line of letters of 16, whose height is a whole number of pixels
+        let up = { let s = maths::SCREEN.get(); (0.90527 * 16.0 * s).round() / s };
+        let place = |h: f32| top + (tall - h) / 2.0 + if h < 19.7 { up / 2.0 - h / 4.0 - 2.66 } else { -1.0 };
         let wide = (low.end + 12.0).max(26.0);
-        self.pen.put(&low, x + 38.0 + (wide - low.end + 4.0) / 2.0, top + (tall - low.height) / 2.0);
+        self.pen.put(&low, x + 38.0 + (wide - low.end + 4.0) / 2.0, place(low.height));
         self.pen.hit([x + 38.0, b - 8.5, wide, 39.0], Act::Limits(id.clone()), format!("Edit \"{name}\" Limits"));
         let from = x + 38.0 + wide + 7.0;
         let wide = (high.end + 12.0).max(26.0);
-        self.pen.put(&high, right - wide + (wide - high.end - 4.0) / 2.0, top + (tall - high.height) / 2.0);
+        self.pen.put(&high, right - wide + (wide - high.end - 4.0) / 2.0, place(high.height));
         self.pen.hit([right - wide, b - 8.5, wide, 39.0], Act::Limits(id.clone()), format!("Slider Maximum: {max}"));
         let to = right - wide - 7.0;
         let long = to - from;
@@ -1047,7 +1051,7 @@ pub fn small(pen: &mut Pen, ui: &mut Ui, place: Place, latex: &str, or: &str, si
         pen.maths(or, 14.44, ink(0.47), x + 2.0, y + 2.8);
     }
     field(pen, ui, place, latex, size, BLACK, x + 1.0 + 2.0 * air, y + 1.0 + air, 1e6, [x, y, wide, high], name);
-    pen.rect([x + air, y + high - if focused { 2.0 } else { 1.0 + air }, wide - 2.0 * air, if focused { 2.0 } else { 1.0 }], if focused { BLUE } else { ink(0.2) });
+    pen.rect([x + air, y + high - if focused { 2.0 } else { 1.0 + air }, wide - 2.0 * air, maths::line(if focused { 2.0 } else { 1.0 })], if focused { BLUE } else { ink(0.2) });
     wide
 }
 
@@ -1333,23 +1337,27 @@ pub fn trouble(g: &mut Graph, i: usize, used: &mut Vec<(u32, bool)>) -> Option<T
 }
 /// "add slider: a b all": a slider for every name that nothing defines
 pub fn offer(pen: &mut Pen, ui: &Ui, id: &Id, x: f32, y: f32, names: &[String], c: Color) {
-    pen.line("add slider:", 12.8, c, x, y + 7.0, 15.0);
-    let mut at = x + 64.06;
+    // (in the row of the ticker all of it is a little smaller)
+    let by = if id.is_empty() { 0.95 } else { 1.0 };
+    pen.line("add slider:", 12.8 * by, c, x, y + 7.0 + if id.is_empty() { 0.5 } else { 0.0 }, 15.0 * by);
+    let mut at = x + 61.06 * by + 3.06;
+    // letters of 24 between two lines
+    let tall = 24.0 + 2.0 * maths::thin();
     let one = names.len() == 1;
     for n in names.iter().take(4) {
-        let (tw, th) = pen.measure(n, 15.64);
+        let (tw, th) = pen.measure(n, 15.64 * by);
         let w = (tw + 10.0).max(35.0);
         let act = Act::AddSlider(id.clone(), Some(n.as_str().into()));
         let over = ui.hover.as_ref() == Some(&act);
-        let r = [at, y + 1.5, w, 26.0];
+        let r = [at, y + 1.5, w, tall];
         if one { pen.blue_button(r, over) } else { pen.button(r, over) }
-        pen.maths(n, 15.64, if one { WHITE } else { BLACK }, at + (w - tw) / 2.0, y + 1.5 + (26.0 - th) / 2.0);
+        pen.maths(n, 15.64 * by, if one { WHITE } else { BLACK }, at + (w - tw) / 2.0, y + 1.5 + (tall - th) / 2.0);
         pen.hit(r, act, n.as_str());
         at += w + 3.0;
     }
     if !one {
         let act = Act::AddSlider(id.clone(), None);
-        let r = [at, y + 1.5, 35.0, 26.0];
+        let r = [at, y + 1.5, 35.0, tall];
         pen.blue_button(r, ui.hover.as_ref() == Some(&act));
         let w = pen.g.width(Face::Upright, "all", 13.6);
         pen.text(Face::Upright, "all", 13.6, WHITE, at + (35.0 - w) / 2.0, y + 1.5 + 17.5);

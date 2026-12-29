@@ -140,6 +140,13 @@ icons! {
     Contrast ("contrast") "s8 O45 45.5 38|f M45 18 C63 18 72 32 72 45.5 C72 59 63 73 45 73 Z"
 }
 
+impl Icon {
+    /// it stands in a line of letters in Desmos
+    pub fn in_a_line(self) -> bool {
+        use Icon::*;
+        matches!(self, Play | Pause | LoopBothWays | LoopOneWay | PlayOnce | PlayOn | Plus | Minus | Gear | FoldAway | FoldDown | Undo | Redo | Folder | Metronome | Question | Warning | Wrench | ZoomIn | Points | CaretUp | CaretDown)
+    }
+}
 pub type Drawn = ([f32; 2], [u32; 2], Vec<u8>);
 
 /// a sign in white on nothing; its square of `s` pixels begins at 0, 0

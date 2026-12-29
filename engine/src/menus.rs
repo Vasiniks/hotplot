@@ -39,6 +39,8 @@ pub fn swing(ms: f64) -> f32 {
 pub struct Ticker {
     wide: [f32; 2],
     high: [f32; 2],
+    /// how much is around each of them
+    around: [f32; 2],
     below: bool,
     /// a line with buttons for sliders
     offers: bool,
@@ -52,12 +54,17 @@ impl Ticker {
         let (act, step) = (typed(ui, doc, "handlerLatex"), typed(ui, doc, "minStepLatex"));
         let act = pen.still_with(&act, 16.6, BLACK, most - 22.0, &Place::new("", "expressions/ticker/handlerLatex").words());
         let step = pen.measure(&step, 16.6);
+        // (a red line below one takes the place of a thinner one and some air)
+        let around = [ui.ticker.wrong.is_some(), ui.ticker.step].map(|wrong| if wrong { crate::maths::line(2.0) } else { 1.0 + crate::maths::thin() });
         let wide = [(act.end + 22.0).clamp(75.0, most), (step.0 + 4.0).max(30.0)];
-        Ticker { wide, high: [act.height + 3.0, step.1 + 3.0], below: RUN + wide[0] + 6.0 + 88.36 + wide[1] > w - 36.0, offers: !ui.ticker.names.is_empty() }
+        Ticker { around, wide, high: [act.height + 3.0, step.1 + 3.0], below: RUN + wide[0] + 6.0 + 88.36 + wide[1] > w - 36.0, offers: !ui.ticker.names.is_empty() }
     }
     pub fn high(&self) -> f32 {
-        let fields = if self.below { self.high[0] + self.high[1] + 21.0 } else { self.high[0].max(self.high[1]) + 19.0 };
-        fields + if self.offers { 34.0 } else { 0.0 }
+        // the lines around the fields, below the row and around the buttons are as wide as the screen lets them be
+        let (thin, cut) = (crate::maths::thin(), crate::maths::cut);
+        let each = [self.high[0] + self.around[0], self.high[1] + self.around[1]];
+        let fields = if self.below { each[0] + each[1] + 1.0 } else { each[0].max(each[1]) };
+        fields + cut(16.0) + thin + if self.offers { cut(24.0) + 2.0 * thin + cut(8.0) } else { 0.0 }
     }
 }
 /// what a field of the ticker holds, also while it is typed
@@ -93,7 +100,7 @@ pub fn ticker(pen: &mut Pen, ui: &mut Ui, doc: &Doc, y: f32, w: f32) {
     let label = grey(102);
     let act = t["handlerLatex"].as_str().unwrap_or("").to_string();
     let step = t["minStepLatex"].as_str().unwrap_or("").to_string();
-    let line = |pen: &mut Pen, x: f32, y: f32, w: f32, on: bool, wrong: bool| pen.rect([x, y - 1.0, w, if on || wrong { 2.0 } else { 1.0 }], if wrong { rgb(225, 88, 85) } else if on { BLUE } else { ink(0.2) });
+    let line = |pen: &mut Pen, x: f32, y: f32, w: f32, on: bool, wrong: bool| pen.rect([x, y - 1.0, w, crate::maths::line(if on || wrong { 2.0 } else { 1.0 })], if wrong { rgb(225, 88, 85) } else if on { BLUE } else { ink(0.2) });
     // all on a line have their middles at one height
     let ([w1, w2], [h1, h2]) = (size.wide, size.high);
     let m1 = y + 9.0 + if size.below { h1 } else { h1.max(h2) } / 2.0;
@@ -106,7 +113,7 @@ pub fn ticker(pen: &mut Pen, ui: &mut Ui, doc: &Doc, y: f32, w: f32) {
         pen.icon(Icon::Warning, 14.0, RUN + w1 - 5.75, m1 - 2.33, rgb(230, 107, 60));
         pen.hit([RUN + w1 - 14.0, m1 - 10.33, 16.5, 17.5], Act::Wrong("".into(), t.as_str().into()), "Error");
     }
-    if !says.names.is_empty() { crate::rows::offer(pen, ui, &"".into(), 44.0, y + high - 38.0, &says.names, label) }
+    if !says.names.is_empty() { crate::rows::offer(pen, ui, &"".into(), 44.0, y + high - 12.0 - 24.0 - 2.0 * crate::maths::thin(), &says.names, label) }
     pen.line("every", SMALL, label, x, m2 - 10.5, 17.0);
     let x = x + 42.17;
     let at = Place::new("", "expressions/ticker/minStepLatex");

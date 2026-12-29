@@ -313,7 +313,7 @@ impl Panel {
     /// where the rows begin, in pixels of the graph
     fn top(&self, doc: &Doc) -> f32 {
         let y = if self.below(self.window, self.s as f64) { (self.window.1 as f64 * 0.42).round() as f32 / self.s + 1.0 } else { 0.0 };
-        y + HEAD + if ticker(doc) { self.ticker } else { 0.0 } + if self.ui.search.is_some() { SEARCH } else { 0.0 } - 1.0
+        y + maths::cut(HEAD) + if ticker(doc) { self.ticker } else { 0.0 } + if self.ui.search.is_some() { SEARCH } else { 0.0 } - maths::cut(1.0)
     }
     fn space(&self, doc: &Doc) -> f32 {
         let keys = if self.ui.keys() { keypad::HIGH * self.s } else { 0.0 };
@@ -564,7 +564,7 @@ impl Panel {
             let id: Id = doc.id(i).as_str().into();
             let mut row = Row { pen: Pen::new(&mut self.glyphs), g, doc, ui: &mut self.ui, i, id, w, used: vec![], zoom: false };
             let more = maths::thin() - 1.0;
-            height = row.write() + 2.0 * more;
+            height = row.write() + 2.0 * more + 1.0 - maths::cut(1.0) + maths::cut(6.0) - 6.0;
             used = std::mem::take(&mut row.used);
             hits = row.pen.draw_at(s, part + more * s, &mut corners);
         }
@@ -830,7 +830,7 @@ impl Panel {
         let (undo, redo) = doc.can();
         let middle = if ui.edit { 102.0 + (w - 184.0) / 2.0 } else { let more = (below as u8 + ui.random as u8) as f32 * 19.0; 47.0 + (w - 129.0) / 2.0 + more };
         for (x, icon, act, name, can) in [(middle - 19.0, Icon::Undo, Act::Undo, "Undo", undo), (middle + 19.0, Icon::Redo, Act::Redo, "Redo", redo)] {
-            pen.icon(icon, 21.12, x, y0 + 22.5, ink(if !can { 0.18 } else if over(ui, &act) { 0.9 } else { 0.6 }));
+            pen.icon(icon, 21.12, x, y0 + 22.2, ink(if !can { 0.18 } else if over(ui, &act) { 0.9 } else { 0.6 }));
             pen.hit([x - 20.0, y0 + 4.0, 40.0, 40.0], act, name);
             if can { pen.tip(name) } else { pen.hits.last_mut().unwrap().cursor = Cursor::Plain }
         }

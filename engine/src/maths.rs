@@ -29,10 +29,18 @@ impl Drop for Screen {
         SCREEN.set(1.0);
     }
 }
-/// how wide a line of one pixel is: whole pixels of the screen, never more than asked for
-pub fn thin() -> f32 {
+/// a length as a browser counts it: in 64ths of a pixel of the screen, the rest is cut off
+pub fn cut(v: f32) -> f32 {
+    let s = SCREEN.get() * 64.0;
+    (v * s + 0.01).floor() / s
+}
+/// how wide a line of so many pixels is: whole pixels of the screen, never more than asked for
+pub fn line(w: f32) -> f32 {
     let s = SCREEN.get();
-    s.floor().max(1.0) / s
+    (w * s).floor().max(1.0) / s
+}
+pub fn thin() -> f32 {
+    line(1.0)
 }
 
 type U = i32;

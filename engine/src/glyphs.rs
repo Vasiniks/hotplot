@@ -469,7 +469,9 @@ impl Glyphs {
                     // in Desmos signs are the letters of a font that goes up 15/16 of its size: a browser puts the foot of a line on a whole pixel, and across to a quarter of one
                     let size = size * s;
                     let (up, down) = ((0.9375 * size).round(), (0.0625 * size).round());
-                    let foot = (my - size / 2.0 + ((size - up - down) / 2.0).floor() + up).round();
+                    // (one that stands alone has a line as high as its size around it, which begins at a whole pixel above; the others stand in a line of letters)
+                    let above = (size - up - down) / 2.0;
+                    let foot = (my - size / 2.0 + if icon.in_a_line() { above } else { above.floor() } + up + 0.001).round();
                     let ((px, right), (py, lower)) = (quarter(mx - size / 2.0), quarter(foot - 0.9375 * size));
                     (Key { font: ICONS, glyph: icon as u16, size: (size * 4.0).round() as u16, part: 2 + (right + 4 * lower) as u8, tall: 64 }, px, py)
                 }
