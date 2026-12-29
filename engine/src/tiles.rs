@@ -305,9 +305,9 @@ fn settle(f: &mut Values, n: usize, all: &mut [Crossing]) {
             if step == 1 && x.abs() <= c.whole * 0.02 && x.abs() <= c.least * 0.25 && c.whole.is_finite() {
                 c.open = false;
             } else if step == 6 {
-                // the nearer both sides, the steeper a jump
-                let steep = (c.within[0].1 - c.within[1].1).abs() / (c.within[1].0 - c.within[0].0);
-                c.jumps = !(steep <= c.whole * 8.0) || !c.whole.is_finite();
+                // the nearer both sides, the steeper a jump; but at a corner they come so near that all between them is rounding
+                let off = (c.within[0].1 - c.within[1].1).abs();
+                c.jumps = !(off <= c.whole * (8.0 * (c.within[1].0 - c.within[0].0)).max(1e-3)) || !c.whole.is_finite();
             }
             c.at = guess(c.within);
         }
