@@ -459,6 +459,7 @@ fn tokens(s: &str, names: &mut Names) -> Result<Vec<Tok>, Error> {
                     }
                 }
                 match w.as_str() {
+                    "ldots" => out.push(Tok::Sign("...")),
                     "left" | "right" => {
                         // the bracket itself says enough, but for |
                         while i < c.len() && c[i] == ' ' {
@@ -770,6 +771,21 @@ impl Parser<'_> {
     fn at_binding(&self, i: usize) -> bool {
         matches!(self.t[i], Tok::Name(_)) && self.t.get(i + 1) == Some(&Tok::Sign("="))
     }
+    /// e, pi or tau here, which nothing else can be called
+    fn constant(&self, i: usize) -> Option<&'static str> {
+        match &self.t[i] {
+            Tok::Name(n) if self.names.list[*n as usize] == "e" => Some("e"),
+            Tok::Word(w) if w == "pi" => Some("π"),
+            Tok::Word(w) if w == "tau" => Some("τ"),
+            _ => None,
+        }
+    }
+    fn no_constant(&self) -> R<()> {
+        match self.constant(self.i).filter(|_| self.t.get(self.i + 1) == Some(&Tok::Sign("="))) {
+            Some(c) => wrong(format!("Substituting for '{c}' is not allowed.")),
+            None => Ok(()),
+        }
+    }
     /// a value with any `for` / `with` behind it
     fn full(&mut self) -> R<Ast> {
         let mut a = self.sum()?;
@@ -803,6 +819,7 @@ impl Parser<'_> {
             const FORM: &str = "'with' must be followed by one or more variable definitions.";
             let mut binds: Vec<(Name, Ast)> = vec![];
             loop {
+                self.no_constant()?;
                 if !self.at_binding(self.i) {
                     return wrong(FORM);
                 }
@@ -831,6 +848,7 @@ impl Parser<'_> {
         let mut wide = None;
         let (mut binds, mut spans): (Vec<(Name, Ast)>, Vec<(Name, Ast, Ast)>) = (vec![], vec![]);
         loop {
+            self.no_constant()?;
             if self.at_binding(self.i) {
                 binds.push(self.binding()?);
                 let n = binds.last().unwrap().0;
@@ -1182,6 +1200,7 @@ impl Parser<'_> {
                 }
             }
         })?;
+        sides.iter_mut().for_each(join_range);
         match sides.len() {
             1 => Ok(Ast::At(a.into(), sides.pop().unwrap())),
             2 => {
@@ -1279,6 +1298,9 @@ impl Parser<'_> {
             if self.at("}") {
                 return wrong(bounds);
             }
+            if let Some(c) = self.constant(self.i) {
+                return wrong(format!("You can't use '{c}' as an index because it's already defined."));
+            }
             let Tok::Name(n) = *self.peek() else { return wrong(format!("Lower bound of a {what} must set a variable equal to a number. Try n=1.")) };
             self.i += 1;
             if !self.take("=") || self.at("}") {
@@ -1310,6 +1332,9 @@ impl Parser<'_> {
         }
         self.i += 1;
         let Tok::Name(n) = *self.peek() else { return self.unclear() };
+        if let Some(c) = self.constant(self.i) {
+            return wrong(format!("You can't use '{c}' as an integration variable because it's already defined."));
+        }
         self.i += 1;
         if self.at("^") {
             return wrong("Integration variable cannot have a superscript.");
@@ -1340,6 +1365,9 @@ impl Parser<'_> {
                 if s.take(end) {
                     if for_ends && out.len() > 1 && end == ")" {
                         return wrong("Points are written like this: (1, 2).");
+                    }
+                    if end == "]" {
+                        join_range(&mut out);
                     }
                     return Ok(out);
                 }
@@ -1934,4 +1962,20 @@ fn split_any(latex: &str) -> Option<(String, Option<Vec<String>>, &str)> {
     }
     let body = rest.strip_prefix('=')?;
     Some((name, params, body))
+}
+
+/// [1,3,...,9] is [1,3...9]: commas beside the dots mean nothing
+fn join_range(l: &mut Vec<Ast>) {
+    let mut ranges = (0..l.len()).filter(|&i| matches!(l[i], Ast::Range(..)));
+    let (Some(mut i), None) = (ranges.next(), ranges.next()) else { return };
+    let can = |a: &Ast| !matches!(a, Ast::For(..));
+    if matches!(l[i], Ast::Range(None, _)) && i > 0 && can(&l[i - 1]) {
+        let before = l.remove(i - 1);
+        i -= 1;
+        if let Ast::Range(from, _) = &mut l[i] { *from = Some(before.into()) }
+    }
+    if matches!(l[i], Ast::Range(_, None)) && i + 1 < l.len() && can(&l[i + 1]) {
+        let after = l.remove(i + 1);
+        if let Ast::Range(_, to) = &mut l[i] { *to = Some(after.into()) }
+    }
 }

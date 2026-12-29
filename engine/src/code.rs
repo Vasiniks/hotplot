@@ -12,7 +12,7 @@
 //! hangs on a replaced name is compiled again in place (`global`).
 use crate::row::Row;
 use crate::complain::complain;
-use crate::graph::{Graph, Role, NOT_YET, PER_ELEMENT};
+use crate::graph::{no_use, Graph, Role, NOT_YET, OTHER_KIND, PER_ELEMENT};
 use crate::num::{self, Num};
 use crate::parse::{wrong, Ast, Big, Cmp, Error, Fun, Name, Op};
 use crate::value::{Thing, Ty, Val};
@@ -198,6 +198,9 @@ pub struct Code {
     pub again: bool,
     /// ... in more than one place, so that remembering what it gave pays
     pub remember: bool,
+    /// ... always as the last thing it does: then it may do so once more
+    pub last: bool,
+    pub climb: Option<crate::climb::Climb>,
 }
 
 /// a compiled piece: its node, kind, the loops it hangs on (one bit each), and roughly how much work it is
@@ -276,7 +279,7 @@ fn compile_all(g: &mut Graph, ast: &Ast, params: &[(Name, Ty)], replaced: usize)
     let calls = c.nodes.iter().filter(|n| matches!(n, Node::Call(..))).count();
     let loops = c.nodes.iter().any(|n| matches!(n, Node::Map(_) | Node::For(_) | Node::Filter(..) | Node::Big(_)));
     let remember = calls > 1 || calls == 1 && loops;
-    Ok((Rc::new(Code { certain, nodes: c.nodes, tys: c.tys, root: root.id, slots: c.slots, again: false, remember }), root.ty))
+    Ok((Rc::new(Code { certain, nodes: c.nodes, tys: c.tys, root: root.id, slots: c.slots, again: false, remember, last: false, climb: None }), root.ty))
 }
 
 /// a regression as a definition
@@ -625,6 +628,9 @@ impl Compiler<'_> {
             return self.each(&parts, |s, p| Ok(s.over(Node::Extra(k, p.iter().map(|q| q.id).collect()), Ty::Cond, p, 40)));
         }
         let Ast::Compare(values, signs) = a else { return wrong("A piecewise expression must have at least one condition.") };
+        if signs.contains(&Cmp::Eq) && signs.iter().any(|s| *s != Cmp::Eq) {
+            return wrong("Cannot mix inequalities and equations in a chain of comparisons.");
+        }
         let parts = values.iter().map(|v| self.expr(v)).collect::<R<Vec<C>>>()?;
         for two in parts.windows(2) {
             let counts = |c: &C| matches!(c.ty.element(), Ty::Num | Ty::Empty | Ty::Thing(Thing::Angle | Thing::Complex));
@@ -685,6 +691,8 @@ impl Compiler<'_> {
                     self.body = body;
                     not_yet = Some(e);
                 }
+                // for a list of conditions it is asked again, one after the other
+                Err(e) if e.text.starts_with(OTHER_KIND) && conditions.iter().any(|c| c.ty.is_list()) => return wrong(PER_ELEMENT),
                 Err(e) => return Err(e),
             }
         }
@@ -866,13 +874,42 @@ impl Compiler<'_> {
                 y
             });
         }
-        let kinds: Vec<Ty> = values.iter().map(|v| v.ty).collect();
+        let mut kinds: Vec<Ty> = values.iter().map(|v| v.ty).collect();
+        // it calls itself with a list where it has a number: that is one call for each
+        if let Some(own) = self.g.open_with(f, &names) {
+            let lists: Vec<usize> = (0..kinds.len()).filter(|&i| own[i] == Ty::Num && matches!(kinds[i], Ty::Nums | Ty::Empty)).collect();
+            if !lists.is_empty() {
+                lists.iter().for_each(|&i| kinds[i] = Ty::Num);
+                let (code, ty) = self.g.instance(f, &params, &kinds, &names)?;
+                if ty.is_list() {
+                    return wrong(PER_ELEMENT);
+                }
+                for (k, v) in values.iter_mut().enumerate() {
+                    if !lists.contains(&k) {
+                        *v = self.lazy(*v);
+                    }
+                }
+                let parts: Vec<C> = lists.iter().map(|&i| values[i]).collect();
+                return self.each(&parts, |s, p| {
+                    let mut all = values.clone();
+                    lists.iter().zip(p).for_each(|(&i, &c)| all[i] = c);
+                    Ok(s.over(Node::Call(code, all.iter().map(|v| v.id).collect()), ty, &all, 30))
+                });
+            }
+        }
         let (code, ty) = match self.g.instance(f, &params, &kinds, &names) {
             Err(e) if e.text == PER_ELEMENT => {
+                let mut why = e;
                 for i in (0..kinds.len()).filter(|&i| kinds[i].is_list()) {
                     let mut one = kinds.clone();
                     one[i] = one[i].element();
-                    let Ok((code, ty)) = self.g.instance(f, &params, &one, &names) else { continue };
+                    let (code, ty) = match self.g.instance(f, &params, &one, &names) {
+                        Ok(done) => done,
+                        Err(e) => {
+                            if e.text.starts_with(OTHER_KIND) { why = e } else if e.text == no_use(&name, &one) { why.text = no_use(&name, &kinds) }
+                            continue;
+                        }
+                    };
                     if ty.is_list() || ty == Ty::Empty {
                         continue;
                     }
@@ -887,7 +924,7 @@ impl Compiler<'_> {
                         Ok(s.over(Node::Call(code, all.iter().map(|v| v.id).collect()), ty, &all, 30))
                     });
                 }
-                return Err(e);
+                return Err(why);
             }
             done => done?,
         };
@@ -1149,6 +1186,34 @@ impl Compiler<'_> {
 
     // ---------------------------------------------------------------- lists
 
+    /// [1,3...9,11] goes on as it began: [1,3...11]
+    fn longer_range(&mut self, items: &[Ast]) -> R<Option<Vec<Ast>>> {
+        let Some(i) = items.iter().position(|x| matches!(x, Ast::Range(..))) else { return Ok(None) };
+        let (Ast::Range(Some(from), Some(to)), after @ [_, ..]) = (&items[i], &items[i + 1..]) else { return Ok(None) };
+        if after.iter().any(|x| matches!(x, Ast::Range(..))) {
+            return Ok(None);
+        }
+        let mut all = vec![];
+        for x in items[..i].iter().chain([&**from, &**to]).chain(after) {
+            let c = self.expr(x)?;
+            if !storable(c.ty) {
+                return wrong(format!("Cannot store {} in a list.", c.ty.text()));
+            }
+            if c.ty != Ty::Num {
+                return wrong("All elements of a list must have the same type.");
+            }
+            all.push(self.constant(c).map(|n| n.v()));
+        }
+        let Some(k) = all.into_iter().collect::<Option<Vec<f64>>>() else { return Ok(None) };
+        let step = if i > 0 { k[1] - k[0] } else if k[1] < k[0] || k[1] == k[0] && k[2] < k[1] { -1.0 } else { 1.0 };
+        if k[i + 1..].windows(2).any(|w| w[1] - w[0] != step) {
+            return Ok(None);
+        }
+        let mut l = items[..i].to_vec();
+        l.push(Ast::Range(Some(from.clone()), Some(after.last().unwrap().clone().into())));
+        Ok(Some(l))
+    }
+
     fn list(&mut self, items: &[Ast]) -> R<C> {
         // [... for 0<a<1] is one curve
         if items.is_empty() {
@@ -1195,6 +1260,9 @@ impl Compiler<'_> {
             let from = parts[0].id;
             parts.push(to);
             return Ok(self.over(Node::Range(from, second, to.id), Ty::Nums, &parts, 20));
+        }
+        if let Some(l) = self.longer_range(items)? {
+            return self.list(&l);
         }
         if items.iter().filter(|x| matches!(x, Ast::Range(..))).count() > 1 {
             return wrong("Sorry, I don't understand the way that '...' is used here.");
@@ -1263,6 +1331,9 @@ impl Compiler<'_> {
                 }
             };
             return wrong(format!("Cannot index {} with {by}.", l.ty.text()));
+        }
+        if let Some(longer) = self.longer_range(index)? {
+            return self.index(list, &longer);
         }
         match index {
             [Ast::Range(None, None)] => return Ok(l),

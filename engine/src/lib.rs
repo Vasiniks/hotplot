@@ -4,6 +4,7 @@ mod areas;
 mod below;
 mod boxes;
 mod check;
+mod climb;
 mod code;
 mod colour;
 #[cfg(not(target_arch = "wasm32"))]
