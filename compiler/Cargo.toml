@@ -7,7 +7,6 @@ description = "Hotplot source to Desmos graphs, in memory: for the command line 
 
 [lib]
 name = "hotplot_compiler"
-crate-type = ["rlib", "cdylib"]
 
 [[bin]]
 name = "hotplot"
