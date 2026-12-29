@@ -69,7 +69,7 @@ pub struct Style {
     how: Dash,
     scale: f64,
     /// for each element the colour of the area, that of the line and its width
-    each: Vec<([f32; 4], [f32; 4], f64)>,
+    pub each: Vec<([f32; 4], [f32; 4], f64)>,
 }
 impl Style {
     /// the border of an area says whether it belongs to it, whatever style was chosen
@@ -1669,6 +1669,36 @@ mod tests {
             };
             let (waits, window) = (covered(false), covered(true));
             assert!(waits > 100.0 && (waits / window - 1.0).abs() < 0.01, "{latex} {look}: {waits} and {window}");
+        }
+    }
+    /// dragged: the last curves moved, and new ones before their edge comes into sight
+    #[test]
+    fn a_dragged_paper_is_covered() {
+        for latex in ["y=\\sin(3x)", "\\sin(3x)<y", "x^2+y^2=144", "\\cos(x)\\cos(y)>0"] {
+            let size = (400.0, 240.0);
+            let load = || Graph::load(&json!({ "expressions": { "list": [{ "type": "expression", "id": "1", "latex": latex, "color": "#c74440" }] }, "graph": { "viewport": {} } }), size).unwrap();
+            let (mut g, mut waits) = (load(), load());
+            let (mut scene, mut sheet, home) = (Scene::new(&g, (vec![[None; 3]; 1], vec![]), 1.0), Sheet::default(), g.viewport);
+            scene.live = true;
+            let ink = |s: &Sheet| Inked::new(s, 1.0, size, |_| Some(1.0)).all();
+            let mut again = 0;
+            for k in 0..60 {
+                // 20 pixels for one; 12 pixels in every picture
+                let by = k as f64 * 0.6;
+                let v = [home[0] + by, home[1] + by, home[2] + by / 3.0, home[3] + by / 3.0];
+                g.see(v, size);
+                let last = sheet.meshes.first().map(|m| m.0.id);
+                sheet = Sheet::default();
+                scene.draw(&mut g, &mut sheet);
+                again += (sheet.meshes.first().map(|m| m.0.id) != last) as usize;
+                waits.see(v, size);
+                let mut right = Sheet::default();
+                Scene::new(&waits, (vec![[None; 3]; 1], vec![]), 1.0).draw(&mut waits, &mut right);
+                let (a, b) = (ink(&sheet), ink(&right));
+                assert!((a - b).abs() <= b.max(100.0) * 0.03, "{latex}, picture {k}: {a} and {b}");
+                std::thread::sleep(std::time::Duration::from_millis(4));
+            }
+            assert!(again < 30, "{latex}: worked out {again} times");
         }
     }
     /// what is shown in a window may be behind, or the card's alone: a click goes by what is there now

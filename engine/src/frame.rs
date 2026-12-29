@@ -68,10 +68,7 @@ impl Graph {
         if let Some(s) = &mut self.shown[i] {
             let (built, used) = (s.built, std::mem::take(&mut s.used));
             // in the order they were asked for: the first change decides whether the others are needed at all
-            let stale = used.iter().any(|&d| {
-                self.fresh(d);
-                self.defs[d as usize].changed > built
-            });
+            let stale = self.changed(&used, built);
             self.shown[i].as_mut().unwrap().used = used;
             if !stale {
                 return false;
@@ -84,6 +81,17 @@ impl Graph {
         true
     }
 
+    /// whether one of these definitions has another value than at that time
+    pub fn changed(&mut self, used: &[u32], built: u64) -> bool {
+        used.iter().any(|&d| {
+            // another graph was opened
+            if d as usize >= self.defs.len() {
+                return true;
+            }
+            self.fresh(d);
+            self.defs[d as usize].changed > built
+        })
+    }
     /// the value of a part; None if the item has none or it is in error
     pub fn part_value(&mut self, i: usize, name: &str) -> Option<Val> {
         let d = self.part(i, name)?;

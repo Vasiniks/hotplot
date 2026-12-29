@@ -60,6 +60,16 @@ struct Made {
     style: Option<Style>,
     view: View,
     more: f64,
+    /// what it was made of, and when
+    built: u64,
+    used: Vec<u32>,
+}
+impl Made {
+    /// The paper has only been moved, and not so far that its edge comes near: this one can be shown moved. `scale`: pixels of the screen for one of the graph.
+    fn holds(&self, v: &View, scale: f64) -> bool {
+        let (m, near) = (&self.view, |a: f64, b: f64| (a - b).abs() <= 1e-9 * b.abs());
+        self.mesh.is_some() && m.log == v.log && near(m.unit, v.unit) && near(m.unit_y, v.unit_y) && ((m.left - v.left) * v.unit).abs().max(((m.top - v.top) * v.unit_y).abs()) <= self.more * scale / 2.0
+    }
 }
 
 #[derive(Default)]
@@ -165,11 +175,11 @@ impl Item {
             g.kept.insert(i, k);
         }
         g.shown[i] = None;
-        let old = g.drawn.insert(i, j.drawn.clone());
+        let (old, used) = (g.drawn.insert(i, j.drawn.clone()), j.used.clone());
         // the paper has moved on since: then it is asked for again
         g.shown[i] = (j.paper == (g.viewport, g.size)).then(|| Shown { what: What::Curves(j.drawn.clone()), built: j.built, used: std::mem::take(&mut j.used) });
         self.took = Some(j.took);
-        self.made = Some(Made { mesh: j.mesh, style: j.style, view: j.view, more: j.more });
+        self.made = Some(Made { mesh: j.mesh, style: j.style, view: j.view, more: j.more, built: j.built, used });
         crate::crew::away(old);
     }
     fn begin(&mut self, g: &mut Graph, i: usize, mut j: Box<Job>, left: &mut f64) {
@@ -223,7 +233,9 @@ impl Item {
         }
         #[cfg(target_arch = "wasm32")]
         self.further(g, i, left);
-        if self.running.is_none() {
+        let moving = self.at.as_ref().unwrap().1.elapsed() < STILL;
+        let enough = moving && !g.items[i].hidden && g.items[i].curve.is_some() && self.made.as_ref().is_some_and(|m| m.holds(&view, view.width / g.size.0) && !g.changed(&m.used, m.built) && m.style.as_ref().is_some_and(|s| style(g, s.each.len()).as_ref() == Some(s)));
+        if self.running.is_none() && !enough {
             let rough = self.made.as_ref().is_some_and(|m| m.more > 0.0) && self.at.as_ref().unwrap().1.elapsed() >= STILL;
             if rough {
                 g.shown[i] = None;
