@@ -281,7 +281,7 @@ def check(decls, builder=None, new_names=True):
                     if d.get("sequence"):
                         told.add((n, ""))
                     say(d, f"{what if what == 'click' else d.get('sequence') or d.get('own') or d.get('name', 'the ticker')} sets {n} twice in one go; Desmos would "
-                           "refuse the whole action and say nothing")
+                           "refuse the whole action and say nothing", what)
 
     for ring in rings(reads):
         d = defs[ring[0]]
