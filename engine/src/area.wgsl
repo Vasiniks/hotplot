@@ -119,7 +119,7 @@ fn bit(c: Cell, at: vec2f, half: u32) -> Bit {
 // ---------------------------------------------------------------- how far along the line
 // Dashes are counted from left to right, on each part of a line up to where it turns back. Whether a bit goes left or right it says itself, but
 // one straight up goes on as those before it do (`ways`). Then each leads to the one on its left (`links`), and every time that is followed the
-// way is 64 or 100 times as long.
+// way is so many times as long.
 
 struct Links {
     @location(0) both: vec4u,
@@ -227,7 +227,7 @@ fn links(@builtin(position) p: vec4f) -> Links {
 fn further(begin: vec2u) -> vec2u {
     var now = begin.x & ~FROM_P;
     var far = bitcast<f32>(begin.y);
-    for (var k = 0; k < 99 && now != NOWHERE; k++) {
+    for (var k = 0; k < 21 && now != NOWHERE; k++) {
         let t = textureLoad(second, spot(now), 0);
         let n = select(t.zw, t.xy, (now & 2u) == 0u);
         far += bitcast<f32>(n.y);

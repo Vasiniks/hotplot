@@ -375,10 +375,12 @@ impl Slots {
                 step(&common.somewhere, [&s.cells, &nothing, &nothing], 0, &s.blocks);
             }
             if let (false, Some(links), Some(between)) = (linked, &s.links, &between) {
-                step(&common.ways, [&s.cells, &nothing, &nothing], 0, between);
-                step(&common.follow_ways, [&s.cells, between, &nothing], 0, links);
+                // up to 64 and then 64 times 64 pixels straight up; 22, 22 times 22 and so on along a line: more than 10,000
+                step(&common.ways, [&s.cells, &nothing, &nothing], 0, links);
                 step(&common.follow_ways, [&s.cells, links, &nothing], 0, between);
-                step(&common.links, [&s.cells, between, &nothing], 0, links);
+                step(&common.follow_ways, [&s.cells, between, &nothing], 0, links);
+                step(&common.links, [&s.cells, links, &nothing], 0, between);
+                step(&common.follow, [&s.cells, between, &nothing], 0, links);
                 step(&common.follow, [&s.cells, links, &nothing], 0, between);
                 step(&common.follow, [&s.cells, between, &nothing], 0, links);
             }
