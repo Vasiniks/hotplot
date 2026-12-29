@@ -209,10 +209,12 @@ pub fn wrong(p: &Plan, k: usize, below: Option<bool>, grid: &Grid, size: [f64; 2
         // for a pixel
         let slope = (right - left).hypot(over - under);
         let slope = if slope.is_nan() { 0.0 } else { slope };
-        if v.is_nan() || c.is_nan() {
+        if v.is_nan() || !c.is_finite() {
             // empty either way: nothing is filled where a number is too large for the card and on the wrong side
             let there = if v.is_nan() { c } else { v };
-            let empty = below.is_some_and(|below| if below { there > 0.0 } else { there < 0.0 }) && there.abs() > 40.0 * slope;
+            if c.is_infinite() && c == v { continue }
+            let outside = |x: f64| below.is_some_and(|below| if below { x > 0.0 } else { x < 0.0 });
+            let empty = outside(there) && (there.abs() > 40.0 * slope || [right, left, over, under].iter().all(|x| x.is_nan() || outside(*x)));
             bad.iter_mut().for_each(|b| *b += !empty as usize);
             continue;
         }

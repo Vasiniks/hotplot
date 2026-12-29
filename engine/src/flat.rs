@@ -291,7 +291,12 @@ impl Graph {
                 let mut cuts: Vec<usize> = w.cuts.drain(..).filter(|c| a < *c && *c < b).collect();
                 cuts.sort();
                 cuts.dedup();
-                if cuts.is_empty() || w.g.failed.is_some() || from.len() + todo.len() > MOST_WAYS {
+                if cuts.is_empty() {
+                    // nothing says where: a function that calls itself so many times as the element says. Each by itself then; what one has worked
+                    // out the next ones find again.
+                    cuts.extend(a + 1..b);
+                }
+                if cuts.is_empty() || w.g.failed.is_some() || from.len() + todo.len() + cuts.len() > MOST_WAYS {
                     return Err(Refused);
                 }
                 cuts.push(b);
