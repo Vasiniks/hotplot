@@ -31,6 +31,12 @@ impl Grid {
         let far = [0, 1].map(|k| { let (a, b) = (corner[k], self.from[k]); (if log[k] { (a / b).log10() } else { a - b }) * unit[k] * [1.0, -1.0][k] });
         far.iter().all(|x| x.abs() < 1e8).then_some(far)
     }
+    /// So many places in a row on one axis, as `at` gives them. (Powers are slow, and a compiler may work them out for other axes too.)
+    pub fn row(&self, axis: usize, first: i32, many: i32) -> Vec<f64> {
+        let (from, unit) = (self.from[axis], self.unit[axis] * [1.0, -1.0][axis]);
+        let all = first..first + many;
+        if self.log[axis] { all.map(|k| from * 10f64.powf(k as f64 / unit)).collect() } else { all.map(|k| from + k as f64 / unit).collect() }
+    }
     pub fn between(&self, x: f64, y: f64) -> P {
         let along = |from: f64, by: f64, log: bool| if log { from * 10f64.powf(by) } else { from + by };
         [along(self.from[0], x / self.unit[0], self.log[0]), along(self.from[1], -y / self.unit[1], self.log[1])]

@@ -3,7 +3,8 @@
 //! ```text
 //! project.json    what is special here                  names.txt    names and folders for taking a graph over (names.rs)
 //! main.plot, *.plot  the source                         memory.json  how the graph was written: ids, old names, spellings
-//! graph.json      the graph's own settings              pictures/    pictures that sit inside the graph
+//! graph.settings  the graph's own settings (settings.rs)  graph.json  the rest of what Desmos keeps with it
+//! pictures/       pictures that sit inside the graph
 //! ```
 use crate::build::Refused;
 use crate::bytes::base64;

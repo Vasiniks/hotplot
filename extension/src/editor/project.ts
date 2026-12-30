@@ -1,11 +1,14 @@
 // The files of the open program, and what is known about their names: from the text at once, from the compiler as soon as it has answered.
 import { editor, Emitter, Uri } from 'monaco-editor/editor';
 import type { Card, Files, Program } from '../compiler/client.ts';
+import { FILE } from '../shared/settings.ts';
 import { ID } from './language.ts';
+import { SETTINGS_ID } from './settings.ts';
 import type { Block, Local } from './outline.ts';
 import { blockAt, difference, locals, outline } from './outline.ts';
 
 export const MAIN = 'main.plot';
+const shown = (file: string) => file.endsWith('.plot') || file === FILE;
 type Model = editor.ITextModel;
 
 export interface Found { file: string; block: Block }
@@ -53,11 +56,11 @@ export class Project {
     for (const m of this.models.values()) m.dispose();
     this.models.clear(); this.rest = {}; this.program = null; this.source.clear();
     if (!(MAIN in files)) files = { [MAIN]: '', ...files };
-    for (const [f, text] of Object.entries(files)) if (f.endsWith('.plot')) this.add(f, text); else this.rest[f] = text;
+    for (const [f, text] of Object.entries(files)) if (shown(f)) this.add(f, text); else this.rest[f] = text;
   }
 
   add(file: string, text: string) {
-    const model = editor.createModel(text, ID, Uri.from({ scheme: 'hotplot', path: '/' + file }));
+    const model = editor.createModel(text, file === FILE ? SETTINGS_ID : ID, Uri.from({ scheme: 'hotplot', path: '/' + file }));
     model.updateOptions({ tabSize: 4, insertSpaces: true });
     model.setEOL(editor.EndOfLineSequence.LF);
     model.onDidChangeContent(() => { if (!this.quiet) this.changed_.fire(file); });
@@ -73,7 +76,7 @@ export class Project {
     try {
       for (const [f, text] of Object.entries(files)) {
         const model = this.models.get(f);
-        if (!model) { if (f.endsWith('.plot')) this.add(f, text); else this.rest[f] = text; continue; }
+        if (!model) { if (shown(f)) this.add(f, text); else this.rest[f] = text; continue; }
         const d = difference(model.getValue(), text);
         if (!d) continue;
         const [from, to] = [model.getPositionAt(d[0]), model.getPositionAt(d[1])];
@@ -88,7 +91,7 @@ export class Project {
   blocks(model: Model): Block[] {
     const known = this.read.get(model), version = model.getVersionId();
     if (known?.version === version) return known.blocks;
-    const blocks = outline(model.getValue());
+    const blocks = this.fileOf(model) === FILE ? [] : outline(model.getValue());
     this.read.set(model, { version, blocks });
     return blocks;
   }

@@ -2,12 +2,30 @@
 use crate::fonts::{self, AnyFont};
 use crate::pictures::Picture;
 use ab_glyph::{Font, OutlineCurve};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use tiny_skia::{FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, PixmapMut, Stroke, Transform};
 
 pub struct Words {
     font: Option<AnyFont>,
     /// for names of variables
     slanted: Option<AnyFont>,
+    /// letters that were drawn before: while the paper is zoomed the same digits come again and again
+    stamps: RefCell<HashMap<Which, Stamp>>,
+}
+/// a letter: in the font for formulas or not, which one, its size and the width of its line, and how far into its pixel it begins (in STEPS, and quarters)
+type Which = (bool, u16, u32, u32, u16, u8);
+/// Parts of a pixel at which a letter can begin. Fine ones: a hair more or less can tip an edge by the quarter of a pixel that is counted in. Digits are
+/// equally wide, so they stand at few places nevertheless.
+const STEPS: f32 = 1024.0;
+/// that many letters are kept
+const STAMPS: usize = 4000;
+/// how much of each pixel a letter covers, with its line and without; where its corner lies from the pixel it begins in
+struct Stamp {
+    corner: [i32; 2],
+    size: [usize; 2],
+    around: Vec<u8>,
+    inside: Vec<u8>,
 }
 
 /// what to write; sizes in pixels
@@ -33,7 +51,7 @@ impl Words {
         if font.is_none() {
             crate::tell("no font found (Arial or Liberation Sans): labels and numbers on the axes are not drawn");
         }
-        Words { font, slanted: fonts::SLANTED.font() }
+        Words { font, slanted: fonts::SLANTED.font(), stamps: Default::default() }
     }
 
     fn line(&self, text: &str, size: f32, math: bool, mut each: impl FnMut(&AnyFont, ab_glyph::GlyphId, f32, f32)) -> f32 {
@@ -60,6 +78,53 @@ impl Words {
 
     /// the picture, and where its upper left corner lies from the whole pixel the text begins in
     pub fn picture(&self, t: &Text) -> Option<(Picture, [f32; 2])> {
+        if t.angle == 0.0 { self.stamped(t) } else { self.drawn(t) }
+    }
+    /// level writing, put together from its letters
+    fn stamped(&self, t: &Text) -> Option<(Picture, [f32; 2])> {
+        let mut all = self.stamps.borrow_mut();
+        if all.len() > STAMPS {
+            all.clear();
+        }
+        let mut row: Vec<(Which, i32)> = vec![];
+        self.line(&t.text, t.size, t.math, |f, g, x, s| {
+            let steps = ((x + t.part[0] as f32 / 4.0) * STEPS).round();
+            let first = (steps / STEPS).floor();
+            let which = (t.math, g.0, t.size.to_bits(), t.around.to_bits(), (steps - first * STEPS) as u16, t.part[1]);
+            all.entry(which).or_insert_with(|| {
+                let mut b = PathBuilder::new();
+                letter(f, g, |p| (which.4 as f32 / STEPS + p.x * s, which.5 as f32 / 4.0 - p.y * s), &mut b);
+                stamp(b.finish(), t.around).unwrap_or(Stamp { corner: [0; 2], size: [0; 2], around: vec![], inside: vec![] })
+            });
+            row.push((which, first as i32));
+        });
+        let ends = |k: usize, far: usize| row.iter().map(|(w, x)| (&all[w], *x)).filter(|(s, _)| s.size[0] > 0).map(move |(s, x)| s.corner[k] + if k == 0 { x } else { 0 } + (far * s.size[k]) as i32);
+        let (left, top, right, bottom) = (ends(0, 0).min()?, ends(1, 0).min()?, ends(0, 1).max()?, ends(1, 1).max()?);
+        let [width, height] = [right - left, bottom - top].map(|x| x as usize);
+        let (mut around, mut inside) = (vec![0u8; width * height], vec![0u8; width * height]);
+        for (which, x) in &row {
+            let s = &all[which];
+            for y in 0..s.size[1] {
+                let to = (y as i32 + s.corner[1] - top) as usize * width + (if s.size[0] > 0 { x + s.corner[0] - left } else { 0 }) as usize;
+                let from = y * s.size[0]..(y + 1) * s.size[0];
+                // where two letters cover a part of a pixel each, as if they lay there by chance; the line of one never lies over another letter
+                let both = |(a, b): (&mut u8, &u8)| *a = 255 - ((255 - *a as u32) * (255 - *b as u32) / 255) as u8;
+                around[to..].iter_mut().zip(&s.around[from.clone()]).for_each(both);
+                inside[to..].iter_mut().zip(&s.inside[from]).for_each(both);
+            }
+        }
+        let a = t.color[3].clamp(0.0, 1.0);
+        let mut pixels = Vec::with_capacity(width * height * 4);
+        for (around, inside) in around.iter().zip(&inside) {
+            let (line, ink) = (*around as f32 / 255.0 * a, *inside as f32 / 255.0 * a);
+            for k in 0..3 {
+                pixels.push(((t.color[k].clamp(0.0, 1.0) * ink + t.halo[k].clamp(0.0, 1.0) * line * (1.0 - ink)) * 255.0).round() as u8);
+            }
+            pixels.push(((ink + line * (1.0 - ink)) * 255.0).round() as u8);
+        }
+        Some((Picture { width: width as u32, height: height as u32, pixels }, [left as f32, top as f32]))
+    }
+    fn drawn(&self, t: &Text) -> Option<(Picture, [f32; 2])> {
         let mut b = PathBuilder::new();
         self.line(&t.text, t.size, t.math, |f, g, x, s| {
             letter(f, g, |p| (x + p.x * s, -p.y * s), &mut b);
@@ -68,6 +133,26 @@ impl Words {
         let path: Path = b.finish()?.transform(Transform::from_row(cos, -sin, sin, cos, t.part[0] as f32 / 4.0, t.part[1] as f32 / 4.0))?;
         filled(&path, t)
     }
+}
+
+/// None: a letter without an outline
+fn stamp(path: Option<Path>, around: f32) -> Option<Stamp> {
+    let path = path?;
+    let r = path.bounds();
+    let more = around / 2.0 + 1.0;
+    let (left, top) = ((r.left() - more).floor(), (r.top() - more).floor());
+    let size = [((r.right() + more).ceil() - left) as usize, ((r.bottom() + more).ceil() - top) as usize];
+    let layer = |line: bool| -> Option<Vec<u8>> {
+        let mut pixels = vec![0; size[0] * size[1] * 4];
+        let mut map = PixmapMut::from_bytes(&mut pixels, size[0] as u32, size[1] as u32)?;
+        let (paint, to) = (Paint { anti_alias: true, ..Default::default() }, Transform::from_translate(-left, -top));
+        if line { map.stroke_path(&path, &paint, &edge(around), to, None) } else { map.fill_path(&path, &paint, FillRule::Winding, to, None) }
+        Some(pixels.iter().skip(3).step_by(4).copied().collect())
+    };
+    Some(Stamp { corner: [left as i32, top as i32], size, around: if around > 0.0 { layer(true)? } else { vec![0; size[0] * size[1]] }, inside: layer(false)? })
+}
+fn edge(width: f32) -> Stroke {
+    Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() }
 }
 
 /// The picture of outlines in the colours of a text, and where its upper left corner lies.
@@ -83,31 +168,12 @@ pub fn filled(path: &Path, t: &Text) -> Option<(Picture, [f32; 2])> {
     if t.around > 0.0 {
         let [r, g, b] = t.halo.map(|c| c.clamp(0.0, 1.0));
         paint.set_color(tiny_skia::Color::from_rgba(r, g, b, t.color[3].clamp(0.0, 1.0))?);          // the edge fades with its text
-        map.stroke_path(path, &paint, &Stroke { width: t.around, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() }, to, None);
+        map.stroke_path(path, &paint, &edge(t.around), to, None);
     }
     let [r, g, b, a] = t.color.map(|c| c.clamp(0.0, 1.0));
     paint.set_color(tiny_skia::Color::from_rgba(r, g, b, a)?);
     map.fill_path(path, &paint, FillRule::Winding, to, None);
     Some((Picture { width, height, pixels }, [left, top]))
-}
-
-/// lines with round ends in one colour; `corner`: what of them is the picture's upper left
-pub fn line_picture(pieces: &[Vec<[f32; 2]>], width: f32, color: [f32; 4], corner: [f32; 2], (w, h): (u32, u32)) -> Option<Picture> {
-    let mut b = PathBuilder::new();
-    for p in pieces.iter().filter(|p| !p.is_empty()) {
-        b.move_to(p[0][0], p[0][1]);
-        p[1..].iter().for_each(|q| b.line_to(q[0], q[1]));
-        if p.len() == 1 {
-            b.line_to(p[0][0], p[0][1]);
-        }
-    }
-    let mut pixels = vec![0; (w * h * 4) as usize];
-    let mut map = PixmapMut::from_bytes(&mut pixels, w, h)?;
-    let mut paint = Paint { anti_alias: true, ..Default::default() };
-    let [r, g, b2, a] = color;
-    paint.set_color(tiny_skia::Color::from_rgba((r / a).min(1.0), (g / a).min(1.0), (b2 / a).min(1.0), a.min(1.0))?);
-    map.stroke_path(&b.finish()?, &paint, &Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() }, Transform::from_translate(-corner[0], -corner[1]), None);
-    Some(Picture { width: w, height: h, pixels })
 }
 
 /// the outline of one letter, each of its points moved by `to`
@@ -131,5 +197,45 @@ pub fn letter(f: &AnyFont, g: ab_glyph::GlyphId, to: impl Fn(ab_glyph::Point) ->
     }
     if end.is_some() {
         b.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// put together from letters a text looks as if it were drawn whole
+    #[test]
+    fn letters_make_the_same_words() {
+        let words = Words::new();
+        if words.font.is_none() {
+            return;
+        }
+        for (text, math) in [("0", false), ("-0.75", false), ("1234567890", false), ("2.5\u{d7}10", false), ("AVA To. fij", false), ("x", true), (" 7 ", false)] {
+            for (size, around, alpha) in [(14.0, 3.0, 1.0), (17.5, 3.75, 0.4), (30.0, 0.0, 0.8)] {
+                for part in [[0, 0], [1, 2], [3, 3]] {
+                    let t = Text { text: text.into(), size, angle: 0.0, color: [0.1, 0.4, 0.9, alpha], around, halo: [1.0, 0.95, 0.9], math, part };
+                    let ((a, ca), (b, cb)) = (words.picture(&t).unwrap(), words.drawn(&t).unwrap());
+                    let at = |p: &Picture, c: [f32; 2], x: i32, y: i32, k: usize| {
+                        let (x, y) = (x - c[0] as i32, y - c[1] as i32);
+                        if x < 0 || y < 0 || x >= p.width as i32 || y >= p.height as i32 { 0 } else { p.pixels[(y as usize * p.width as usize + x as usize) * 4 + k] as i32 }
+                    };
+                    let (mut most, mut sum, mut many) = (0, 0, 0);
+                    for y in ca[1].min(cb[1]) as i32 - 1..size as i32 * 2 {
+                        for x in ca[0].min(cb[0]) as i32 - 1..a.width.max(b.width) as i32 + 3 {
+                            for k in 0..4 {
+                                let off = (at(&a, ca, x, y, k) - at(&b, cb, x, y, k)).abs();
+                                (most, sum, many) = (most.max(off), sum + off, many + 1);
+                            }
+                        }
+                    }
+                    // single pixels where the lines of two letters meet; the letters themselves are the same
+                    assert!(most <= if around > 0.0 { 64 } else { 24 } && sum as f64 / many as f64 <= 0.25, "{text:?} {size} {part:?}: off by {most}, {:.2} on average", sum as f64 / many as f64);
+                }
+            }
+        }
+        let many = words.stamps.borrow().len();
+        words.picture(&Text { text: "0".into(), size: 14.0, angle: 0.0, color: [1.0; 4], around: 3.0, halo: [0.0; 3], math: false, part: [0; 2] });
+        assert_eq!(many, words.stamps.borrow().len(), "drawn again for another colour");
     }
 }

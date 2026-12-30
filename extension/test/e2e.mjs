@@ -221,6 +221,39 @@ const tests = {
     await f.locator('#look').click(); await until(said, 'dark', 'the editor'); await until(worn, 'dark', 'the buttons on the page'); assert.match(await font(), /Consolas/); await sleep(300); await picture('dark');
     await f.locator('#more').click(); await picture('menu'); await f.getByText('Light, like Desmos').click(); await until(said, 'light', 'the editor again'); await until(worn, 'light', 'the buttons again');
   },
+  async 'the settings in a file of their own'() {
+    const paper = () => page.evaluate(() => { const s = Calc.getState(); return { ...s.graph, seed: s.randomSeed }; }), tab = name => f.locator('.tab button', { hasText: name }).first().click();
+    await write('y = x\n'); await until(sync, /1 item/, 'the status');
+    await tab('graph.settings');
+    await until(text, /^viewport: x -?[\d.]+ to [\d.]+, y -?[\d.]+ to [\d.]+\n/, 'the view');
+    // the file into the graph
+    await write('viewport: x -4 to 4, y -3 to 3\nshowGrid: no\nxAxisLabel: "time"\nrandomSeed: "abc"\n');
+    await until(async () => { const p = await paper(); return [p.showGrid, p.xAxisLabel, p.seed, p.viewport.xmin, p.viewport.xmax].join(); }, 'false,time,abc,-4,4', 'the settings in Desmos');
+    await picture('settings');
+    // the names and values that can stand there
+    await write('showGrid: no\n'); await put(2, 1); await page.keyboard.type('yAxisSc', { delay: 40 });
+    await until(() => f.locator('.suggest-widget.visible .monaco-list-row').first().textContent().catch(() => ''), /yAxisScale/, 'the name');
+    await page.keyboard.press('Enter'); await until(() => f.locator('.suggest-widget.visible .monaco-list-row').allTextContents().then(t => t.join()), /linear.*logarithmic/, 'its values'); await picture('settings completion');
+    await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter'); await until(text, 'showGrid: no\nyAxisScale: "logarithmic"', 'the line');
+    await until(() => paper().then(p => p.yAxisScale), 'logarithmic', 'the scale in Desmos');
+    await f.locator('.view-line').first().getByText('showGrid').hover(); await until(() => f.locator('.monaco-hover:visible').first().textContent().catch(() => ''), /The lines of the grid.*yes/s, 'what it is');
+    await write('viewport: x -4 to 4, y -3 to 3\nshowGrid: no\nxAxisLabel: "time"\nrandomSeed: "abc"\n'); await until(() => paper().then(p => p.xAxisLabel), 'time', 'the settings again'); await page.keyboard.press('Escape');
+    // moved with the mouse, beside the curve
+    const at = await page.locator('.dcg-graph-outer').first().boundingBox();
+    await page.mouse.move(at.x + at.width / 2, at.y + 150); await page.mouse.down(); await page.mouse.move(at.x + at.width / 2 + 90, at.y + 180, { steps: 6 }); await page.mouse.up();
+    await until(text, /^viewport: x -(?!4 )[\d.]+ to (?!4,)[\d.]+, .*\nshowGrid: no\nxAxisLabel: "time"\nrandomSeed: "abc"\n$/, 'the moved view in the file');
+    const moved = await text(); await sleep(900); assert.equal(await text(), moved, 'nothing goes round in circles');
+    // the engine
+    await button('Engine').click(); await page.waitForFunction(() => document.documentElement.classList.contains('hotplot-running'));
+    await write(moved.replace('showGrid: no', 'showGrid: yes')); await until(sync, /in the engine/, 'the status with the engine');
+    const view = await engine().locator('#view').boundingBox();
+    await page.mouse.move(view.x + view.width / 2, view.y + view.height / 2); await page.mouse.wheel(0, -300);
+    await until(async () => (await text()).split('\n')[0] !== moved.split('\n')[0], true, 'zoomed in the engine');
+    const zoomed = await text(); await outOfEngine();
+    const [xmin, xmax] = zoomed.match(/x (\S+) to ([^,]+),/).slice(1).map(Number), after = await paper();
+    near(after.viewport.xmin, xmin, 1e-3, 'left'); near(after.viewport.xmax, xmax, 1e-3, 'right'); assert.notEqual(after.showGrid, false);
+    await tab('main.plot'); assert.equal(await text(), 'y = x\n');
+  },
   async 'more files'() {
     await write('num tall = 2\n\ninclude "waves.plot"\n'); await until(sync, /waits/, 'a missing file is a mistake');
     await write('num tall = 2\n'); await until(sync, /1 item/, 'the status');

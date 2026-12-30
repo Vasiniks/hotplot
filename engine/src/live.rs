@@ -1,7 +1,7 @@
 //! Curves and areas in a window: a picture never waits for them. What they look like is worked out beside it, by other threads or (in a web page)
 //! a few milliseconds in every picture, and until that is done the last one is drawn moved and scaled as the paper is.
-use crate::areas::{Area, Part, Program};
-use crate::curves::{Drawn, Kept, Maker, Task};
+use crate::areas::{Area, Numbers, Part, Program};
+use crate::curves::{Drawn, Kept, Steps, Task};
 use crate::flat::Plan;
 use crate::frame::{Shown, What};
 use crate::graph::Graph;
@@ -91,40 +91,54 @@ pub struct Item {
 
 /// an item that the card draws: here its form is only worked out for the mouse, once nothing about it changes anymore
 pub struct Card {
-    pub steps: Option<Maker>,
+    pub steps: Option<Steps>,
     /// for each program the steps it was made of; None: they have no such form
     pub programs: Vec<(Arc<Plan>, Option<Arc<Program>>)>,
     pub grid: Grid,
     pub areas: Vec<Arc<Area>>,
     /// for each element the steps and the view that it was looked at with, and how much would have been wrong
-    pub wrong: Vec<(Arc<Plan>, View, f64)>,
+    pub wrong: Vec<(Arc<Plan>, View, [f64; 2])>,
     /// the part of the grid that is worked out, for each element where its dashes begin, and whether that is for a paper that moves
     pub part: Option<Part>,
+    pub numbers: Vec<Numbers>,
     pub sights: Vec<[f64; 4]>,
     pub loose: bool,
     /// the paper as it was in the last picture, and when it moved
     pub at: Option<(View, Instant)>,
     /// a program is still being made
     pub waits: bool,
+    /// whether its numbers are good enough here still has to be looked at
+    pub unsure: bool,
     /// it is drawn by the card now, and since when it looks like this
     pub draws: bool,
+    /// ... but not quite right: the processor's picture will take its place
+    pub rough: bool,
     since: Instant,
     known: bool,
 }
 impl Default for Card {
     fn default() -> Card {
-        Card { steps: None, programs: vec![], grid: Grid::default(), areas: vec![], wrong: vec![], part: None, sights: vec![], loose: false, at: None, waits: false, draws: false, since: Instant::now(), known: false }
+        Card { steps: None, programs: vec![], grid: Grid::default(), areas: vec![], wrong: vec![], part: None, numbers: vec![], sights: vec![], loose: false, at: None, waits: false, unsure: false, draws: false, rough: false, since: Instant::now(), known: false }
     }
 }
 
 impl Item {
     /// the last picture isn't what it should be
     pub fn behind(&self) -> bool {
-        match &self.card { Some(c) if c.draws => false, Some(c) if c.waits => true, _ => self.busy() || self.made.as_ref().is_some_and(|m| m.more > 0.0) }
+        match &self.card { Some(c) if c.draws => c.rough, Some(c) if c.waits => true, _ => self.busy() || self.made.as_ref().is_some_and(|m| m.more > 0.0) }
     }
-    /// its areas for this picture
-    pub fn on_card(&mut self, g: &mut Graph, i: usize, view: View, new: Vec<Arc<Area>>, left: &mut f64) {
+    /// the processor's picture is there, for this view, and nothing has changed since
+    pub fn is_whole(&self, g: &mut Graph, view: &View, style: &Option<Style>) -> bool {
+        !self.busy() && self.made.as_ref().is_some_and(|m| m.mesh.is_some() && m.view == *view && m.more == 0.0 && m.style == *style && !g.changed(&m.used, m.built))
+    }
+    /// Its areas for this picture. `rough`: only until the processor has drawn it, as `look` says.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_card(&mut self, g: &mut Graph, i: usize, view: View, new: Vec<Arc<Area>>, left: &mut f64, rough: bool, card: &Option<wgpu::Device>, look: Option<Style>) {
         let c = self.card.get_or_insert_default();
+        if c.rough != rough {
+            c.known = false;
+        }
+        c.rough = rough;
         if !c.draws || c.areas.len() != new.len() || c.areas.iter().zip(&new).any(|(a, b)| !a.same(b)) {
             (c.since, c.known) = (Instant::now(), false);
         }
@@ -134,7 +148,7 @@ impl Item {
             c.known = true;
             // so that no more than can be seen is worked out
             self.at = Some((view, c.since));
-            self.picture(g, i, view, left, &None, |_, _| None);
+            self.picture(g, i, view, left, if rough { card } else { &None }, |_, _| look.clone());
         }
     }
     /// something is still being worked out

@@ -42,6 +42,9 @@ try {
     Calc.setState(state);
     await new Promise(r => setTimeout(r, 1500));
     const on = [];
+    // it knows what an item is only when Desmos has worked it out
+    const areas = Calc.getState().expressions.list.filter(e => e.type === 'expression' && /[<>]|\\[lg]e/.test(e.latex || '') && !/^[^=]*\)=/.test(e.latex));
+    if (extension) for (const end = performance.now() + 25000; performance.now() < end && !areas.every(e => DSM.glesmos.canBeGLesmos(e.id));) await new Promise(r => setTimeout(r, 100));
     if (extension) for (const e of Calc.getState().expressions.list) if (e.type === 'expression' && DSM.glesmos.canBeGLesmos(e.id)) {
       if (!DSM.glesmos.isGlesmosMode(e.id)) DSM.glesmos.toggleGlesmos(e.id);
       if (lines && DSM.glesmos.isInequality(e.id) && !DSM.glesmos.isGLesmosLinesConfirmed(e.id)) DSM.glesmos.toggleGLesmosLinesConfirmed(e.id);

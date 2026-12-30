@@ -3,7 +3,8 @@
 | File | |
 |---|---|
 | `main.plot`, other `*.plot` | the program. `include "shop.plot"` puts a file there: their order is the order things are drawn in |
-| `graph.json` | what part of the plane is seen, grid and axes. `"userLockedViewport": true` stops people from moving it |
+| `graph.settings` | what part of the plane is seen, grid, axes, degrees: [below](#settings-of-the-graph) |
+| `graph.json` | only after an `import`: the rest of what Desmos keeps with the graph. Never edit it |
 | `project.json` | settings: `{"output": "graph.txt"}` is the file `build` writes |
 | `pictures/` | pictures that go into the graph itself |
 | `memory.json` | after an `import`: ids and spellings the graph had. Never edit it |
@@ -17,6 +18,35 @@ hotplot tidy FILE ...               standard layout; --types writes the types in
 hotplot import graph.json FOLDER    a graph becomes a project
 hotplot differ a.json b.json        what differs between two graphs
 ```
+
+## Settings of the graph
+
+`graph.settings`, one setting on each line; one that isn't there is as in a new graph. `hotplot check` reads this file, too:
+
+```text
+viewport: x -10 to 10, y -7.5 to 7.5
+showGrid: no
+xAxisStep: 5
+xAxisLabel: "seconds"
+```
+
+| Setting | |
+|---|---|
+| `viewport` | what is seen at the start: `x -10 to 10, y -7.5 to 7.5`, numbers only |
+| `showGrid`, `showXAxis`, `showYAxis`, `xAxisNumbers`, `yAxisNumbers` | `yes` or `no` |
+| `xAxisStep`, `yAxisStep` | how far apart the numbers are: `5`, `0.25`, no formulas |
+| `xAxisMinorSubdivisions`, `yAxisMinorSubdivisions` | into how many parts thin lines cut a step |
+| `xAxisLabel`, `yAxisLabel` | a text in quotes |
+| `xAxisArrowMode`, `yAxisArrowMode` | `"NONE"`, `"POSITIVE"` or `"BOTH"` |
+| `xAxisScale`, `yAxisScale` | `"linear"` or `"logarithmic"`; there is no 0 on a logarithmic axis, so its view begins above 0 |
+| `polarMode` | `yes`: a round grid |
+| `polarNumbers` | `no`: without the angles around it |
+| `degreeMode` | `yes`: angles in degrees |
+| `complex` | `yes`: calculates with complex numbers |
+| `squareAxes` | `yes`: a step across is as long as a step up |
+| `restrictGridToFirstQuadrant` | `yes`: grid and axes only where x and y are above 0 |
+| `userLockedViewport` | `yes`: nobody can move or zoom the graph |
+| `randomSeed` | a text in quotes: with it, random numbers are the same each time the graph is opened |
 
 ## A graph that exists already
 

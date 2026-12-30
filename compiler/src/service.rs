@@ -24,6 +24,7 @@ use crate::importer::take_over;
 use crate::json::{self, Object};
 use crate::project::{Project, Texts};
 use crate::python::{split_lines, strip};
+use crate::settings;
 use crate::signs::{GREEK, SIGNS, letters};
 use crate::syntax::{BUILTINS, COLORS, Mistake, OWN, SYNTAX, TYPES, WORDS, YIELDS, write_one};
 use crate::tidy::{retold, tidy, types_into};
@@ -112,10 +113,11 @@ pub fn mistakes(said: &str, main: &str) -> Vec<Value> {
         if row.is_empty() || is_count {
             continue;
         }
-        let placed = row.split_once(".plot:").filter(|(file, _)| !file.is_empty() && !file.contains(':'));
+        let own = |end: &'static str| row.split_once(&format!("{end}:")).map(|(file, rest)| (format!("{file}{end}"), rest));
+        let placed = own(".plot").filter(|(file, _)| file != ".plot" && !file.contains(':')).or_else(|| own(settings::FILE).filter(|(file, _)| file == settings::FILE));
         let placed = placed.and_then(|(file, rest)| {
             let (line, message) = rest.split_once(": ")?;
-            Some((format!("{file}.plot"), line.parse::<usize>().ok()?, message))
+            Some((file, line.parse::<usize>().ok()?, message))
         });
         out.push(match placed {
             Some((file, line, message)) => json!({"file": if file == MAIN { main } else { &file }, "line": line, "text": message}),

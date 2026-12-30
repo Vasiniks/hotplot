@@ -2,7 +2,7 @@
 use crate::glyphs::SIDE;
 use crate::panel::Side;
 use crate::pictures::Picture;
-use crate::scene::{Paint, Sheet, Vertex};
+use crate::scene::{Cover, Paint, Sheet, Vertex};
 use wgpu::util::DeviceExt;
 
 /// as many places in each pixel are looked at for the edges of shapes
@@ -18,6 +18,9 @@ pub struct Gpu {
     pub name: String,
     pub format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
+    /// for see-through lines, into a picture of their own
+    alone: wgpu::RenderPipeline,
+    covers: Vec<Covered>,
     layout: wgpu::BindGroupLayout,
     how: wgpu::Sampler,
     /// how large the graph is, and the whole window
@@ -28,6 +31,14 @@ pub struct Gpu {
     meshes: std::collections::HashMap<u64, (Rooms, wgpu::Buffer, wgpu::BindGroup)>,
     screen_layout: wgpu::BindGroupLayout,
     pub areas: crate::areas::Slots,
+    /// when the last picture was handed over, and how much work was in it
+    #[cfg(not(target_arch = "wasm32"))]
+    sent: Option<(web_time::Instant, f64)>,
+    /// ... and whether the browser says when that is done
+    #[cfg(target_arch = "wasm32")]
+    told_when_done: bool,
+    #[cfg(target_arch = "wasm32")]
+    asked: Option<(std::sync::Arc<std::sync::OnceLock<f64>>, f64)>,
     /// that a picture has too much in it was said
     told: bool,
     /// the list beside the graph: its triangles, and the picture with its letters; None until there is a list
@@ -38,7 +49,63 @@ pub struct Gpu {
     smooth: Option<(u32, u32, wgpu::TextureView)>,
 }
 
+/// a see-through line on the card
+struct Covered {
+    of: Cover,
+    view: wgpu::TextureView,
+    group: wgpu::BindGroup,
+    screen: (wgpu::Buffer, wgpu::BindGroup),
+}
+
 impl Gpu {
+    /// draws the see-through lines that are new, each by itself
+    fn cover(&mut self, e: &mut wgpu::CommandEncoder, all: &[Cover]) {
+        self.covers.truncate(all.len());
+        for (i, c) in all.iter().enumerate() {
+            if self.covers.get(i).is_some_and(|o| o.of == *c) {
+                continue;
+            }
+            if self.covers.get(i).is_none_or(|o| o.of.size != c.size) {
+                let t = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d { width: c.size[0], height: c.size[1], depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                });
+                let view = t.create_view(&Default::default());
+                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.how) }] });
+                let new = Covered { of: c.clone(), view, group, screen: screen(&self.device, &self.screen_layout) };
+                if i < self.covers.len() { self.covers[i] = new } else { self.covers.push(new) }
+            }
+            let o = &mut self.covers[i];
+            o.of.clone_from(c);
+            self.queue.write_buffer(&o.screen.0, 0, bytemuck::cast_slice(&[c.size[0] as f32, c.size[1] as f32, 0.0, 0.0, 1.0, 1.0, -c.corner[0], -c.corner[1]]));
+            let rooms = Rooms::new(&self.device, &c.vertices, &c.indices);
+            let mut pass = e.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &o.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.alone);
+            pass.set_bind_group(0, &o.screen.1, &[]);
+            pass.set_bind_group(1, &self.white, &[]);
+            for r in &rooms.all {
+                pass.set_vertex_buffer(0, r.0.slice(..));
+                pass.set_index_buffer(r.1.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..r.2, 0, 0..1);
+            }
+        }
+    }
     pub async fn new(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<(Gpu, wgpu::Adapter), String> {
         // Chrome on Windows can't choose and says so each time it is asked to
         #[cfg(target_arch = "wasm32")]
@@ -68,7 +135,7 @@ impl Gpu {
             ],
         });
         let groups = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&screen_layout), Some(&layout)], immediate_size: 0 });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let make = |blend: wgpu::BlendState, count: u32| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: None,
             layout: Some(&groups),
             vertex: wgpu::VertexState {
@@ -85,23 +152,34 @@ impl Gpu {
                 module: &shader,
                 entry_point: Some("pixel"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })],
             }),
             primitive: Default::default(),
             depth_stencil: None,
-            multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
+            multisample: wgpu::MultisampleState { count, ..Default::default() },
             multiview_mask: None,
             cache: None,
         });
+        let pipeline = make(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING, SAMPLES);
+        let alone = make(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING, 1);
         let how = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let screens = [(); 2].map(|_| screen(&device, &screen_layout));
         let rooms = vec![(room(&device, 1 << 20, wgpu::BufferUsages::VERTEX), room(&device, 1 << 18, wgpu::BufferUsages::INDEX))];
         let info = adapter.get_info();
-        let areas = crate::areas::Slots::new(crate::areas::Programs::new(&device, format, SAMPLES));
+        // many faint areas are added up: eight bits for each would be too few, if the card can do better
+        let fine = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Float);
+        let finer = if fine.allowed_usages.contains(wgpu::TextureUsages::RENDER_ATTACHMENT) && fine.flags.contains(wgpu::TextureFormatFeatureFlags::BLENDABLE) { wgpu::TextureFormat::Rgba16Float } else { format };
+        let areas = crate::areas::Slots::new(crate::areas::Programs::new(&device, format, finer, SAMPLES));
         let mut g = Gpu {
+            #[cfg(not(target_arch = "wasm32"))]
+            sent: None,
+            #[cfg(target_arch = "wasm32")]
+            told_when_done: info.backend == wgpu::Backend::BrowserWebGpu,
+            #[cfg(target_arch = "wasm32")]
+            asked: None,
             white: Gpu::texture(&device, &queue, &layout, &how, &Picture { width: 1, height: 1, pixels: vec![255; 4] }, false),
             name: format!("{} ({})", info.name, info.backend),
-            format, device, queue, pipeline, layout, how, screens, rooms, meshes: Default::default(), screen_layout, areas, told: false, side: None, pictures: vec![], words: vec![], smooth: None,
+            format, device, queue, pipeline, alone, covers: vec![], layout, how, screens, rooms, meshes: Default::default(), screen_layout, areas, told: false, side: None, pictures: vec![], words: vec![], smooth: None,
         };
         g.device.on_uncaptured_error(std::sync::Arc::new(|e| crate::give_up(&format!("the graphics card: {e}"))));
         g.words.clear();
@@ -249,8 +327,20 @@ impl Gpu {
             });
             self.smooth = Some((width, height, t.create_view(&Default::default())));
         }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(ms) = self.asked.as_ref().and_then(|a| a.0.get().copied()) {
+            self.areas.programs.took(self.asked.take().unwrap().1, ms);
+        }
         let mut e = self.device.create_command_encoder(&Default::default());
-        self.areas.prepare(&self.queue, &mut e, &sheet.areas, sheet.scale as f32, sheet.inverted, left as f32, [graph as f32, high as f32]);
+        // areas with nothing between them
+        let (mut runs, mut open): (Vec<Vec<_>>, _) = (vec![], false);
+        for &(paint, _) in &sheet.parts {
+            let Paint::Area(i) = paint else { open = false; continue };
+            if !std::mem::replace(&mut open, true) { runs.push(vec![]) }
+            runs.last_mut().unwrap().push(sheet.areas[i].clone());
+        }
+        self.areas.prepare(&self.queue, &mut e, &runs, sheet.scale as f32, sheet.inverted, left as f32, [graph as f32, high as f32]);
+        self.cover(&mut e, &sheet.covers);
         let [r, g, b] = if sheet.inverted { sheet.paper.map(|c| 1.0 - c) } else { sheet.paper };
         let mut pass = e.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
@@ -269,7 +359,9 @@ impl Gpu {
             pass.set_scissor_rect(left, 0, graph, high);
         }
         let (mut from, mut k) = (0, usize::MAX);
+        let (mut run, mut open) = (0, false);
         for &(paint, to) in sheet.parts.iter().filter(|_| graph > 0) {
+            let first = !std::mem::replace(&mut open, matches!(paint, Paint::Area(_)));
             let group = match paint {
                 Paint::Mesh(i) => {
                     let (rooms, _, group) = &self.meshes[&sheet.meshes[i].0.id];
@@ -284,13 +376,16 @@ impl Gpu {
                     k = usize::MAX;
                     continue;
                 }
-                Paint::Area(i) => {
-                    self.areas.draw(&mut pass, &sheet.areas[i]);
+                Paint::Area(_) => {
+                    if !first { continue }
+                    self.areas.draw(&mut pass, run, [left, 0, graph, high]);
+                    run += 1;
                     pass.set_pipeline(&self.pipeline);
                     pass.set_bind_group(0, &self.screens[0].1, &[]);
                     continue;
                 }
                 Paint::Plain => &self.white,
+                Paint::Cover(i) => &self.covers[i].group,
                 Paint::Picture(i) => &self.pictures[i],
                 Paint::Words(i) => self.words[i].as_ref().unwrap(),
             };
@@ -320,11 +415,28 @@ impl Gpu {
         }
         drop(pass);
         self.queue.submit([e.finish()]);
+        let sent = Some((web_time::Instant::now(), self.areas.did)).filter(|s| s.1 > 0.0 && !self.areas.at_once);
+        // A page is told when the card is done. Elsewhere one has to ask, and by the time of the next picture the answer says nothing.
+        #[cfg(target_arch = "wasm32")]
+        if let Some((start, did)) = sent.filter(|_| self.told_when_done) {
+            let took = std::sync::Arc::new(std::sync::OnceLock::new());
+            // one at a time: those behind it would wait for it too
+            if self.asked.is_none() {
+                self.asked = Some((took.clone(), did));
+                self.queue.on_submitted_work_done(move || { let _ = took.set(start.elapsed().as_secs_f64() * 1e3); });
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        { self.sent = sent }
     }
 
     /// until the card has done everything it was given
-    pub fn wait(&self) {
+    pub fn wait(&mut self) {
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((start, did)) = self.sent.take() {
+            self.areas.programs.took(did, start.elapsed().as_secs_f64() * 1e3);
+        }
     }
 
     /// draw it so many times without a window; milliseconds until the card was done, sorted
@@ -357,7 +469,9 @@ impl Gpu {
     pub fn picture_of(&mut self, sheet: &mut Sheet, side: Option<&mut Side>, width: u32, height: u32) -> Vec<u8> {
         let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
         let t = self.canvas(width, height);
+        let patient = !std::mem::replace(&mut self.areas.at_once, true);
         self.draw(sheet, side, &t.create_view(&Default::default()), width, height);
+        self.areas.at_once = !patient;
         let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let b = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * height) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         let mut e = self.device.create_command_encoder(&Default::default());

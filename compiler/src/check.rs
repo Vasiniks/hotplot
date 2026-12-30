@@ -370,7 +370,7 @@ pub fn check(decls: &mut [Decl], builder: &mut Builder, new_names: bool) -> Vec<
         }
         for n in if is_raw { &d.defines[..] } else { std::slice::from_ref(d.name()) } {
             if &**n == "i" && unit && !is_raw {
-                bad.push(d.told("i is the imaginary unit here, this graph calculates with complex numbers (graph.json): choose another name"));
+                bad.push(d.told("i is the imaginary unit here, this graph calculates with complex numbers (complex: yes in graph.settings): choose another name"));
             }
             if matches!(&**n, "x" | "y" | "e") && !is_raw {
                 let means = if &**n == "e" { "2.718..." } else { "curves use it" };

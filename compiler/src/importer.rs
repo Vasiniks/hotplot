@@ -18,6 +18,7 @@ use crate::parts::all_of;
 use crate::names::{NameTable, Place, desmos, guess, guess_local};
 use crate::project::{Memory, Project, Texts, data_address};
 use crate::python::repr;
+use crate::settings;
 use crate::shorten::{sayable, shorten_all};
 use crate::short::{actions_of, expand_all};
 use crate::steps::{endless, late};
@@ -930,6 +931,7 @@ impl<'a> Taker<'a> {
             rest.insert("ticker".into(), t.iter().filter(|(k, _)| !is_told(k)).map(|(k, v)| (k.clone(), v.clone())).collect::<Object>().into());
         }
         let mut files = self.files(decls, &places, ticker, rows)?;
+        files.insert(settings::FILE.into(), settings::write(&settings::take(&mut rest)));
         files.insert("graph.json".into(), dump_indented(&rest.into(), 1) + "\n");
         Ok(files)
     }

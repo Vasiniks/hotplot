@@ -77,6 +77,7 @@ pub fn smooth(g: &mut Graph, folder: &Path, scale: f64, times: usize, seconds: O
     let p = Pictures::new(folder.into(), None).of(g, &mut gpu, None);
     let mut scene = Scene::new(g, p, scale);
     scene.for_window(&gpu);
+    gpu.areas.at_once = false;
     let mut sheet = Sheet::default();
     let (size, home) = (g.size, g.viewport);
     let (w, h) = ((size.0 * scale).round() as u32, (size.1 * scale).round() as u32);
@@ -90,7 +91,7 @@ pub fn smooth(g: &mut Graph, folder: &Path, scale: f64, times: usize, seconds: O
         let made = start.elapsed().as_secs_f64() * 1e3;
         gpu.draw(&mut sheet, None, &view, w, h);
         gpu.wait();
-        ([start.elapsed().as_secs_f64() * 1e3, made], scene.behind(), sheet.meshes.iter().map(|m| m.0.id).chain(sheet.areas.iter().map(|a| a.stamp())).collect())
+        ([start.elapsed().as_secs_f64() * 1e3, made], scene.behind() || gpu.areas.behind(), sheet.meshes.iter().map(|m| m.0.id).chain(sheet.areas.iter().map(|a| a.stamp())).collect())
     };
     let settled = |g: &mut Graph, picture: &mut dyn FnMut(&mut Graph) -> ([f64; 2], bool, Vec<u64>)| -> f64 {
         let start = Instant::now();

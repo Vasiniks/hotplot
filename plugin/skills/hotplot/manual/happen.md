@@ -22,7 +22,8 @@ action mark(spot) =
 - `rest = ...` names a part for the lines below. It changes nothing.
 - Writing something without a value leaves the variable as it was, and Desmos says nothing.
 - A click may hold the lines itself, `click:` with them underneath. `index` works for a list of points and of shapes.
-- A whole number from 1 to 6: `floor(6 * random()) + 1`.
+- A whole number from 1 to 6: `floor(6 * random()) + 1`. One of several: `random([red, blue, green])`.
+- The same chance each time the graph is opened: `randomSeed: "any text"` in [`graph.settings`](projects.md#settings-of-the-graph).
 
 ## The ticker
 

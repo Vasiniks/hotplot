@@ -274,7 +274,7 @@ impl Inked {
                 }
                 _ => (&sheet.vertices, &sheet.indices[from as usize..to as usize]),
             };
-            let (solid, covers) = match paint { Paint::Plain | Paint::Mesh(_) | Paint::Area(_) => (false, 1.0), Paint::Picture(_) => (true, 1.0), Paint::Words(i) => match words(i) { Some(part) => (true, part), None => { from = to; continue } } };
+            let (solid, covers) = match paint { Paint::Plain | Paint::Mesh(_) | Paint::Area(_) => (false, 1.0), Paint::Picture(_) => (true, 1.0), Paint::Cover(_) => { from = to; continue } Paint::Words(i) => match words(i) { Some(part) => (true, part), None => { from = to; continue } } };
             for t in indices.chunks_exact(3) {
                 let v = [0, 1, 2].map(|k| &vertices[t[k] as usize]);
                 let p = v.map(|v| [v.at[0] / scale as f32, v.at[1] / scale as f32]);

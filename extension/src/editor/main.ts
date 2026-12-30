@@ -12,6 +12,8 @@ import examples from './examples.json' with { type: 'json' };
 import { Decorations } from './decorate.ts';
 import { registerIntellisense, SHOW } from './intellisense.ts';
 import { registerLanguage } from './language.ts';
+import { registerSettings } from './settings.ts';
+import { FILE } from '../shared/settings.ts';
 import type { Entry } from './menu.ts';
 import { openMenu } from './menu.ts';
 import type { Block } from './outline.ts';
@@ -51,7 +53,7 @@ class Window {
 
   constructor(words: Words, set: Settings) {
     this.set = set;
-    defineThemes(); registerLanguage(words);
+    defineThemes(); registerLanguage(words); registerSettings();
     this.view = monaco.create($('editor'), {
       model: null, automaticLayout: true, fontSize: set.size,
       minimap: { enabled: false }, scrollBeyondLastLine: true, renderLineHighlight: 'line', lineNumbersMinChars: 3, lineDecorationsWidth: 12, padding: { top: 6 },
@@ -66,7 +68,7 @@ class Window {
     this.draw.tint = set.tint;
     this.sync = new Sync(
       { compile: files => ask('compile', { files }), back: (files, before, after) => ask('back', { files, before, after }), import: async graph => prepared((await ask('import', { graph })).files) },
-      { files: () => this.project.files(), open: files => this.show(files), write: files => { this.project.write(files, true); this.tabs(); } },
+      { files: () => this.project.files(), open: files => this.show(files), write: files => { this.project.write(files, true); if (FILE in files && !this.open.includes(FILE)) this.open.push(FILE); this.tabs(); } },
       { apply: (graph, changed) => this.apply(graph, changed), compiled: p => this.compiled(p), status: (s, l) => this.tell(s, l), wrote: lines => this.wrote(lines), save: s => void keep(this.key, s, this.title) });
     registerIntellisense(this.project, words, { value: name => { const id = this.idOf(name); return id ? this.values.get(this.sync.live(id)) ?? null : null; } });
     helpTyping(this.view, words, text => this.whisper(text));
@@ -91,7 +93,7 @@ class Window {
     if (m.type === 'opened') {
       this.engine = { on: m.engine }; this.title = m.title;
       const before = await kept(m.key);
-      if (m.key === 'new' && before && m.graph.expressions.list.every(blank) && Object.values(before.files).some(t => t.trim())) await keep(LAST, before, before.title);
+      if (m.key === 'new' && before && m.graph.expressions.list.every(blank) && Object.entries(before.files).some(([f, t]) => f !== FILE && t.trim())) await keep(LAST, before, before.title);
       this.key = m.key;
       await this.sync.opened(m.graph, m.key === 'new' && m.graph.expressions.list.every(blank) ? null : before);
     } else if (m.type === 'edited') await this.sync.edited(m.graph, m.selected);
@@ -158,7 +160,7 @@ class Window {
   private show(files: Record<string, string>) {
     this.view.setModel(null); this.places.clear(); this.values.clear();
     this.project.open(files);
-    this.open = [MAIN];
+    this.open = [MAIN, FILE];
     this.turnTo(MAIN);
   }
 
@@ -200,8 +202,8 @@ class Window {
       return tab;
     }));
     $('tabs').querySelector('.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    const names = this.project.names(), shown = this.set.files && names.length > 1;
-    $('files').hidden = !shown; $('files-button').hidden = names.length < 2; $('files-button').setAttribute('aria-pressed', String(shown));
+    const names = this.project.names(), many = names.filter(f => f !== FILE).length > 1, shown = this.set.files && many;
+    $('files').hidden = !shown; $('files-button').hidden = !many; $('files-button').setAttribute('aria-pressed', String(shown));
     if (!shown) return;
     const at = $('files').scrollTop;
     $('files').replaceChildren(...[MAIN, ...names.filter(f => f !== MAIN).sort()].map(f => {
@@ -215,7 +217,7 @@ class Window {
   }
 
   private fileEntries(file: string): Entry[] {
-    return [{ label: 'New file…', run: () => this.newFile() }, ...(file === MAIN ? [] : [{ label: `Delete ${file}`, run: () => this.deleteFile(file) }])];
+    return [{ label: 'New file…', run: () => this.newFile() }, ...(file === MAIN || file === FILE ? [] : [{ label: `Delete ${file}`, run: () => this.deleteFile(file) }])];
   }
 
   private crumbs() {

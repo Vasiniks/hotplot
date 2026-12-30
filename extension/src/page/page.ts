@@ -1,6 +1,6 @@
 // On desmos.com/calculator, in the page's own world: the two buttons, the frames they open, and the graph that goes between them.
 import type { Graph } from '../shared/graph.ts';
-import { merged, own } from '../shared/graph.ts';
+import { own } from '../shared/graph.ts';
 import type { FromEditor, FromEngine, ToEditor, ToEngine } from '../shared/protocol.ts';
 import { Desmos, otherText, press, PRESS } from './desmos.ts';
 import { Frame } from './frame.ts';
@@ -128,8 +128,7 @@ class Page {
   private async apply(m: FromEditor & { type: 'apply' }) {
     try {
       if (this.engine) {
-        const next = merged(await this.ask(), m.graph, m.changed === 'all' ? 'all' : new Set(m.changed));
-        this.engine.say({ type: 'load', graph: this.last = next });
+        const next = await this.answer(turn => ({ type: 'apply', turn, graph: m.graph, changed: m.changed }));
         this.editor?.say({ type: 'applied', turn: m.turn, graph: own(next) });
       } else {
         this.desmos.apply(m.graph, m.changed);
@@ -212,10 +211,11 @@ class Page {
   }
 
   /** the graph as the engine has it now */
-  private ask(type: 'state' | 'stop' = 'state') {
+  private ask(type: 'state' | 'stop' = 'state') { return this.answer(turn => ({ type, turn })); }
+  private answer(question: (turn: number) => ToEngine) {
     return new Promise<Graph>((done, failed) => {
       const turn = ++this.turn;
-      this.asked.set(turn, { done, failed }); this.engine!.say({ type, turn });
+      this.asked.set(turn, { done, failed }); this.engine!.say(question(turn));
       setTimeout(() => { if (this.asked.delete(turn)) failed(new Error('The engine doesn’t answer')); }, PATIENCE);
     });
   }

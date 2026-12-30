@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from hotplot import functions
+from hotplot import functions, settings
 from hotplot.build import compile_project
 from hotplot.project import Project
 from hotplot.syntax import BUILTINS, YIELDS
@@ -49,6 +49,12 @@ class Manual(unittest.TestCase):
                 for file in folder.glob("*.plot"):
                     self.assertEqual(tidy(read(file)), read(file))
                 self.assertIn(f"`examples/{folder.name}`", read(SKILL / "SKILL.md"))
+
+    def test_settings_of_the_graph(self):
+        part = read(SKILL / "manual" / "projects.md").split("## Settings of the graph")[1].split("\n## ")[0]
+        self.assertEqual({n for row in re.findall(r"^\| (`.*?) \|", part, re.M) for n in re.findall(r"`(\w+)`", row)}, set(settings.KNOWN))
+        for text in re.findall(r"^```text\n(viewport.*?)^```", read(PAGES[0]) + part, re.M | re.S):
+            self.assertEqual(settings.write(settings.read(text)[0]), text)
 
     def test_page_of_functions(self):
         self.assertEqual(read(SKILL / "manual" / "functions.md"), functions.page(), "python -m hotplot.functions > plugin/skills/hotplot/manual/functions.md")
