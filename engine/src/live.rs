@@ -341,7 +341,8 @@ impl Item {
     fn further(&mut self, g: &mut Graph, i: usize, left: &mut f64) {
         if let Some(mut j) = self.running.take() {
             let start = Instant::now();
-            if *left > 0.0 && j.go(Some(start + Duration::from_secs_f64(PART.min(*left) / 1e3))) { self.take_back(g, i, j) } else { self.running = Some(j) }
+            let part = if self.at.as_ref().is_some_and(|a| a.1.elapsed() < STILL) { PART } else { PART_STILL };
+            if *left > 0.0 && j.go(Some(start + Duration::from_secs_f64(part.min(*left) / 1e3))) { self.take_back(g, i, j) } else { self.running = Some(j) }
             *left -= start.elapsed().as_secs_f64() * 1e3;
         }
     }
@@ -363,6 +364,18 @@ impl Item {
         self.arrived();
         if let Some(j) = self.back.take() {
             self.take_back(g, i, j);
+        }
+        // The paper stands still, and what is being worked out is for another place: nobody waits for that anymore. (A thread goes on to its end.)
+        let old = |j: &mut Box<Job>| j.view != view || j.more > 0.0;
+        if self.at.as_ref().unwrap().1.elapsed() >= STILL {
+            #[cfg(target_arch = "wasm32")]
+            let gone = self.running.take_if(old).is_some();
+            #[cfg(not(target_arch = "wasm32"))]
+            let gone = false;
+            if self.asking.take_if(old).is_some() || gone {
+                g.busy.remove(&i);
+                g.shown[i] = None;
+            }
         }
         if !self.look_first(g, i, view, left) {
             #[cfg(target_arch = "wasm32")]
