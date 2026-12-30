@@ -151,7 +151,10 @@ pub struct Graph {
     /// who reads a name, and everything that hangs on it
     readers: Vec<Vec<Name>>,
     pub below: HashMap<Name, HashSet<Name>>,
-    pub draw_places: u32,
+    /// where each random number is drawn: the item, the part of it, and which one there
+    pub draw_places: Vec<Rc<str>>,
+    /// that text for what is read now
+    pub writing: String,
     /// parameters of the function whose slope is being found
     pub own: Vec<Name>,
     /// names of functions, and all names the graph defines
@@ -218,10 +221,16 @@ pub struct Graph {
     pub listed: usize,
     pub base: usize,
     pub ix: usize,
-    pub loop_key: u64,
+    /// the loops that run, outermost first: over a list or not, and the round; those of what is worked out now begin at `trail_from`
+    pub trail: Vec<(bool, f64)>,
+    pub trail_from: usize,
+    /// so many clicks and ticks were done
+    pub event: u64,
     /// what is worked out now is counted in floats only (num.rs)
     pub plain: bool,
-    pub seed: u64,
+    pub seed: Rc<str>,
+    /// f(1) and f(2) draw different numbers; in graphs saved before Desmos did that they don't
+    pub by_params: bool,
     pub draws: u64,
     /// calls of functions that call themselves: how many are open, whether that became too many, and what the earlier ones gave
     /// (as long as `known_for` is the reader: until then no name can have another value)
@@ -269,14 +278,11 @@ impl Graph {
         let all: Vec<&Json> = list.iter().copied().chain(&more).collect();
         let list = &all[..];
         let mut g = Graph { listed, names: Names::default(), defs: vec![], items: vec![], codes: vec![], instances: HashMap::new(), open: vec![], unsolved: vec![], made: vec![], floor: 0, varying: vec![], compiled: HashMap::new(), readers: vec![], below: HashMap::new(),
-            draw_places: 0, own: vec![], functions: HashSet::new(), lost: HashSet::new(), defined: HashSet::new(), twice: HashSet::new(), columns: HashSet::new(), own_cells: HashMap::new(), fits: HashMap::new(), recursive: HashSet::new(), started: HashSet::new(), starts: vec![], kinds_changed: 0, said: vec![], ticker: None, min_step: None, dt: 0, index: 1, role: Role::Plain, graph: json["graph"].clone(), options: Json::Null, degrees: json["graph"]["degreeMode"] == true && json["graph"]["complex"] != true, viewport,
+            draw_places: vec![], writing: String::new(), own: vec![], functions: HashSet::new(), lost: HashSet::new(), defined: HashSet::new(), twice: HashSet::new(), columns: HashSet::new(), own_cells: HashMap::new(), fits: HashMap::new(), recursive: HashSet::new(), started: HashSet::new(), starts: vec![], kinds_changed: 0, said: vec![], ticker: None, min_step: None, dt: 0, index: 1, role: Role::Plain, graph: json["graph"].clone(), options: Json::Null, degrees: json["graph"]["degreeMode"] == true && json["graph"]["complex"] != true, viewport,
             size, shown: vec![], kept: HashMap::new(), slowly: HashMap::new(), close: None, near_enough: vec![], large: HashSet::new(), moving: false, live: false, tasks: HashMap::new(), busy: HashSet::new(), drawn: HashMap::new(), more: 0.0,
-            now: 1, count: 0, reader: 0, reading: vec![], failed: None, slots: Vec::with_capacity(1 << 14), base: 0, ix: 0, loop_key: 0, plain: false, seed: 0, draws: 0,
+            now: 1, count: 0, reader: 0, reading: vec![], failed: None, slots: Vec::with_capacity(1 << 14), base: 0, ix: 0, trail: vec![], trail_from: 0, event: 0, plain: false, seed: json["randomSeed"].as_str().unwrap_or("").into(), by_params: json["includeFunctionParametersInRandomSeed"] == true, draws: 0,
             depth: 0, too_deep: false, step: crate::run::STEP, around: 0, waits: None, climbed: None, known: HashMap::new(), known_for: 0,
             acting: false, drawn_slots: vec![], watch: false, slow: 0.0, compiling: 0.0, inside: 0 };
-        for b in json["randomSeed"].as_str().unwrap_or("").bytes() {
-            g.seed = (g.seed ^ b as u64).wrapping_mul(0x100000001B3);
-        }
         for (w, v) in [(DT, f64::NAN), (INDEX, f64::NAN), ("\\width", size.0), ("\\height", size.1)] {
             let n = g.names.id(w);
             g.grow();
@@ -330,6 +336,7 @@ impl Graph {
         g.shown.resize_with(g.items.len(), || None);
         let ticker = &json["expressions"]["ticker"];
         if let Some(h) = ticker["handlerLatex"].as_str().filter(|h| !h.is_empty()) {
+            g.writing = "iddcg_ticker_guid_internal".into(); // (Desmos's name for it)
             g.ticker = Some(g.add_formula("ticker", h, usize::MAX));
             let m = ticker["minStepLatex"].as_str().filter(|h| !h.is_empty()).unwrap_or("0");
             g.min_step = Some(g.add_formula("ticker's minimum step", m, usize::MAX));
@@ -373,7 +380,11 @@ impl Graph {
     /// a formula of this graph as a tree
     pub fn read(&mut self, latex: &str) -> Result<Ast, Error> {
         let (functions, defined) = (&self.functions, &self.defined);
-        parse(latex, &mut self.names, &|n| functions.contains(&n), &|n| defined.contains(&n), &mut self.draw_places)
+        let from = self.draw_places.len();
+        let mut count = from as u32;
+        let ast = parse(latex, &mut self.names, &|n| functions.contains(&n), &|n| defined.contains(&n), &mut count);
+        self.draw_places.extend((0..count as usize - from).map(|k| format!("{}::vc{k}", self.writing).into()));
+        ast
     }
 
     pub fn add_formula(&mut self, label: &str, latex: &str, item: usize) -> u32 {
@@ -389,10 +400,10 @@ impl Graph {
         if !body.contains(name.chars().next().unwrap_or(' ')) && !body.contains(['=', '<', '>']) && !name.starts_with('\\') {
             return false; // most of them: nothing to read
         }
-        let draws = self.draw_places;
+        let draws = self.draw_places.len();
         let ast = self.read_body(name, body);
         self.grow();
-        self.draw_places = draws;
+        self.draw_places.truncate(draws);
         let Ok(ast) = ast else { return false };
         reads_or_sets(&ast, n) || matches!(&ast, Ast::Compare(_, how) if how[0] == crate::parse::Cmp::Eq)
     }
@@ -443,7 +454,7 @@ impl Graph {
     /// functions that call themselves or one another
     fn find_recursive(&mut self, list: &[&Json]) {
         let mut calls: HashMap<Name, HashSet<Name>> = HashMap::new();
-        let draws = self.draw_places;
+        let draws = self.draw_places.len();
         for e in list.iter().filter(|e| e["type"] == "expression") {
             let Some((f, Some(params), body)) = self.names.head(e["latex"].as_str().unwrap_or("")) else { continue };
             let f = self.names.id(&f);
@@ -451,7 +462,7 @@ impl Graph {
             let mut params = params.iter().map(|p| self.names.id(p)).collect();
             names_in(&a, &mut params, calls.entry(f).or_default());
         }
-        self.draw_places = draws;
+        self.draw_places.truncate(draws);
         for &f in calls.keys() {
             let (mut seen, mut todo) = (HashSet::new(), vec![f]);
             while let Some(g) = todo.pop() {
@@ -509,6 +520,7 @@ impl Graph {
         let at = self.items.len();
         let id = e["id"].as_str().map(String::from).unwrap_or_else(|| at.to_string());
         let mut item = Item { id: id.clone(), kind: Kind::Formula, def: None, curve: None, columns: vec![], parts: vec![], json: e.clone(), hidden: e["hidden"] == true && e["showLabel"] != true, label_only: e["hidden"] == true && e["showLabel"] == true, folder: None, front: e["foreground"] == true, over: false };
+        self.writing = format!("id{id}");
         let mut parts: Vec<(&'static str, &str)> = vec![];
         match e["type"].as_str().unwrap_or("") {
             "folder" => item.kind = Kind::Folder,
@@ -606,6 +618,7 @@ impl Graph {
             if latex.is_empty() {
                 continue;
             }
+            self.writing = format!("id{id}{}", crate::chance::part(part, &id));
             let n = self.add_formula(&format!("item {id} {part}"), latex, at);
             item.parts.push((part, n));
         }
@@ -624,10 +637,13 @@ impl Graph {
         if function || !plain || !s.is_object() {
             return Ok(ast);
         }
+        let place = self.writing.clone();
         let mut read = |key: &str, wanted: bool, or: f64| -> Result<Option<Ast>, Error> {
             if !wanted {
                 return Ok(None);
             }
+            // an item `id7` has its ends at `id7::lm7` and so on
+            self.writing = format!("{place}::{}{}", match key { "min" => "lm", "max" => "lM", _ => "ls" }, place.trim_start_matches("id"));
             match s[key].as_str().filter(|l| !l.trim().is_empty()) {
                 // (what is wrong with an end is said by the row alone: check.rs)
                 Some(l) => {
@@ -951,7 +967,9 @@ impl Graph {
         self.open.push(Open { key: key.clone(), code: place, guess: None });
         let done = loop {
             let from = self.made.len();
-            let round = compile_function(self, &ast, &with_kinds, replaced.len());
+            // (the variables of a curve are no parameters: y=x+random() is one straight line)
+            let own = if self.names.list[f as usize].contains(" curve ") { 0 } else { params.len() };
+            let round = compile_function(self, &ast, &with_kinds, with_kinds.len() - own);
             let own = self.unsolved[asked..].contains(&at);
             let mut k = 0;
             self.unsolved.retain(|&u| {

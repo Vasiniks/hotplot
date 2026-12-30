@@ -290,12 +290,14 @@ impl Graph {
         let d = if key == "latex" { self.items[i].def } else { self.part(i, key) };
         let Some(d) = d else {
             let id = self.items[i].id.clone();
+            self.writing = format!("id{id}{}", crate::chance::part(key, &id));
             let d = self.add_formula(&format!("item {id} {key}"), text, i);
             self.items[i].parts.push((key, d));
             self.shown[i] = None;
             return;
         };
         let body = if key == "latex" { self.names.head(text).map_or(text, |h| h.2) } else { text };
+        self.writing = format!("id{}{}", self.items[i].id, if key == "latex" { String::new() } else { crate::chance::part(key, &self.items[i].id) });
         if let Ok(a) = self.read(body) {
             self.grow();
             self.defs[d as usize].ast = Some(Rc::new(a));

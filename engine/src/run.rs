@@ -1,5 +1,6 @@
 //! Working out values. A definition is only computed when something needs it, and again only when something it READ last time
 //! has a new value (`Graph::fresh`): a picture that is hidden never asks for its size, so nothing behind the size runs.
+use crate::chance::Dice;
 use crate::row::{Part, Row};
 use crate::code::{Bin, Code, Draw, Fold, Id, Map, Node, Run, Un};
 use crate::graph::Graph;
@@ -145,31 +146,6 @@ enum Held {
     Own(Val),
 }
 
-/// a generator of our own: Desmos doesn't say how it draws
-struct Dice(u64);
-impl Dice {
-    fn mix(&mut self, x: u64) {
-        self.0 = (self.0 ^ x).wrapping_mul(0x9E3779B97F4A7C15);
-        self.0 ^= self.0 >> 29;
-    }
-    fn next(&mut self) -> f64 {
-        self.0 = self.0.wrapping_add(0x9E3779B97F4A7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
-        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
-    }
-    fn mix_value(&mut self, v: &Val) {
-        match v {
-            Val::Num(n) => self.mix(n.v().to_bits()),
-            Val::Point(p) => p.iter().for_each(|n| self.mix(n.v().to_bits())),
-            Val::Nums(l) => l.iter().for_each(|n| self.mix(n.v().to_bits())),
-            Val::Points(l) => l.iter().flatten().for_each(|n| self.mix(n.v().to_bits())),
-            v => self.mix(v.len() as u64),
-        }
-    }
-}
-
 impl Graph {
     // ---------------------------------------------------------------- definitions
 
@@ -208,10 +184,9 @@ impl Graph {
             return;
         };
         self.count += 1;
-        let before = (self.reader, self.failed.take(), self.reading.len(), self.loop_key, std::mem::take(&mut self.acting), std::mem::take(&mut self.plain));
+        let before = (self.reader, self.failed.take(), self.reading.len(), self.go_in(), std::mem::take(&mut self.acting), std::mem::take(&mut self.plain));
         let calls = (std::mem::take(&mut self.depth), std::mem::take(&mut self.too_deep), std::mem::take(&mut self.around), self.waits.take());
         self.reader = self.count;
-        self.loop_key = 0;
         let start = self.watch.then(|| (web_time::Instant::now(), std::mem::take(&mut self.inside)));
         let v = self.run(&code, &[]);
         let failed = self.failed.take();
@@ -231,7 +206,8 @@ impl Graph {
         def.checked = self.now;
         def.reads.clear();
         def.reads.extend(self.reading.drain(before.2..));
-        (self.reader, self.failed, self.loop_key, self.acting, self.plain) = (before.0, before.1, before.3, before.4, before.5);
+        self.go_out(before.3);
+        (self.reader, self.failed, self.acting, self.plain) = (before.0, before.1, before.4, before.5);
         (self.depth, self.too_deep, self.around, self.waits) = calls;
     }
 
@@ -382,10 +358,11 @@ impl Graph {
     }
     /// what a function gives for these values: nothing around it plays a part
     pub fn of_itself(&mut self, code: &Rc<Code>, args: Vec<Val>) -> Val {
-        let (from, key, plain) = (self.slots.len(), std::mem::take(&mut self.loop_key), std::mem::replace(&mut self.plain, true));
+        let (from, key, plain) = (self.slots.len(), self.go_in(), std::mem::replace(&mut self.plain, true));
         self.slots.extend(args.into_iter().map(|v| counted(v, |n| !n.is_plain(), Num::plain)));
         let v = self.framed(code, from, |g, c| g.val(c, c.root));
-        (self.loop_key, self.plain) = (key, plain);
+        self.go_out(key);
+        self.plain = plain;
         v
     }
     /// the value of a definition that is a number
@@ -406,10 +383,11 @@ impl Graph {
             self.slots.push(v);
         }
         let code = self.codes[code as usize].clone();
-        let key = std::mem::take(&mut self.loop_key);
+        let key = self.go_in();
         self.plain = plain || again;
         let v = self.framed(&code, from, f);
-        (self.loop_key, self.plain) = (key, plain);
+        self.go_out(key);
+        self.plain = plain;
         v
     }
 
@@ -1035,7 +1013,8 @@ impl Graph {
                 if n > LONGEST {
                     return self.fail("Lists may not have more than 10,000 elements.");
                 }
-                let key = self.loop_key;
+                let round = self.trail.len();
+                self.trail.push((true, 0.0));
                 let v = self.gather(c, ty.element(), n, f.body, |g, i| {
                     let mut rest = i;
                     for (k, l) in lists.iter().enumerate() {
@@ -1049,9 +1028,9 @@ impl Graph {
                         let s = g.base + s as usize;
                         g.slots[s] = Val::None;
                     }
-                    g.loop_key = key.wrapping_mul(0x100000001B3) ^ (i as u64 + 1);
+                    g.trail[round].1 = (i + 1) as f64;
                 });
-                self.loop_key = key;
+                self.trail.truncate(round);
                 v
             }
             Node::Filter(m, slot) => {
@@ -1169,11 +1148,7 @@ impl Graph {
             Node::Shuffle(d) => {
                 let l = self.val(c, d.from.unwrap());
                 let mut dice = self.dice(c, d);
-                let mut by: Vec<usize> = (0..l.len()).collect();
-                for i in (1..by.len()).rev() {
-                    by.swap(i, (dice.next() * (i + 1) as f64) as usize);
-                }
-                choose(&l, &by)
+                choose(&l, &dice.order(l.len()))
             }
             Node::Big(b) => self.big(c, b, n),
             Node::Extra(..) => self.extra(c, n),
@@ -1185,15 +1160,19 @@ impl Graph {
     fn big(&mut self, c: &Code, b: &Run, n: Id) -> Val {
         let ty = c.tys[n as usize];
         let (from, to) = (self.num(c, b.from).v(), self.num(c, b.to).v());
-        let key = self.loop_key;
-        let set = |g: &mut Self, x: Num, i: u64| {
+        let round = self.trail.len();
+        // (an integral is no loop: one number for all of it)
+        self.trail.push((false, f64::NAN));
+        let set = |g: &mut Self, x: Num, _: u64| {
             let k = g.base + b.slot as usize;
             g.slots[k] = Val::Num(if b.kind == Big::Integral { x } else { x.plain() });
             for &s in &b.lazy {
                 let k = g.base + s as usize;
                 g.slots[k] = Val::None;
             }
-            g.loop_key = key.wrapping_mul(0x100000001B3) ^ (i + 1);
+            if b.kind != Big::Integral {
+                g.trail[round].1 = x.v();
+            }
         };
         let y = if b.kind == Big::Integral {
             // every coordinate, every element on its own
@@ -1281,7 +1260,8 @@ impl Graph {
                     set(self, float(from + i as f64), i);
                     let x = self.val(c, b.body);
                     if y.as_ref().is_some_and(|y| y.len() != x.len()) {
-                        (self.loop_key, self.plain) = (key, plain);
+                        self.trail.truncate(round);
+                        self.plain = plain;
                         return self.fail(&format!("Can't sum a list whose length depends on summation index '{}'.", b.name));
                     }
                     y = Some(match (y, x) {
@@ -1292,7 +1272,8 @@ impl Graph {
                         (Some(a @ Val::Thing(_)), x) => match crate::things::joined(&a, &x, product) {
                             Ok(v) => v,
                             Err(e) => {
-                                (self.loop_key, self.plain) = (key, plain);
+                                self.trail.truncate(round);
+                                self.plain = plain;
                                 return self.fail(&e);
                             }
                         },
@@ -1307,7 +1288,7 @@ impl Graph {
             self.plain = plain;
             if plain { counted(y, |n| !n.is_plain(), Num::plain) } else { y.settled() }
         };
-        self.loop_key = key;
+        self.trail.truncate(round);
         y
     }
 
@@ -1380,22 +1361,35 @@ impl Graph {
 
     // ---------------------------------------------------------------- random
 
+    /// what is worked out from here on has its own loops
+    fn go_in(&mut self) -> usize {
+        std::mem::replace(&mut self.trail_from, self.trail.len())
+    }
+    fn go_out(&mut self, before: usize) {
+        self.trail.truncate(self.trail_from);
+        self.trail_from = before;
+    }
+    /// all that a random number hangs on, in Desmos's order: the graph, the place, the values of the function's parameters, the rounds of the loops, the click or tick, and the seed that is written there
     fn dice(&mut self, c: &Code, d: &Draw) -> Dice {
-        let mut dice = Dice(self.seed ^ (d.place as u64) << 32);
-        dice.mix(self.loop_key);
-        if self.acting {
-            self.draws += 1;
-            if d.seed.is_none() {
-                dice.mix(self.draws);
-            }
-        }
+        let mut dice = Dice::new(format!("{}::{}", self.seed, self.draw_places[d.place as usize - 1]));
         for &p in &d.params {
             let v = self.val(c, p);
-            dice.mix_value(&v);
+            dice.mix("fc", crate::chance::value(&v, c.tys[p as usize]));
+        }
+        for k in d.loops.0..d.loops.1 {
+            let (list, round) = self.trail[self.trail_from + k as usize];
+            if round.is_nan() {
+                continue;
+            }
+            dice.mix(if list { "li" } else { "ro" }, crate::chance::written(round));
+        }
+        if self.acting {
+            self.draws += 1;
+            dice.mix("ec", self.event + 1); // (the one that is being done)
         }
         if let Some(s) = d.seed {
-            let s = self.num(c, s);
-            dice.mix_value(&Val::Num(s));
+            let s = self.num(c, s).v();
+            dice.mix("us", crate::chance::written(s));
         }
         dice
     }
@@ -1408,31 +1402,22 @@ impl Graph {
         if count.is_some_and(|n| n > LONGEST as f64) {
             return self.fail("Lists may not have more than 10,000 elements.");
         }
+        let from = d.from.map(|l| self.val(c, l));
         let mut dice = self.dice(c, d);
-        let Some(from) = d.from else {
-            return match count {
-                None => Val::Num(float(dice.next())),
-                Some(n) => Val::Nums(Row::new((0..n as usize).map(|_| float(dice.next())).collect())),
-            };
+        let numbers = |dice: &mut Dice, one: &dyn Fn(&mut Dice) -> f64| match count {
+            None => Val::Num(float(one(dice))),
+            Some(n) => Val::Nums(Row::new((0..n as usize).map(|k| float(one(&mut dice.of(k)))).collect())),
         };
-        let l = self.val(c, from);
+        let Some(l) = from else { return numbers(&mut dice, &|d| d.number()) };
         if let Some(s) = crate::things::spread_in(&l) {
-            let s = s.clone();
-            return match count {
-                None => Val::Num(float(s.inverse(dice.next()))),
-                Some(n) => Val::Nums(Row::new((0..n as usize).map(|_| float(s.inverse(dice.next()))).collect())),
-            };
+            return numbers(&mut dice, &|d| s.drawn(d));
         }
         let n = l.len();
+        let place = |d: &Dice| if n == 0 { usize::MAX } else { (d.number() * n as f64) as usize };
         match count {
-            None => l.at(if n == 0 { usize::MAX } else { (dice.next() * n as f64) as usize }),
-            Some(k) => {
-                if matches!(l, Val::Nums(_)) && n == 0 {
-                    return Val::Nums(Row::new(vec![NAN; k as usize]));
-                }
-                let at: Vec<usize> = (0..k as usize).map(|_| if n == 0 { usize::MAX } else { (dice.next() * n as f64) as usize }).collect();
-                choose(&l, &at)
-            }
+            None => l.at(place(&dice)),
+            Some(k) if matches!(l, Val::Nums(_)) && n == 0 => Val::Nums(Row::new(vec![NAN; k as usize])),
+            Some(k) => choose(&l, &(0..k as usize).map(|k| place(&dice.of(k))).collect::<Vec<_>>()),
         }
     }
 }

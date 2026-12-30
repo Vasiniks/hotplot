@@ -337,12 +337,13 @@ impl Graph {
         }).map(|(flat, from)| Stretches { flat, from })
     }
     fn walked<T>(&mut self, act: impl FnOnce(&mut Walk) -> R<T>) -> Option<(Flat, T)> {
-        let (failed, base, ix, key) = (self.failed.take(), self.base, self.ix, self.loop_key);
+        let (failed, base, ix, key) = (self.failed.take(), self.base, self.ix, (self.trail.len(), self.trail_from));
         let mut w = Walk { g: self, out: Flat::default(), seen: HashMap::new(), gone: vec![], frames: vec![], around: vec![], ids: 0, deep: 0, called: HashMap::new(), gave: HashMap::new(), drew: 0, elements: HashMap::new(), epochs: 0, lifted: HashMap::new(), kept: vec![], cuts: vec![], now: None, zero: 0 };
         let y = w.op(Op::Const(0)).and_then(|zero| { w.zero = zero; act(&mut w) });
         let out = std::mem::take(&mut w.out);
         let fine = self.failed.is_none();
-        (self.failed, self.base, self.ix, self.loop_key) = (failed, base, ix, key);
+        (self.failed, self.base, self.ix, self.trail_from) = (failed, base, ix, key.1);
+        self.trail.truncate(key.0);
         y.ok().filter(|_| fine).map(|y| (out, y))
     }
 }

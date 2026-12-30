@@ -120,9 +120,13 @@ impl Graph {
     fn carry_out(&mut self, d: u32) -> Done {
         let writes = match self.act_of(d) {
             Ok(w) => w,
-            Err(e) => return Done { writes: vec![], error: Some(e) },
+            Err(e) => {
+                self.event += 1;
+                return Done { writes: vec![], error: Some(e) };
+            }
         };
         self.now += 1;
+        self.event += 1;
         let mut out = Vec::with_capacity(writes.len());
         for w in writes {
             let (v, ty) = as_written(w.value.clone());

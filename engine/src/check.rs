@@ -1,9 +1,11 @@
 //! What an item says about itself in the list: its mistake in Desmos's words, and which names it offers to define with a slider.
 //! Worked out when it is asked for: a graph with thousands of items has only a few of them in sight.
+use crate::code::Node;
 use crate::graph::{names_in_order, names_where, Graph};
 use crate::parse::{split_define, split_start, Ast, Cmp, Error, Name};
 use crate::value::{Thing, Ty, Val};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// what stands below an item's formula if something is missing or wrong
 /// words that are offered like names of one letter, because the field has a sign of its own for them
@@ -114,6 +116,161 @@ impl Graph {
         out
     }
 
+    /// the function of item i draws random numbers
+    fn function_draws(&mut self, i: usize, params: &[Name]) -> bool {
+        let Some(f) = self.items[i].def else { return false };
+        self.instance(f, params, &vec![Ty::Num; params.len()], &[]).is_ok_and(|c| self.draws(c.0))
+    }
+    /// does what the function of item i gives hang on one of its parameters?
+    fn takes(&mut self, i: usize, params: &[Name]) -> bool {
+        let Some(f) = self.items[i].def else { return true };
+        let Ok((code, _)) = self.instance(f, params, &vec![Ty::Num; params.len()], &[]) else { return true };
+        let used = self.slots_read(code, &mut HashMap::new());
+        (0..params.len() as u32).any(|k| used.contains(&k))
+    }
+    /// the first of these names without a value that a random draw in the formula hangs on
+    fn seed_hangs_on(&mut self, a: &Ast, free: &[Name]) -> Option<Name> {
+        let sides: Vec<&Ast> = match a {
+            Ast::Compare(sides, _) => sides.iter().collect(),
+            Ast::Along(body, _) => vec![body],
+            Ast::Regress(..) | Ast::Foreign(..) => return None,
+            a => vec![a],
+        };
+        let mut names: Vec<(Name, Ty)> = free.iter().map(|&n| (n, Ty::Num)).collect();
+        if let Ast::Along(_, v) = a {
+            names.push((v.0, Ty::Num));
+        }
+        // (of a slope there is nothing left to draw)
+        let mut slope = false;
+        a.walk(&mut |a| slope |= matches!(a, Ast::Diff(..) | Ast::Slope(..)));
+        if names.is_empty() || slope {
+            return None;
+        }
+        let codes: Vec<Rc<crate::code::Code>> = sides.iter().filter_map(|s| Some(crate::code::compile_function(self, s, &names, names.len()).ok()?.0)).collect();
+        (0..names.len()).find(|&k| codes.iter().any(|c| self.reaches_seed(c, k as u32, &mut vec![]).0)).map(|k| names[k].0)
+    }
+    /// what hangs on this slot: the seed of a draw, and what comes out
+    fn reaches_seed(&self, c: &crate::code::Code, slot: u32, around: &mut Vec<(u32, u32)>) -> (bool, bool) {
+        let (mut slots, mut of) = (HashSet::from([slot]), vec![false; c.nodes.len()]);
+        loop {
+            let before = (slots.len(), of.iter().filter(|x| **x).count());
+            for (k, n) in c.nodes.iter().enumerate() {
+                let mut hangs = matches!(n, Node::Slot(s) | Node::Element(s) | Node::Lazy(s, _) if slots.contains(s));
+                match n {
+                    Node::Random(d) | Node::Shuffle(d) if d.seed.iter().chain(&d.params).any(|p| of[*p as usize]) => return (true, true),
+                    Node::Call(f, args) => {
+                        for (i, _) in args.iter().enumerate().filter(|a| of[*a.1 as usize]) {
+                            let at = (*f, i as u32);
+                            if around.contains(&at) {
+                                continue;
+                            }
+                            around.push(at);
+                            let (seed, out) = self.reaches_seed(&self.codes[*f as usize], at.1, around);
+                            around.pop();
+                            if seed {
+                                return (true, true);
+                            }
+                            hangs |= out;
+                        }
+                    }
+                    n => n.parts(&mut |p| hangs |= of[p as usize]),
+                }
+                of[k] = hangs;
+                match n {
+                    Node::Lazy(s, a) if of[*a as usize] => { slots.insert(*s); }
+                    Node::Map(m) | Node::Filter(m, _) => slots.extend(m.sources.iter().filter(|s| of[s.1 as usize]).map(|s| s.0)),
+                    Node::For(l) => slots.extend(l.vars.iter().filter(|s| of[s.1 as usize]).map(|s| s.0)),
+                    Node::Big(b) if of[b.from as usize] || of[b.to as usize] => { slots.insert(b.slot); }
+                    _ => {}
+                }
+            }
+            if before == (slots.len(), of.iter().filter(|x| **x).count()) {
+                return (false, of[c.root as usize]);
+            }
+        }
+    }
+    /// a random number is drawn in it, or in a function it calls
+    pub fn draws(&self, code: u32) -> bool {
+        let (mut todo, mut seen) = (vec![code], HashSet::new());
+        while let Some(k) = todo.pop() {
+            if seen.insert(k) {
+                for n in &self.codes[k as usize].nodes {
+                    match n {
+                        Node::Random(_) | Node::Shuffle(_) => return true,
+                        Node::Call(f, _) => todo.push(*f),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        false
+    }
+    /// The list in this slot is only taken element by element (x+1, not total(x), x[2] or a `for` over it); true: what comes out is such
+    /// a list as well. None: it is used as a list.
+    pub fn by_elements(&self, code: u32, slot: u32, around: &mut Vec<(u32, u32)>) -> Option<bool> {
+        if around.contains(&(code, slot)) {
+            return Some(false);
+        }
+        around.push((code, slot));
+        let c = self.codes[code as usize].clone();
+        // (a node is made after its parts, so they are all known)
+        let mut of = vec![false; c.nodes.len()];
+        for (k, n) in c.nodes.iter().enumerate() {
+            of[k] = match n {
+                Node::Slot(s) => *s == slot,
+                Node::Lazy(_, a) => of[*a as usize],
+                Node::Fill(a, b) => of[*a as usize] || of[*b as usize],
+                Node::If(a, b, d) if !of[*a as usize] => of[*b as usize] || of[*d as usize],
+                Node::Map(m) if !of[m.body as usize] => m.sources.iter().any(|s| of[s.1 as usize]),
+                Node::Call(f, args) => {
+                    let mut out = false;
+                    for (i, _) in args.iter().enumerate().filter(|a| of[*a.1 as usize]) {
+                        out |= self.by_elements(*f, i as u32, around)?;
+                    }
+                    out
+                }
+                // (that its numbers hang on the list is what this is about)
+                Node::Random(d) | Node::Shuffle(d) if ![d.count, d.seed, d.from].into_iter().flatten().any(|p| of[p as usize]) => false,
+                n => {
+                    let mut used = false;
+                    n.parts(&mut |p| used |= of[p as usize]);
+                    if used {
+                        return None;
+                    }
+                    false
+                }
+            };
+        }
+        around.pop();
+        Some(of[c.root as usize])
+    }
+    /// the slots a code reads, also through the functions it calls
+    fn slots_read(&self, code: u32, known: &mut HashMap<u32, Rc<HashSet<u32>>>) -> Rc<HashSet<u32>> {
+        if let Some(k) = known.get(&code) {
+            return k.clone();
+        }
+        // (one that calls itself: what it hands to itself says nothing new)
+        known.insert(code, Rc::default());
+        let c = self.codes[code as usize].clone();
+        let (mut out, mut todo, mut seen) = (HashSet::new(), vec![c.root], HashSet::new());
+        while let Some(n) = todo.pop() {
+            if !seen.insert(n) {
+                continue;
+            }
+            match &c.nodes[n as usize] {
+                Node::Slot(s) => { out.insert(*s); }
+                Node::Call(f, args) => {
+                    let used = self.slots_read(*f, known);
+                    todo.extend(args.iter().enumerate().filter(|a| used.contains(&(a.0 as u32))).map(|a| *a.1));
+                }
+                node => node.parts(&mut |p| todo.push(p)),
+            }
+        }
+        let out = Rc::new(out);
+        known.insert(code, out.clone());
+        out
+    }
+
     /// The kind of a formula if every free name in it is a number.
     pub fn kind_with(&mut self, label: &str, a: &Ast, params: &[Name], free: &[Name]) -> Result<Ty, Error> {
         let label = format!("{label} checked ");
@@ -185,6 +342,7 @@ impl Graph {
                     Some((n, p, b)) => (Some(n), p, b.to_string()),
                     None => (None, None, ["r(\\theta)=", "r\\left(\\theta\\right)="].iter().find_map(|h| latex.strip_prefix(h)).unwrap_or(&latex).to_string()),
                 };
+                self.writing = format!("id{}", self.items[i].id);
                 let own = self.items[i].def.filter(|&d| name.is_some() && params.is_none() && self.defs[d as usize].item == i && self.defs[d as usize].ast.as_deref().is_some_and(|a| !matches!(a, Ast::Compare(..))));
                 if let Some(d) = own {
                     d // a definition is worked out under its own name
@@ -197,8 +355,16 @@ impl Graph {
                         self.grow();
                         let mut used = false;
                         names_in_order(a, &mut vec![], &mut |n| used |= p.contains(&n));
-                        if used {
-                            return None;
+                        if used || self.by_params && self.function_draws(i, &p) {
+                            // f(x)=random() and h(x)=f(x): it only hands them on to functions that don't look at them
+                            let zero = |p: &Name| (*p, Ast::Num(crate::num::ZERO));
+                            let plain = Ast::With(a.clone().into(), p.iter().map(zero).collect());
+                            if self.takes(i, &p) {
+                                return None;
+                            }
+                            if used {
+                                ast = Ok(plain);
+                            }
                         }
                     }
                     let [x, y, r] = ["x", "y", "r"].map(|n| self.names.id(n));
@@ -304,6 +470,8 @@ impl Graph {
                 let d = match self.names.find(&label) {
                     Some(d) => d,
                     None => {
+                        let id = &self.items[i].id;
+                        self.writing = format!("id{id}::{}{id}", ["lm", "lM", "ls"][k]);
                         let d = self.add_formula(label.trim_end(), l, usize::MAX);
                         if let Some(a) = self.defs[d as usize].ast.clone() {
                             self.link(d, &a);
@@ -427,7 +595,11 @@ impl Graph {
         let (through, all) = all.into_iter().partition(|n| bound.contains(n)); // H(x)=b with b=x+1
         let free = Free { all, through, x, y, r, turn, t };
         let params_there = params.is_some();
-        let said = self.judge(&label, name, params, &ast, &free);
+        let seed = if params_there { None } else { self.seed_hangs_on(&ast, &free.all) };
+        let said = match seed {
+            Some(n) => Err(Fault { text: format!("Random seed cannot depend on free variable '{}'.", self.shown_name(n)), offers: free.others(&[]) }),
+            None => self.judge(&label, name, params, &ast, &free),
+        };
         let said = match said {
             Err(e) if !params_there && (e.text.starts_with("Too many variables") || e.text.starts_with("Can't plot a list")) => Err(self.tried(&label, &ast, &free.all).map_or(e, Fault::from)),
             other => other,
@@ -492,6 +664,15 @@ impl Graph {
         let mut slope = false;
         a.walk(&mut |a| slope |= matches!(a, Ast::Diff(..)));
         a.walk(&mut |a| if let (false, Ast::When(cases, _)) = (slope, a) { could &= cases.iter().all(|c| self.free_names(&c.0, &[]).is_empty()) });
+        if !could {
+            // f(x) with f(x)=random(), in a graph where every x gives the same number
+            let mut called = vec![];
+            a.walk(&mut |a| if let Ast::Call(f, args) = a { called.push((*f, args.len())) });
+            could = !called.is_empty() && called.into_iter().all(|(f, n)| {
+                let params = self.defs[f as usize].params.clone().filter(|p| p.len() == n);
+                params.is_some_and(|p| self.instance(f, &p, &vec![Ty::Num; n], &[]).is_ok_and(|c| self.draws(c.0)))
+            });
+        }
         if !could {
             return None;
         }

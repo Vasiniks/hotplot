@@ -71,12 +71,14 @@ pub struct Run {
 #[derive(Debug)]
 pub struct Draw {
     pub place: u32,
+    /// the loops of its own formula around it, by their number among all that run
+    pub loops: (u32, u32),
     /// how many; None: one number, not a list
     pub count: Option<Id>,
     pub seed: Option<Id>,
     /// draw from this list (random), or shuffle it
     pub from: Option<Id>,
-    /// values of the function's parameters, part of the seed
+    /// values of the function's parameters, if they are part of the seed (Graph::by_params)
     pub params: Vec<Id>,
 }
 
@@ -238,6 +240,8 @@ pub struct Compiler<'a> {
     bindings: Vec<Binding>,
     body: u32,
     bodies: u32,
+    /// so many loops are open around the body
+    outside: usize,
     /// definitions already compiled in place: (definition, number of the innermost binding it hangs on) -> piece
     in_place: Vec<(Name, usize, C)>,
     /// the next function was called behind a dot; by this other name
@@ -263,7 +267,7 @@ pub fn compile_function(g: &mut Graph, ast: &Ast, params: &[(Name, Ty)], replace
     }
 }
 fn compile_all(g: &mut Graph, ast: &Ast, params: &[(Name, Ty)], replaced: usize) -> R<(Rc<Code>, Ty)> {
-    let mut c = Compiler { g, nodes: vec![], tys: vec![], slots: params.len() as u32, loops: vec![], loop_count: 0, bindings: vec![], body: 0, bodies: 0,
+    let mut c = Compiler { g, nodes: vec![], tys: vec![], slots: params.len() as u32, loops: vec![], loop_count: 0, bindings: vec![], body: 0, bodies: 0, outside: 0,
         in_place: vec![], dot: false, alias: None, defining: vec![] };
     for (i, &(name, ty)) in params.iter().enumerate() {
         let p = c.node(Node::Slot(i as u32), ty, 0, 0);
@@ -661,7 +665,7 @@ impl Compiler<'_> {
         let (mut conditions, mut values) = (vec![], vec![]);
         let mut not_yet = None;
         for (c, _) in cases {
-            let (loops, bindings, body) = (self.loops.len(), self.bindings.len(), self.body);
+            let (loops, bindings, body) = (self.loops.len(), self.bindings.len(), (self.body, self.outside));
             match self.condition(c) {
                 Ok(c) => conditions.push(c),
                 // z(n)={z(n-1)>0:1,0} asks itself before there is any answer
@@ -669,7 +673,7 @@ impl Compiler<'_> {
                     self.loops.truncate(loops);
                     self.bindings.truncate(bindings);
                     self.in_place.retain(|k| k.1 < bindings);
-                    self.body = body;
+                    (self.body, self.outside) = body;
                     not_yet = Some(e);
                 }
                 Err(e) => return Err(e),
@@ -680,7 +684,7 @@ impl Compiler<'_> {
                 values.push(self.num(num::ONE));
                 continue;
             };
-            let (loops, bindings, body) = (self.loops.len(), self.bindings.len(), self.body);
+            let (loops, bindings, body) = (self.loops.len(), self.bindings.len(), (self.body, self.outside));
             match self.expr(v) {
                 Ok(c) => values.push(c),
                 // a call of the function that is being compiled, and nothing says yet what kind it gives (Graph::instance)
@@ -688,7 +692,7 @@ impl Compiler<'_> {
                     self.loops.truncate(loops);
                     self.bindings.truncate(bindings);
                     self.in_place.retain(|k| k.1 < bindings);
-                    self.body = body;
+                    (self.body, self.outside) = body;
                     not_yet = Some(e);
                 }
                 // for a list of conditions it is asked again, one after the other
@@ -830,9 +834,9 @@ impl Compiler<'_> {
     /// compile the body of another definition here
     fn inside<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         self.bodies += 1;
-        let before = std::mem::replace(&mut self.body, self.bodies);
+        let before = (std::mem::replace(&mut self.body, self.bodies), std::mem::replace(&mut self.outside, self.loops.len()));
         let y = f(self);
-        self.body = before;
+        (self.body, self.outside) = before;
         y
     }
 
@@ -928,6 +932,27 @@ impl Compiler<'_> {
             }
             done => done?,
         };
+        // it draws, and only ever takes the elements of a list one by one: one call for each of them, with its own numbers
+        if self.g.by_params && kinds.iter().any(|k| k.is_list() || *k == Ty::Empty) && self.g.draws(code) {
+            let lists: Vec<usize> = (0..args.len()).filter(|&i| (kinds[i].is_list() || kinds[i] == Ty::Empty) && self.g.by_elements(code, i as u32, &mut vec![]).is_some()).collect();
+            let mut one = kinds.clone();
+            lists.iter().for_each(|&i| one[i] = if one[i] == Ty::Empty { Ty::Num } else { one[i].element() });
+            if let (false, Ok((code, ty))) = (lists.is_empty(), self.g.instance(f, &params, &one, &names)) {
+                if !ty.is_list() && ty != Ty::Empty {
+                    for (k, v) in values.iter_mut().enumerate() {
+                        if !lists.contains(&k) {
+                            *v = self.lazy(*v);
+                        }
+                    }
+                    let parts: Vec<C> = lists.iter().map(|&i| values[i]).collect();
+                    return self.each(&parts, |s, p| {
+                        let mut all = values.clone();
+                        lists.iter().zip(p).for_each(|(&i, &c)| all[i] = c);
+                        Ok(s.over(Node::Call(code, all.iter().map(|v| v.id).collect()), ty, &all, 30))
+                    });
+                }
+            }
+        }
         Ok(self.over(Node::Call(code, values.iter().map(|v| v.id).collect()), ty, &values, 30))
     }
 
@@ -1839,12 +1864,12 @@ impl Compiler<'_> {
     }
 
     fn draw(&mut self, f: Fun, p: Vec<C>, place: u32) -> R<C> {
-        let mut free = 0;
-        if let Some(l) = self.loops.last() {
-            free = l.bit; // drawn again for every element
-        }
-        let params: Vec<Id> = self.bindings.iter().filter(|b| b.param && b.body == self.body).map(|b| b.c.id).collect();
-        let mut d = Draw { place, count: None, seed: None, from: None, params };
+        // drawn again in every round of each loop, and for other values of the parameters unless the graph is an old one
+        let mut free = self.loops[self.outside..].iter().fold(0, |f, l| f | l.bit);
+        let own: Vec<C> = self.bindings.iter().filter(|b| self.g.by_params && b.param && b.body == self.body).map(|b| b.c).collect();
+        free = own.iter().fold(free, |f, c| f | c.free);
+        let params = own.iter().map(|c| c.id).collect();
+        let mut d = Draw { place, loops: (self.outside as u32, self.loops.len() as u32), count: None, seed: None, from: None, params };
         let mut p = p;
         let mut ty = Ty::Num;
         if f == Fun::Random && p.len() > 3 {

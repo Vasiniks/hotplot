@@ -30,17 +30,20 @@ pub struct Spread {
     pub table: Rc<Vec<(f64, f64)>>,
     /// and all weights together; NAN if one of them is no whole number
     pub weights: f64,
+    /// it was given with a width below zero: what is drawn lies on the other side
+    turned: bool,
 }
 
 impl Spread {
     pub fn new(kind: Chance, p: [f64; 3]) -> Spread {
         let mut p = p;
+        let turned = kind == Chance::Normal && p[1] < 0.0;
         // a width below zero counts as its size
         if let Chance::Normal | Chance::T = kind {
             let k = if kind == Chance::Normal { 1 } else { 2 };
             p[k] = p[k].abs();
         }
-        Spread { kind, p, table: Rc::default(), weights: f64::NAN }
+        Spread { kind, p, table: Rc::default(), weights: f64::NAN, turned }
     }
     pub fn of_table(values: &[f64], weights: Option<&[f64]>) -> Spread {
         let mut table: Vec<(f64, f64)> = vec![];
@@ -54,7 +57,7 @@ impl Spread {
         let all: f64 = table.iter().map(|t| t.1).sum();
         table.iter_mut().for_each(|t| t.1 /= all);
         table.sort_by(|a, b| a.0.is_nan().cmp(&b.0.is_nan()).then(a.0.total_cmp(&b.0)));
-        Spread { kind: Chance::Discrete, p: [0.0; 3], table: Rc::new(table), weights: if weights.is_some_and(|w| w.iter().any(|w| w.fract() != 0.0)) { f64::NAN } else { all } }
+        Spread { kind: Chance::Discrete, p: [0.0; 3], table: Rc::new(table), weights: if weights.is_some_and(|w| w.iter().any(|w| w.fract() != 0.0)) { f64::NAN } else { all }, turned: false }
     }
     /// the range that is chosen as long as nobody writes one
     pub fn usual_range(&self) -> [f64; 2] {
@@ -126,6 +129,18 @@ impl Spread {
     }
     pub fn cdf(&self, v: f64) -> f64 {
         self.between(f64::NEG_INFINITY, v)
+    }
+    /// by chance, as Desmos does it
+    pub fn drawn(&self, dice: &mut crate::chance::Dice) -> f64 {
+        let [a, b, c] = self.p;
+        match self.kind {
+            Chance::Normal => a + if self.turned { -b } else { b } * dice.normal(),
+            Chance::T => b + c * dice.student(a),
+            // (these need not make sense)
+            Chance::Uniform => a + dice.number() * (b - a),
+            Chance::Binomial if self.is_defined() => Spread { p: [a, b.clamp(0.0, 1.0), c], ..self.clone() }.inverse(dice.number()),
+            _ => self.inverse(dice.number()),
+        }
     }
     pub fn inverse(&self, q: f64) -> f64 {
         let [a, b, c] = self.p;

@@ -33,7 +33,7 @@ impl Film {
         let mut g = Graph::load(&state, (width as f64 / scale, height as f64 / scale))?;
         g.options = like.options.clone();
         // the next action draws what it would have drawn there
-        g.draws = like.draws;
+        g.event = like.event;
         let mut desk = Desk::new(&state, &mut g, false);
         desk.shows(&mut g, false, false);
         desk.resize(&mut g, (width, height), scale);
