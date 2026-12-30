@@ -1,13 +1,14 @@
 //! The flat form of a formula (flat.rs) as a function for the graphics card, and whether the card's numbers are good enough for it: they have only
 //! 24 bits.
 use crate::code::{Bin, Un};
-use crate::flat::{Flat, Op, Plan, Root};
+use crate::flat::{Flat, Op, Plan, Root, UNTIL};
 use crate::parse::Cmp;
 use crate::tiles::Grid;
 use std::fmt::Write;
 
-/// a formula that takes more steps than this for one place is left to the processor: a slow card would stand still for a moment
-const MOST_WORK: f64 = 2500.0;
+/// A formula that takes more steps than this for one place is left to the processor. (Long ones are drawn strip by strip, so that nothing waits for them:
+/// areas.rs.)
+pub const MOST_WORK: f64 = 300_000.0;
 const LONGEST: usize = 4000;
 /// an area is left to the processor if more than this share of the places would be wrong (`wrong`): only those near a border can be, so a few are many
 pub const MOST_WRONG: f64 = 0.02;
@@ -41,7 +42,7 @@ fn cut(f: &Flat) -> Option<(u32, Vec<bool>)> {
             return None;
         }
     }
-    if f.loops.iter().flat_map(|l| &l.held).any(|h| own[h.0 as usize] || own[h.1 as usize]) {
+    if f.loops.iter().flat_map(|l| &l.held).any(|h| own[h.0 as usize] || own[h.1 as usize]) || f.loops.iter().filter_map(|l| l.until).any(|u| own[u as usize]) {
         return None;
     }
     let at = if own[out as usize] { before? } else { out };
@@ -51,9 +52,22 @@ fn cut(f: &Flat) -> Option<(u32, Vec<bool>)> {
 fn leaf(op: &Op) -> bool {
     matches!(op, Op::Const(_) | Op::Given(_) | Op::Row(_, 0))
 }
+fn nothing(f: &Flat, r: u32) -> bool {
+    matches!(f.ops[r as usize], Op::Const(b) if f64::from_bits(b) == 0.0)
+}
 fn is_test(f: &Flat, r: u32) -> bool {
     matches!(f.ops[r as usize], Op::Test(..) | Op::And(..) | Op::Or(..))
 }
+
+/// functions of extra.rs that take so many numbers, and what they are called in formula.wgsl
+const OF_EXTRA: &[(&str, u32, &str)] = &[
+    ("sech", 1, "secant_h"), ("csch", 1, "cosecant_h"), ("coth", 1, "cotangent_h"), ("arcsinh", 1, "arcsinus_h"), ("arccosh", 1, "arccosinus_h"), ("arctanh", 1, "arctangent_h"),
+    ("arcsech", 1, "arcsecant_h"), ("arccsch", 1, "arccosecant_h"), ("arccoth", 1, "arccotangent_h"), ("arcsec", 1, "arcsecant"), ("arccsc", 1, "arccosecant"), ("arccot", 1, "arccotangent"),
+    ("erf", 1, "error"), ("factorial", 1, "factorial"), ("nCr", 2, "choices"), ("nPr", 2, "falling"), ("logbase", 2, "ln_to"), ("rtxsqpone", 1, "root_and_one"), ("rtxsqmone", 1, "root_less_one"),
+    ("nthroot", 2, "nth_root"), ("real", 1, "same"), ("conj", 1, "same"), ("imag", 1, "nothing_of"), ("arg", 1, "turn_of"),
+    (" sin", 1, "sine_deg"), (" cos", 1, "cosine_deg"), (" tan", 1, "tangent_deg"), (" cot", 1, "cotangent_deg"), (" sec", 1, "secant_deg"), (" csc", 1, "cosecant_deg"),
+    ("normalpdf", 1, "bell"), ("tpdf", 2, "student_density"), ("chisqpdf", 2, "squares_density"), ("poissonpdf", 2, "poisson"), ("binompdf", 3, "binomial"), ("geopdf", 2, "geometric"),
+];
 
 /// a formula as functions of the card
 pub struct Source {
@@ -93,12 +107,17 @@ pub fn source(f: &Flat) -> Option<Source> {
                 Un::Csc => format!("quotient(1.0, sine(v{a}))"),
                 Un::Sec => format!("quotient(1.0, cosine(v{a}))"),
                 Un::Cot => format!("quotient(cosine(v{a}), sine(v{a}))"),
-                Un::Fact => return None,
+                Un::Fact => format!("factorial(v{a})"),
                 op => format!("{}(v{a})", match op {
                     Un::Round => "nearest", Un::Sign => "direction", Un::Sqrt => "root", Un::Ln => "ln", Un::Sin => "sine", Un::Cos => "cosine", Un::Tan => "tangent",
                     Un::Arcsin => "arcsine", Un::Arccos => "arccosine", Un::Arctan => "angle", Un::Sinh => "sinus_h", Un::Cosh => "cosinus_h", _ => "tangent_h",
                 }),
             },
+            // A compiler for the card may take 0 times anything for 0, and a - a and a / a for 0 and 1, also where a is undefined
+            Op::Bin(Bin::Mul, a, b) if nothing(f, a) || nothing(f, b) => format!("nothing_of(v{})", if nothing(f, a) { b } else { a }),
+            Op::Bin(Bin::Div, a, b) if nothing(f, a) => format!("nothing_over(v{b})"),
+            Op::Bin(Bin::Sub, a, b) if a == b => format!("nothing_of(v{a})"),
+            Op::Bin(Bin::Div, a, b) if a == b => format!("(nothing_over(v{a}) + 1.0)"),
             Op::Bin(op, a, b) => match op {
                 Bin::Add => format!("v{a} + v{b}"),
                 Bin::Sub => format!("v{a} - v{b}"),
@@ -111,6 +130,7 @@ pub fn source(f: &Flat) -> Option<Source> {
                 Bin::Arctan2 => format!("angle2(v{a}, v{b})"),
                 Bin::Gcd => format!("divisor(v{a}, v{b})"),
                 Bin::Lcm => format!("multiple(v{a}, v{b})"),
+                Bin::RoundTo => format!("nearest_to(v{a}, v{b})"),
                 _ => return None,
             },
             Op::Long(a, b) => format!("long(v{a}, v{b})"),
@@ -135,7 +155,12 @@ pub fn source(f: &Flat) -> Option<Source> {
             }
             Op::Power(a, b, Root::Even) => format!("power(v{a}, v{b})"),
             Op::Power(a, b, how) => format!("odd_root(v{a}, v{b}, {})", how == Root::Opposite),
-            Op::Extra(..) => return None,
+            Op::Extra(k, n, all) => {
+                let name = crate::extra::ALL[k as usize].name;
+                let own = OF_EXTRA.iter().find(|e| e.0 == name && e.1 == n)?.2;
+                format!("{own}({})", all[..n as usize].iter().map(|a| format!("v{a}")).collect::<Vec<_>>().join(", "))
+            }
+            Op::Round(l) => format!("f32(i{l})"),
             Op::Test(op, a, b) => match op {
                 Cmp::Eq => format!("equal(v{a}, v{b})"),
                 Cmp::Lt => format!("less(v{a}, v{b})"),
@@ -153,7 +178,10 @@ pub fn source(f: &Flat) -> Option<Source> {
                 }
                 // counts and widths stand behind the tables, each count for a round of the loops around it
                 let outer = open.last().map_or("0".to_string(), |o| format!("r{o}"));
-                let _ = writeln!(s, "let c{l} = i32(number(m{l} + {outer}));\nfor (var i{l} = 0; i{l} < c{l}; i{l}++) {{\nlet r{l} = {outer} * w{l} + i{l};");
+                let _ = match own.until {
+                    None => writeln!(s, "let c{l} = i32(number(m{l} + {outer}));\nfor (var i{l} = 0; i{l} < c{l}; i{l}++) {{\nlet r{l} = {outer} * w{l} + i{l};"),
+                    Some(u) => writeln!(s, "let c{l} = rounds(v{u});\nfor (var i{l} = 0; i{l} < c{l}; i{l}++) {{\nlet r{l} = {outer};"),
+                };
                 open.push(l);
                 continue;
             }
@@ -172,6 +200,11 @@ pub fn source(f: &Flat) -> Option<Source> {
                 }
                 s.push_str("}\n");
                 open.pop();
+                if let Some(u) = f.loops[l as usize].until {
+                    for k in 0..held.len() {
+                        let _ = writeln!(s, "if (v{u} > {UNTIL:?}) {{ h{l}_{k} = nan(); }}");
+                    }
+                }
                 // under the names it had inside
                 for (n, o) in f.ops.iter().enumerate().take(i) {
                     if let Op::Held(m, k) = o {
@@ -242,7 +275,6 @@ pub fn numbers(f: &Flat, out: &mut Vec<f32>) {
 /// undefined and the other not. The second share counts only those that are off by some pixels: as long as the paper moves that is good enough.
 /// `below`: what is below nothing is filled.
 pub fn wrong(p: &Plan, k: usize, below: Option<bool>, grid: &Grid, size: [f64; 2]) -> [f64; 2] {
-    const PLACES: usize = 192;
     const OFF: [f64; 2] = [0.15, 4.0];
     // the places themselves have only 24 bits
     let far = |k: usize, ends: [f64; 2]| if grid.log[k] { grid.unit[k] / std::f64::consts::LN_10 } else { ends[0].abs().max(ends[1].abs()) * grid.unit[k] } * f32::EPSILON as f64;
@@ -251,30 +283,37 @@ pub fn wrong(p: &Plan, k: usize, below: Option<bool>, grid: &Grid, size: [f64; 2
     if !fine[1] {
         return [1.0; 2];
     }
-    // spread evenly, and never in rows
-    let at: Vec<[f64; 2]> = (1..=PLACES).map(|n| [(n as f64 * 0.7548776662466927).fract() * size[0], (n as f64 * 0.5698402909980532).fract() * size[1]]).collect();
+    let at = spread(192, size);
+    // a long formula is asked at fewer places: this is done between two pictures
+    let work = p.work(&[&at.iter().take(16).map(|p| grid.between(p[0], p[1])[0]).collect::<Vec<_>>(), &at.iter().take(16).map(|p| grid.between(p[0], p[1])[1]).collect::<Vec<_>>(), &[k as f64; 16]], MOST_WORK);
+    if work > MOST_WORK {
+        return [1.0; 2];
+    }
+    let places = (192.0 * 1500.0 / work).clamp(12.0, 192.0) as usize;
+    let at = &at[..places];
     let all: Vec<[f64; 2]> = [[0.0, 0.0], [0.5, 0.0], [-0.5, 0.0], [0.0, 0.5], [0.0, -0.5]].iter().flat_map(|d| at.iter().map(move |p| grid.between(p[0] + d[0], p[1] + d[1]))).collect();
     let (xs, ys): (Vec<f64>, Vec<f64>) = all.iter().map(|p| (p[0], p[1])).unzip();
     let ks = vec![k as f64; xs.len()];
     let wide = p.flat.outs.len();
     let (mut full, mut card) = (vec![], vec![]);
     p.all(&mut p.desk(), &[&xs, &ys, &ks], &mut full);
-    p.as_card(&[&xs[..PLACES], &ys[..PLACES], &ks[..PLACES]], &mut card);
+    p.as_card(&[&xs[..places], &ys[..places], &ks[..places]], &mut card);
     let value = |v: &[f64], n: usize| if wide == 2 && v[n * wide + 1] != 0.0 { f64::NAN } else { v[n * wide] };
     let mut bad = [0; 2];
-    for n in 0..PLACES {
+    for n in 0..places {
         let (v, c) = (value(&full, n), value(&card, n));
         if v.is_nan() && c.is_nan() {
             continue;
         }
-        let [right, left, over, under] = [1, 2, 3, 4].map(|d| value(&full, n + d * PLACES));
+        let [right, left, over, under] = [1, 2, 3, 4].map(|d| value(&full, n + d * places));
         // for a pixel
         let slope = (right - left).hypot(over - under);
         let slope = if slope.is_nan() { 0.0 } else { slope };
         if v.is_nan() || !c.is_finite() {
             // empty either way: nothing is filled where a number is too large for the card and on the wrong side
             let there = if v.is_nan() { c } else { v };
-            if c.is_infinite() && c == v { continue }
+            // too large for the card, but on the side where it is, and so are the pixels around it
+            if c.is_infinite() && [v, right, left, over, under].iter().all(|x| x.signum() == c.signum() && !x.is_nan()) { continue }
             let outside = |x: f64| below.is_some_and(|below| if below { x > 0.0 } else { x < 0.0 });
             let empty = outside(there) && (there.abs() > 40.0 * slope || [right, left, over, under].iter().all(|x| x.is_nan() || outside(*x)));
             bad.iter_mut().for_each(|b| *b += !empty as usize);
@@ -294,8 +333,13 @@ pub fn wrong(p: &Plan, k: usize, below: Option<bool>, grid: &Grid, size: [f64; 2
             *b += (off > most * slope && v.abs() <= off + 40.0 * slope) as usize;
         }
     }
-    let share = bad.map(|b| b as f64 / PLACES as f64);
+    // one of a few says little
+    let share = bad.map(|b| if places < 100 { b.saturating_sub(1) } else { b } as f64 / places as f64);
     [if fine[0] { share[0] } else { 1.0 }, share[1]]
+}
+/// places on so much paper, spread evenly and never in rows
+pub fn spread(n: usize, size: [f64; 2]) -> Vec<[f64; 2]> {
+    (1..=n).map(|n| [(n as f64 * 0.7548776662466927).fract() * size[0], (n as f64 * 0.5698402909980532).fract() * size[1]]).collect()
 }
 
 #[cfg(test)]
@@ -336,10 +380,18 @@ mod tests {
     }
     #[test]
     fn some_have_no_counterpart() {
-        for l in ["x!>y", "\\operatorname{nCr}(x,6)>y"] {
+        for l in ["\\operatorname{polyGamma}(1,x)>y", "\\operatorname{invNorm}(x)>y"] {
             assert!(source(&area(&[l], [0.0, 1.0, 0.0, 1.0]).0.flat).is_none(), "{l}");
         }
-        assert!(source(&area(&["\\sum_{n=1}^{5000}\\sin(nx)>y"], [0.0, 1.0, 0.0, 1.0]).0.flat).is_none());
+        assert!(source(&area(&["\\sum_{n=1}^{50000}\\sin(nx)>y"], [0.0, 1.0, 0.0, 1.0]).0.flat).is_none());
+        // every function of the table is one of extra.rs and one of the card
+        for (name, n, own) in OF_EXTRA {
+            assert!(crate::extra::ALL.iter().any(|e| e.name == *name && e.least <= *n as usize && e.takes.len() >= *n as usize), "{name}");
+            assert!(include_str!("formula.wgsl").contains(&format!("fn {own}(")), "{own}");
+        }
+        for l in ["\\operatorname{nCr}(x,6)>\\operatorname{erf}(y)", "\\sum_{n=1}^{x}\\cos(ny)>0", "x!>\\operatorname{round}(y,1)", "\\operatorname{sort}([x,y,xy])[2]>1"] {
+            crate::areas::check(&source(&area(&[l], [0.0, 9.0, 0.0, 9.0]).0.flat).unwrap_or_else(|| panic!("{l}")).text);
+        }
     }
     /// other numbers, the same program
     #[test]
@@ -415,6 +467,9 @@ mod tests {
                     break;
                 };
                 let (made, p) = (begin.elapsed().as_secs_f64() * 1e3, m.plan(0));
+                if std::env::var("SOURCE").is_ok() {
+                    println!("{:?}\n{}", p.flat, source(&p.flat).map_or(String::new(), |s| s.text));
+                }
                 if name == "home" {
                     said += &format!("{many:3} areas {:6} steps, work {:7.0}, made in {made:6.1} ms, card {:5}", p.flat.ops.len(), p.flat.work(), source(&p.flat).is_some());
                 }

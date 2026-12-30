@@ -111,6 +111,179 @@ fn odd_root(x: f32, y: f32, opposite: bool) -> f32 {
     return select(p, -p, opposite && x < 0.0);
 }
 
+// how often a loop goes round whose end hangs on the place
+fn rounds(x: f32) -> i32 { if (undefined(x) || x > 10000.0) { return 0; } return i32(ceil(x)); }
+// Rounded to so many places. The power of ten is made by multiplying, so that it is exact and 2.3 comes out as the number that 2.3 is.
+fn nearest_to(x: f32, places: f32) -> f32 {
+    let n = nearest(places);
+    if (undefined(n) || abs(n) > 38.0) { return nan(); }
+    var p = 1.0;
+    for (var i = 0; i < i32(abs(n)); i++) { p *= 10.0; }
+    if (n < 0.0) { return nearest(x / p) * p; }
+    return nearest(x * p) / p;
+}
+fn same(x: f32) -> f32 { return x; }
+fn nothing_of(x: f32) -> f32 { return select(0.0, nan(), endless(x)); }
+fn nothing_over(x: f32) -> f32 { return select(0.0, nan(), undefined(x) || x == 0.0); }
+fn endless(x: f32) -> bool { return (bitcast<u32>(x) & 0x7f800000u) == 0x7f800000u; }
+fn turn_of(x: f32) -> f32 { if (undefined(x)) { return x; } return select(0.0, 3.141592653589793, x < 0.0); }
+fn secant_h(x: f32) -> f32 { return 1.0 / cosinus_h(x); }
+fn cosecant_h(x: f32) -> f32 { return quotient(1.0, sinus_h(x)); }
+fn cotangent_h(x: f32) -> f32 { return quotient(1.0, tangent_h(x)); }
+fn arcsinus_h(x: f32) -> f32 {
+    let a = abs(x);
+    var y: f32;
+    if (a < 0.5) { let s = a * a; y = a + a * s * (-1.6666288134e-1 + s * (7.4847586088e-2 + s * (-4.2699340972e-2 + s * 2.0122003309e-2))); }
+    else if (a > 1e15) { y = log(a) + 0.6931471805599453; }
+    else { y = log(a + sqrt(a * a + 1.0)); }
+    return select(y, -y, x < 0.0);
+}
+// ln(1 + x), also for a small one
+fn ln_and_one(x: f32) -> f32 {
+    if (abs(x) < 0.3) { let t = x / (2.0 + x); let s = t * t; return 2.0 * t * (1.0 + s * (0.33333333333 + s * (0.2 + s * (0.14285714286 + s * 0.11111111111)))); }
+    return ln(1.0 + x);
+}
+fn arccosinus_h(x: f32) -> f32 {
+    if (!(x >= 1.0)) { return nan(); }
+    if (x > 1e15) { return log(x) + 0.6931471805599453; }
+    let t = x - 1.0;
+    return ln_and_one(t + sqrt(t * (x + 1.0)));
+}
+fn arctangent_h(x: f32) -> f32 {
+    if (!(abs(x) <= 1.0)) { return nan(); }
+    if (abs(x) == 1.0) { return area.odd.y * x; }
+    let a = abs(x);
+    let y = 0.5 * ln_and_one(2.0 * a / (1.0 - a));
+    return select(y, -y, x < 0.0);
+}
+fn arcsecant_h(x: f32) -> f32 { return arccosinus_h(quotient(1.0, x)); }
+fn arccosecant_h(x: f32) -> f32 { return arcsinus_h(quotient(1.0, x)); }
+fn arccotangent_h(x: f32) -> f32 { return arctangent_h(quotient(1.0, x)); }
+fn arcsecant(x: f32) -> f32 { return arccosine(quotient(1.0, x)); }
+fn arccosecant(x: f32) -> f32 { return arcsine(quotient(1.0, x)); }
+fn arccotangent(x: f32) -> f32 { if (x > 0.0) { return angle(1.0 / x); } return 1.5707963267948966 - angle(x); }
+fn root_and_one(x: f32) -> f32 { return long(x, 1.0); }
+fn root_less_one(x: f32) -> f32 { let a = abs(x); return root(a - 1.0) * root(a + 1.0); }
+fn ln_to(x: f32, b: f32) -> f32 { if (b <= 0.0) { return nan(); } return quotient(ln(x), ln(b)); }
+fn nth_root(x: f32, n: f32) -> f32 {
+    if (x < 0.0 && floor(n) == n && rest(n, 2.0) == 1.0) { return -power(-x, 1.0 / n); }
+    return power(x, quotient(1.0, n));
+}
+// in degrees; nothing is left where it is a whole number of quarters
+fn sine_deg(x: f32) -> f32 { let r = rest(x, 360.0); if (r == 0.0 || r == 180.0) { return 0.0; } return sine(r * 0.017453292519943295); }
+fn cosine_deg(x: f32) -> f32 { let r = rest(x, 360.0); if (r == 90.0 || r == 270.0) { return 0.0; } return cosine(r * 0.017453292519943295); }
+fn tangent_deg(x: f32) -> f32 { return over_nothing(sine_deg(x), cosine_deg(x)); }
+fn cotangent_deg(x: f32) -> f32 { return over_nothing(cosine_deg(x), sine_deg(x)); }
+fn secant_deg(x: f32) -> f32 { return over_nothing(1.0, cosine_deg(x)); }
+fn cosecant_deg(x: f32) -> f32 { return over_nothing(1.0, sine_deg(x)); }
+fn over_nothing(a: f32, b: f32) -> f32 { if (b == 0.0) { return area.odd.y; } return a / b; }
+fn error(x: f32) -> f32 {
+    if (undefined(x)) { return x; }
+    let a = abs(x);
+    if (a > 4.0) { return sign(x); }
+    if (a < 1.0) {
+        // its series
+        let s = a * a;
+        return x * 1.1283791670955126 * (1.0 + s * (-0.3333333333 + s * (0.1 + s * (-0.02380952381 + s * (4.62962963e-3 + s * (-7.57575758e-4 + s * (1.06837607e-4 + s * (-1.32275132e-5 + s * 1.45891690e-6))))))));
+    }
+    // Abramowitz and Stegun 7.1.26 is too rough here: a continued fraction, from the far end
+    var t = 0.0;
+    for (var k = 40; k > 0; k--) { t = f32(k) * 0.5 / (a + t); }
+    let y = 1.0 - exp(-a * a) * 0.5641895835477563 / (a + t);
+    return select(y, -y, x < 0.0);
+}
+// the logarithm of the gamma function of a number above nothing (Stirling)
+fn ln_gamma(x0: f32) -> f32 {
+    var x = x0;
+    var p = 1.0;
+    for (var i = 0; i < 8 && x < 8.0; i++) { p *= x; x += 1.0; }
+    let s = 1.0 / (x * x);
+    return (x - 0.5) * log(x) - x + 0.9189385332046727 + (0.08333333333333333 - s * (2.777777777777778e-3 - s * 7.936507936507937e-4)) / x - log(p);
+}
+fn factorial(x: f32) -> f32 {
+    if (undefined(x)) { return x; }
+    if (x < 0.0 && floor(x) == x) { return area.odd.y; }
+    if (x > 35.0) { return area.odd.y; }
+    if (x < -38.0) { return 0.0; }
+    // gamma(x + 1), from where it is between 2 and 3
+    var z = x + 1.0;
+    var p = 1.0;
+    for (var i = 0; i < 40 && z >= 3.0; i++) { z -= 1.0; p *= z; }
+    var q = 1.0;
+    for (var i = 0; i < 44 && z < 2.0; i++) { q *= z; z += 1.0; }
+    let t = z - 2.0;
+    return p * gamma_low(t) / q;
+}
+// between 0 and 1: gamma(2 + t), fitted
+fn gamma_low(t: f32) -> f32 { return (0.999999999898 + t * (0.422784356856 + t * (0.411839564388 + t * (0.0815873761527 + t * (0.0741762723815 + t * (2.63574391479e-05 + t * (0.0104196477262 + t * (-0.00166841840701 + t * (0.000846401735378 + t * -1.15583505267e-05))))))))); }
+// n (n - 1) (n - 2) ..., k of them
+fn falling(n: f32, k: f32) -> f32 {
+    if (undefined(n) || undefined(k) || abs(n) > 1e38) { return nan(); }
+    if (n < 0.0 && floor(n) == n && k <= n) { return area.odd.y; }
+    if (k >= 0.0 && floor(k) == k && k < 200.0) {
+        var y = 1.0;
+        for (var i = 0; i < i32(k); i++) { y *= n - f32(i); }
+        return y;
+    }
+    return quotient(factorial(n), factorial(n - k));
+}
+fn choices(n0: f32, k0: f32) -> f32 {
+    var n = n0;
+    var k = k0;
+    if (undefined(n) || undefined(k) || abs(n) > 1e38) { return nan(); }
+    var side = 1.0;
+    let whole = floor(k) == k;
+    let both = whole && floor(n) == n;
+    if (whole && k < 0.0) {
+        if (!(both && n < 0.0 && k <= n)) { return 0.0; }
+        side = select(-1.0, 1.0, rest(n - k, 2.0) == 0.0);
+        let m = -k - 1.0;
+        k = n - k;
+        n = m;
+    }
+    if (both && n >= k) { k = min(k, n - k); }
+    if (whole && k < 200.0) {
+        var y = side;
+        for (var i = 0; i < i32(k); i++) { y = y * (n - f32(i)) / (f32(i) + 1.0); }
+        return y;
+    }
+    return side * quotient(falling(n, k), factorial(k));
+}
+fn bell(x: f32) -> f32 { return exp(-0.5 * x * x) * 0.3989422804014327; }
+fn student_density(z: f32, n: f32) -> f32 {
+    if (!(n > 0.0)) { return nan(); }
+    return exp(ln_gamma((n + 1.0) * 0.5) - ln_gamma(n * 0.5)) / sqrt(n * 3.141592653589793) * power(1.0 + z * z / n, -(n + 1.0) * 0.5);
+}
+fn squares_density(a: f32, k: f32) -> f32 {
+    if (undefined(a) || !(k > 0.0)) { return nan(); }
+    if (a < 0.0 || (a == 0.0 && k > 2.0)) { return 0.0; }
+    if (a == 0.0) { return select(area.odd.y, 0.5, k == 2.0); }
+    return exp((k * 0.5 - 1.0) * log(a) - a * 0.5 - k * 0.34657359027997264 - ln_gamma(k * 0.5));
+}
+fn poisson(x: f32, m: f32) -> f32 {
+    if (undefined(x) || !(m >= 0.0)) { return nan(); }
+    let k = nearest(x);
+    if (k < 0.0) { return 0.0; }
+    if (m == 0.0) { return select(0.0, 1.0, k == 0.0); }
+    return exp(k * log(m) - m - ln_gamma(k + 1.0));
+}
+fn binomial(x: f32, count: f32, chance: f32) -> f32 {
+    let k = nearest(x);
+    let n = nearest(count);
+    let p = clamp(chance, 0.0, 1.0);
+    if (undefined(k) || undefined(chance) || !(abs(n) < 1e30)) { return nan(); }
+    if (k < 0.0 || k > n) { return 0.0; }
+    if (p == 0.0 || p == 1.0) { return select(0.0, 1.0, k == n * p); }
+    return exp(ln_gamma(n + 1.0) - ln_gamma(k + 1.0) - ln_gamma(n - k + 1.0) + k * log(p) + (n - k) * ln_and_one(-p));
+}
+fn geometric(x: f32, chance: f32) -> f32 {
+    let k = nearest(x);
+    let p = clamp(chance, 0.0, 1.0);
+    if (undefined(k) || undefined(chance)) { return nan(); }
+    if (k < 1.0) { return 0.0; }
+    return p * power(1.0 - p, k - 1.0);
+}
+
 fn state(x: f32) -> u32 {
     if (undefined(x)) { return 2u; }
     return select(1u, 0u, x >= 0.0);

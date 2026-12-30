@@ -27,8 +27,10 @@ const ORDERS: f64 = 2.0;
 const NEW: f64 = 4e6;
 /// share of the paper's width or height
 const STRIP: f64 = 0.05;
-/// a pixel of a coarse picture is so many wide and high
-const COARSE: i32 = 4;
+/// a pixel of a coarse picture is so many wide and high: the first of these that is little enough work
+const COARSE: [i32; 4] = [4, 8, 16, 32];
+/// so much more may be done for a picture while nothing moves
+const EAGER: f64 = 2.5;
 /// numbers in a row of their texture
 const ROW: usize = 1024;
 
@@ -186,6 +188,8 @@ impl Programs {
         if work < b * 0.5 {
             return;
         }
+        // (more is done for one while nothing moves)
+        let ms = ms * (b / work).min(1.0);
         let b = if ms < 1.5 { b * 1.6 } else if ms < 3.0 { b * 1.25 } else if ms > 4.5 { b * 0.7 } else { b };
         self.budget.store((b as u64).clamp(BUDGET[1], BUDGET[2]), Ordering::Relaxed);
     }
@@ -249,18 +253,25 @@ pub struct Numbers {
     grid: Grid,
     part: Part,
     all: Arc<Vec<f32>>,
-    work: f64,
+    pub work: f64,
 }
 impl Numbers {
     /// `corners`: where they are, if that was worked out for another one already
-    pub fn new(plan: &Arc<Plan>, grid: &Grid, part: Part, corners: &mut Option<(Grid, Part, Vec<f32>)>) -> Numbers {
+    /// `work`: how many steps a place takes, if that is known from a view like this
+    pub fn new(plan: &Arc<Plan>, grid: &Grid, part: Part, corners: &mut Option<(Grid, Part, Vec<f32>)>, work: Option<f64>) -> Numbers {
         if !corners.as_ref().is_some_and(|c| c.0 == *grid && c.1 == part) {
             let all = (0..2).flat_map(|k| grid.row(k, part.from[k], part.cells[k])).map(|x| x as f32).collect();
             *corners = Some((*grid, part, all));
         }
         let mut all = corners.as_ref().unwrap().2.clone();
         shade::numbers(&plan.flat, &mut all);
-        Numbers { plan: plan.clone(), grid: *grid, part, all: Arc::new(all), work: plan.flat.work() }
+        let (xs, ys): (Vec<f64>, Vec<f64>) = shade::spread(16, part.cells.map(|c| c as f64)).into_iter().map(|p| grid.between(part.from[0] as f64 + p[0], part.from[1] as f64 + p[1])).map(|p| (p[0], p[1])).unzip();
+        let work = work.unwrap_or_else(|| plan.work(&[&xs, &ys, &[0.0; 16]], 2.0 * shade::MOST_WORK));
+        Numbers { plan: plan.clone(), grid: *grid, part, all: Arc::new(all), work }
+    }
+    /// for the same formula on a paper that isn't much larger or smaller
+    pub fn work_like(&self, plan: &Arc<Plan>, grid: &Grid) -> Option<f64> {
+        (Arc::ptr_eq(&self.plan, plan) && self.grid.log == grid.log && (self.work > crate::curves::HEAVY || (0.67..1.5).contains(&(self.grid.unit[0] / grid.unit[0])))).then_some(self.work)
     }
     pub fn are_of(&self, plan: &Arc<Plan>, grid: &Grid, part: Part) -> bool {
         Arc::ptr_eq(&self.plan, plan) && self.grid == *grid && self.part == part
@@ -317,12 +328,12 @@ impl Area {
         self.id == o.id && self.grid == o.grid && Arc::ptr_eq(&self.program, &o.program) && self.element == o.element && self.turn == o.turn && self.looks() == o.looks()
             && (!self.dashed() || self.begin == o.begin) && (Arc::ptr_eq(&self.numbers, &o.numbers) || bits(self.formula(), o.formula()))
     }
-    /// the same for a picture with a sixteenth of the pixels, its lines without dashes
-    fn coarser(&self) -> Area {
-        let cells = self.cells.map(|c| (c - 1) / COARSE + 1);
-        let [across, down] = [(0, cells[0]), (self.cells[0], cells[1])].map(|(from, many)| (0..many).map(move |k| self.numbers[(from + k * COARSE) as usize]));
+    /// the same for a picture with fewer pixels, its lines without dashes
+    fn coarser(&self, every: i32) -> Area {
+        let cells = self.cells.map(|c| (c - 1) / every + 1);
+        let [across, down] = [(0, cells[0]), (self.cells[0], cells[1])].map(|(from, many)| (0..many).map(move |k| self.numbers[(from + k * every) as usize]));
         let numbers = Arc::new(across.chain(down).chain(self.formula().iter().copied()).collect());
-        let by = COARSE as f32;
+        let by = every as f32;
         Area { cells, numbers, offset: self.offset.map(|o| o / by), width: self.width / by, dash: [0.0; 2], grid: Grid { unit: self.grid.unit.map(|u| u / by as f64), ..self.grid }, away: self.away.map(|a| a / by as f64), ..self.clone() }
     }
     fn formula(&self) -> &[f32] {
@@ -592,12 +603,13 @@ impl Slots {
         if self.worked.is_none_or(|w| w.elapsed().as_secs_f64() > 0.25) {
             programs.rested();
         }
-        let mut budget = if self.at_once { f64::INFINITY } else { programs.budget() };
+        let still = stacks.iter().zip(runs).all(|(s, run)| s.last.len() == run.len() && s.last.iter().zip(run).all(|(a, b)| a.same(b)));
+        let mut budget = if self.at_once { f64::INFINITY } else { programs.budget() * if still { EAGER } else { 1.0 } };
         for (s, run) in stacks.iter_mut().zip(runs) {
             let whole = |i: &Image| i.shows(run, scale, inverted, seen);
             // nothing has moved: a coarse one from the last picture will do
             let stands = s.last.len() == run.len() && s.last.iter().zip(run).all(|(a, b)| a.same(b));
-            s.rough = s.rough.take().filter(|r| stands && r.scale == scale && r.inverted == inverted && r.size == Slots::coarse_size(seen));
+            s.rough = s.rough.take().filter(|r| stands && r.scale == scale && r.inverted == inverted && COARSE.iter().any(|c| r.size == Slots::coarse_size(seen, *c)));
             if s.front.as_ref().is_some_and(whole) {
                 s.work = None;
             } else {
@@ -665,20 +677,23 @@ impl Slots {
         }
         self.stacks = stacks;
     }
-    fn coarse_size(seen: [f32; 2]) -> [i32; 2] {
-        seen.map(|s| (s / COARSE as f32).ceil() as i32 + 3)
+    fn coarse_size(seen: [f32; 2], every: i32) -> [i32; 2] {
+        seen.map(|s| (s / every as f32).ceil() as i32 + 3)
     }
     /// These areas as they are now, but coarse, for where there is nothing else yet. All of it at once: it is little.
     #[allow(clippy::too_many_arguments)]
     fn coarsely(&mut self, common: &Common, queue: &wgpu::Queue, e: &mut wgpu::CommandEncoder, run: &[Arc<Area>], scale: f32, inverted: bool, seen: [f32; 2]) -> Image {
+        let all: f64 = run.iter().map(|a| a.cost(scale as f64)).sum();
+        let most = if self.at_once { f64::INFINITY } else { self.programs.budget() };
+        let every = COARSE.into_iter().find(|c| all / (c * c) as f64 <= most).unwrap_or(COARSE[3]);
         // layers of one formula have the same numbers
         let mut areas: Vec<Arc<Area>> = vec![];
         for (k, a) in run.iter().enumerate() {
-            let mut new = a.coarser();
+            let mut new = a.coarser(every);
             if let Some(last) = areas.last().filter(|_| run[k - 1].same_numbers(a) && run[k - 1].cells == a.cells) { new.numbers = last.numbers.clone() }
             areas.push(Arc::new(new));
         }
-        let size = Slots::coarse_size(seen);
+        let size = Slots::coarse_size(seen, every);
         let view = self.desk.target(size, self.programs.finer);
         // everything but the image is used again
         // one pixel more on each side: the outermost fade out
@@ -719,7 +734,7 @@ impl Slots {
             }
             let values = &w.values.as_ref().unwrap().1;
             if w.band[1] == 0 {
-                w.band = [0, if at_once { 1 } else { (costs[w.step] / (budget * 0.5)).ceil().clamp(1.0, 64.0) as i32 }];
+                w.band = [0, if at_once { 1 } else { (costs[w.step] / (budget * 0.5)).ceil().clamp(1.0, 1024.0) as i32 }];
             }
             let [n, many] = w.band;
             let rows = [n, n + 1].map(|n| (a.cells[1] as i64 * n as i64 / many as i64) as u32);
@@ -912,7 +927,9 @@ mod tests {
         }
         const SIZE: (f64, f64) = (500.0, 300.0);
         for latex in ["\\sin(\\frac{x^2+y^2}{9})<\\cos(\\frac{axy}{9})", "\\frac{\\cos(x)}{\\sin(y)}+a\\frac{\\sin(x)}{\\cos(x)}<\\sin(x)", "\\sum_{n=1}^{12}\\frac{\\sin(nx)}{n}\\ge a\\cos(y)", "r<3+a\\sin(5\\theta)", "x^2+(y-[-2,0,2])^2<\\frac{a}{4}",
-            "\\left\\{x<0:x^2-y^2,x+y^3\\right\\}>a", "x^2-y^2>1\\left\\{x+ay>0\\right\\}", "\\frac{a}{xy}>1", "\\tan(\\frac{x^2+y^2}{9})=a", "\\ln(xy)+\\sqrt{x}<a"] {
+            "\\left\\{x<0:x^2-y^2,x+y^3\\right\\}>a", "x^2-y^2>1\\left\\{x+ay>0\\right\\}", "\\frac{a}{xy}>1", "\\tan(\\frac{x^2+y^2}{9})=a", "\\ln(xy)+\\sqrt{x}<a",
+            "\\sin(\\frac{xy}{a+2})>0\\{-2<x<3\\}", "\\sin(\\frac{xy}{a+2})>0\\{x^2+y^2<49\\}\\{y>-3\\}", "(x+0.013)!>a+y", "\\operatorname{nCr}(x,3)>ay", "\\operatorname{erf}(x-y)>\\frac{y}{a+3}", "\\operatorname{arcsinh}(xy)+\\operatorname{sech}(x)>a", "\\operatorname{round}(x,a)+\\operatorname{arccot}(y)>\\operatorname{arctanh}(\\frac{y}{5})",
+            "\\operatorname{median}([x,y,xy,a])>0.5", "\\operatorname{stdev}([x,y,a])>2", "\\sum_{n=1}^{\\left|x\\right|+a}\\cos(\\frac{ny}{5})>0", "\\int_{y}^{x}e^{-at^2}dt>0.1", "\\operatorname{poissondist}(4).\\operatorname{cdf}(x+y)>\\frac{a}{6}", "\\operatorname{normaldist}(a,2).\\operatorname{pdf}(\\frac{xy}{5})>0.1"] {
             // with borders, then the filled area alone: there a border that is half a pixel off shows
             for lines in [true, false] {
             let load = || Graph::load(&json!({ "expressions": { "list": [{ "type": "expression", "id": "1", "latex": "a=1" }, { "type": "expression", "id": "2", "latex": latex, "color": "#000000", "lines": latex.ends_with("=a") || lines, "fillOpacity": if lines { "0.4" } else { "1" } }] }, "graph": { "viewport": {} } }), SIZE).unwrap();

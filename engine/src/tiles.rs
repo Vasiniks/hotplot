@@ -28,7 +28,7 @@ impl Grid {
         if self.log != log || !(0..2).all(|k| (self.unit[k] / unit[k] - 1.0).abs() < 1e-9) {
             return None;
         }
-        let far = [0, 1].map(|k| { let (a, b) = (corner[k], self.from[k]); (if log[k] { (a / b).log10() } else { a - b }) * unit[k] * [1.0, -1.0][k] });
+        let far = [0, 1].map(|k| { let (a, b) = (corner[k], self.from[k]); (if log[k] { log10(a / b) } else { a - b }) * unit[k] * [1.0, -1.0][k] });
         far.iter().all(|x| x.abs() < 1e8).then_some(far)
     }
     /// So many places in a row on one axis, as `at` gives them. (Powers are slow, and a compiler may work them out for other axes too.)
@@ -38,7 +38,7 @@ impl Grid {
         if self.log[axis] { all.map(|k| from * 10f64.powf(k as f64 / unit)).collect() } else { all.map(|k| from + k as f64 / unit).collect() }
     }
     pub fn between(&self, x: f64, y: f64) -> P {
-        let along = |from: f64, by: f64, log: bool| if log { from * 10f64.powf(by) } else { from + by };
+        let along = |from: f64, by: f64, log: bool| if log { from * power10(by) } else { from + by };
         [along(self.from[0], x / self.unit[0], self.log[0]), along(self.from[1], -y / self.unit[1], self.log[1])]
     }
 }
@@ -48,6 +48,17 @@ pub struct Tile {
     pub area: Vec<[P; 3]>,
     /// parts of the border, and where they go on in other tiles (0: nowhere)
     pub lines: Vec<(Vec<P>, [u64; 2])>,
+}
+
+/// For axes with equal steps for equal factors. Calls of their own: a compiler takes the plain ones for something that may as well be worked out
+/// before it is known whether it is needed, and there are millions of places.
+#[inline(never)]
+pub fn log10(v: f64) -> f64 {
+    v.log10()
+}
+#[inline(never)]
+pub fn power10(v: f64) -> f64 {
+    10f64.powf(v)
 }
 
 /// the values of all conditions at many places, one after the other: inside is above zero

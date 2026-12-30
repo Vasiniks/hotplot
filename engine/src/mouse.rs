@@ -563,6 +563,15 @@ pub fn to_line(v: &View, lines: &[Vec<P>], at: P) -> Option<(f64, P)> {
     best
 }
 
+/// the curves of an item: all of them, or if there are too many pieces those around a pixel
+fn around(g: &mut Graph, i: usize, v: &View, at: P) -> Option<std::sync::Arc<Vec<crate::curves::Drawn>>> {
+    if g.large.contains(&i) {
+        return g.curves_at(i, v.under(at[0], at[1]), 24.0);
+    }
+    g.show(i);
+    match g.shown[i].as_ref().map(|s| &s.what) { Some(What::Curves(all)) => Some(all.clone()), _ => None }
+}
+
 /// The curve a click chooses: the topmost whose line is really there, else the nearest. Polar and parametric ones can't be chosen.
 fn curve_near(g: &mut Graph, v: &View, at: P) -> Option<usize> {
     let mut nearest: Option<(f64, usize)> = None;
@@ -570,9 +579,8 @@ fn curve_near(g: &mut Graph, v: &View, at: P) -> Option<usize> {
         if g.items[i].hidden || g.formula_of_item(i).is_none() {
             continue;
         }
-        g.show(i);
         let width = g.part_value(i, "lineWidth").map_or(2.5, |w| w.at(0).num().v());
-        let Some(What::Curves(all)) = g.shown[i].as_ref().map(|s| &s.what) else { continue };
+        let Some(all) = around(g, i, v, at) else { continue };
         let Some(off) = all.iter().filter_map(|d| to_line(v, &d.lines, at)).map(|b| b.0).min_by(f64::total_cmp) else { continue };
         if off <= width / 2.0 + 3.0 && off <= NEAR_CURVE {
             return Some(i);
@@ -606,8 +614,7 @@ fn point_near(g: &mut Graph, v: &View, at: P) -> Option<(usize, u32)> {
 
 /// The point of a curve nearest to a pixel, its x (or y, of a curve of y) with as many digits as can be seen.
 fn traced(g: &mut Graph, i: usize, v: &View, at: P, near: f64) -> Option<P> {
-    g.show(i);
-    let Some(What::Curves(all)) = g.shown[i].as_ref().map(|s| &s.what) else { return None };
+    let all = around(g, i, v, at)?;
     let (_, k, p) = all.iter().filter_map(|d| to_line(v, &d.lines, at).map(|(off, p)| (off, d.index, p))).filter(|b| b.0 <= near).min_by(|a, b| a.0.total_cmp(&b.0))?;
     let f = g.formula_of(i, k as usize)?;
     let q = v.pixel(p);

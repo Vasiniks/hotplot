@@ -498,7 +498,7 @@ fn place(l: &[f64], k: f64) -> Y {
 fn quantile_place(l: &[f64], q: f64, to: fn(f64) -> f64) -> Y {
     if l.is_empty() || !(0.0..=1.0).contains(&q) { y(f64::NAN) } else { place(l, to(q * (l.len() as f64 - 1.0))) }
 }
-fn quartile_at(n: usize, k: f64) -> f64 {
+pub(crate) fn quartile_at(n: usize, k: f64) -> f64 {
     let last = n as f64 - 1.0;
     let first = if n == 1 { 0.0 } else { ((n / 2) as f64 - 1.0) / 2.0 };
     match (k + 0.5).floor() as i64 {

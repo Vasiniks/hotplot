@@ -360,7 +360,8 @@ fn picture(@builtin(position) position: vec4f) -> @location(0) vec4f {
         }
     }
     var noise = 0.0;
-    if (near) { noise = dense(p); }
+    // (without a filled area nothing would be left)
+    if (near && area.fill.a > 0.0) { noise = dense(p); }
     if (area.fill.a > 0.0) {
         if (near) {
             // the places in a pixel at which the card looks for the edges of triangles

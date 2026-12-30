@@ -4,7 +4,7 @@
 //! (and y) differ. So the tree is walked once: whatever doesn't hang on x is worked out by the evaluator then and there (`Known`), and only the
 //! rest is written down, with calls written out and lists taken apart. Those steps run over many places side by side (`Plan`), in several
 //! threads, or as a program of the graphics card (shade.rs). What has no such form is refused (`None`), and goes the old way.
-use crate::code::{Bin, Code, Fold, Id, Node, Un};
+use crate::code::{Bin, Code, Fold, Id, Node, Run, Un};
 use crate::complex::Z;
 use crate::graph::Graph;
 use crate::num::{self, float};
@@ -13,6 +13,8 @@ use crate::value::{Ty, Val};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+
+mod more;
 
 /// a step, by its number; also what it gives
 pub type Ref = u32;
@@ -56,6 +58,8 @@ pub enum Op {
     Begin(u32),
     Held(u32, u32),
     End(u32),
+    /// which round of a loop this is, from 0
+    Round(u32),
 }
 impl Op {
     pub fn parts(&self, f: &mut impl FnMut(Ref)) {
@@ -92,6 +96,9 @@ pub struct Loop {
     /// rounds, for each round of those around it; the most of them is how wide its tables are
     pub counts: Vec<u32>,
     pub width: u32,
+    /// the number of rounds is only known at the place: what a step before the loop gives, and the most of `UNTIL` on the card. The counts then
+    /// say nothing.
+    pub until: Option<Ref>,
     /// where a carried number begins, and what it is after a round
     pub held: Vec<(Ref, Ref)>,
 }
@@ -111,6 +118,9 @@ pub struct Flat {
     pub tables: Vec<Table>,
     pub loops: Vec<Loop>,
     pub outs: Vec<Ref>,
+    /// There are integrals in it, which are only as good as a picture needs, and not everywhere: curves.rs asks the evaluator at some places
+    /// before it takes them.
+    pub rough: bool,
 }
 
 /// so many steps are written down at most, and so deep functions call each other
@@ -118,6 +128,10 @@ const MOST: usize = 200_000;
 const DEEPEST: usize = if cfg!(target_arch = "wasm32") { 120 } else { 400 };
 const ROUNDS: usize = 200_000;
 const MOST_WAYS: usize = 400;
+/// the card goes through a loop whose end hangs on the place at most so many times; beyond that it says that it doesn't know
+pub const UNTIL: f64 = 10_000.0;
+/// numbers that a loop carries at most
+const CARRIED: usize = 5;
 
 // ---------------------------------------------------------------- from the tree
 
@@ -137,6 +151,8 @@ enum V {
     Test(Ref),
     /// a list that hangs on the place: a frame, the node that makes it, and the element that was meant there
     Later(usize, Id, Ix),
+    /// ... one that a filter takes elements of, with all of them
+    All(usize, Id, Ix),
 }
 #[derive(Clone)]
 struct Known {
@@ -221,6 +237,8 @@ struct Walk<'a> {
     kept: Vec<Rc<Vec<Val>>>,
     /// where a stretch of elements has to be cut, because they are made in different ways
     cuts: Vec<usize>,
+    /// the element that a loop over a list is at (more.rs)
+    now: Option<Ix>,
     zero: Ref,
 }
 
@@ -246,7 +264,7 @@ fn moving(code: &Code, params: &[bool], ix: bool, each: bool) -> Vec<bool> {
             _ => {}
         }
     }
-    let vars: Vec<u32> = code.nodes.iter().filter_map(|n| match n { Node::For(l) if each => Some(l.vars.iter().map(|v| v.0)), _ => None }).flatten().collect();
+    let vars: Vec<u32> = code.nodes.iter().filter_map(|n| match n { Node::For(l) if each => Some(l.vars.iter().map(|v| v.0).collect()), Node::Big(b) if each => Some(vec![b.slot]), _ => None }).flatten().collect();
     let mut out = vec![false; code.nodes.len()];
     for (i, n) in code.nodes.iter().enumerate() {
         let slot = |out: &[bool], s: u32| params.get(s as usize).copied().unwrap_or(false) || vars.contains(&s) || of.get(&s).is_some_and(|&l| out[l as usize]);
@@ -318,7 +336,7 @@ impl Graph {
     }
     fn walked<T>(&mut self, act: impl FnOnce(&mut Walk) -> R<T>) -> Option<(Flat, T)> {
         let (failed, base, ix, key) = (self.failed.take(), self.base, self.ix, self.loop_key);
-        let mut w = Walk { g: self, out: Flat::default(), seen: HashMap::new(), gone: vec![], frames: vec![], around: vec![], ids: 0, deep: 0, called: HashMap::new(), gave: HashMap::new(), drew: 0, elements: HashMap::new(), epochs: 0, lifted: HashMap::new(), kept: vec![], cuts: vec![], zero: 0 };
+        let mut w = Walk { g: self, out: Flat::default(), seen: HashMap::new(), gone: vec![], frames: vec![], around: vec![], ids: 0, deep: 0, called: HashMap::new(), gave: HashMap::new(), drew: 0, elements: HashMap::new(), epochs: 0, lifted: HashMap::new(), kept: vec![], cuts: vec![], now: None, zero: 0 };
         let y = w.op(Op::Const(0)).and_then(|zero| { w.zero = zero; act(&mut w) });
         let out = std::mem::take(&mut w.out);
         let fine = self.failed.is_none();
@@ -448,8 +466,8 @@ impl Walk<'_> {
             V::Known(k) => within(k.level, k.within),
             V::One(a) | V::Test(a) => !self.gone[*a as usize],
             V::Pair(a, b) => !self.gone[*a as usize] && !self.gone[*b as usize],
-            V::Later(_, _, Ix::Known(_, level, id)) => within(*level, *id),
-            V::Later(_, _, Ix::Moving(r, _)) => !self.gone[*r as usize],
+            V::Later(_, _, Ix::Known(_, level, id)) | V::All(_, _, Ix::Known(_, level, id)) => within(*level, *id),
+            V::Later(_, _, Ix::Moving(r, _)) | V::All(_, _, Ix::Moving(r, _)) => !self.gone[*r as usize],
         }
     }
 
@@ -548,6 +566,9 @@ impl Walk<'_> {
                 self.lifted.insert(key, r);
                 self.kept.push(v.of.clone());
             }
+            return Ok(r);
+        }
+        if let Some(r) = self.counted(v, k)? {
             return Ok(r);
         }
         let t = match self.lifted.get(&(key.0, k as u8 | 16)) {
@@ -665,6 +686,11 @@ impl Walk<'_> {
                 let (x, y) = (self.bin(Bin::Mul, a.0, b.0)?, self.bin(Bin::Mul, a.1, b.1)?);
                 V::One(self.bin(Bin::Add, x, y)?)
             }
+            Node::Far(a, b) => {
+                let (a, b) = (self.two(f, *a)?, self.two(f, *b)?);
+                let (x, y) = (self.bin(Bin::Sub, a.0, b.0)?, self.bin(Bin::Sub, a.1, b.1)?);
+                V::One(self.op(Op::Long(x, y))?)
+            }
             Node::Norm(a) => {
                 let a = self.two(f, *a)?;
                 V::One(self.op(Op::Long(a.0, a.1))?)
@@ -684,6 +710,9 @@ impl Walk<'_> {
             }
             Node::Length(l) => {
                 let l = self.value(f, *l)?;
+                if let Some(n) = self.moving_length(&l)? {
+                    return Ok(V::One(n));
+                }
                 let (n, level, within) = self.length(&l)?;
                 V::Known(Known { of: Rc::new(n.iter().map(|&n| Val::Num(num::int(n))).collect()), level, within, literal: false })
             }
@@ -691,45 +720,7 @@ impl Walk<'_> {
                 let l = self.value(f, *l)?;
                 self.fold(*how, &l, ty)?
             }
-            Node::Big(b) => {
-                let ends = [self.value(f, b.from)?, self.value(f, b.to)?];
-                let [V::Known(from), V::Known(to)] = &ends else { return Err(Refused) };
-                if b.kind == Big::Integral || ty.is_list() || self.frames[f].chance {
-                    return Err(Refused);
-                }
-                let level = from.level.max(to.level);
-                let within = if from.level >= to.level { from.within } else { to.within };
-                let at = |w: &Self, k: &Known, r: usize| { let inner: usize = w.around[k.level..level].iter().map(|a| a.width).product(); (k.of[r / inner].num().v() + 0.5).floor() };
-                let rounds = self.rounds(level);
-                let (mut firsts, mut counts) = (vec![], vec![]);
-                for r in 0..rounds {
-                    let (a, b) = (at(self, from, r), at(self, to, r));
-                    if !a.is_finite() || !b.is_finite() {
-                        return Err(Refused);
-                    }
-                    firsts.push(a);
-                    counts.push(if b < a { 0 } else { (b - a).min(1e9) as usize + 1 });
-                }
-                let how = if b.kind == Big::Product { Bin::Mul } else { Bin::Add };
-                let epoch = self.new_epoch(f);
-                for &s in &b.lazy {
-                    self.frames[f].slots[s as usize] = None;
-                }
-                let y = self.looped(&counts, level, within, how, ty, |w, level, within| {
-                    let (width, deeper) = (w.around[level - 1].width, w.around.len());
-                    debug_assert_eq!(deeper, level);
-                    // the first number of the round outside, which may be one of more loops than the ends hang on
-                    let outer = w.rounds(level - 1) / firsts.len();
-                    let of = (0..w.rounds(level)).map(|r| Val::Num(float(firsts[r / width / outer] + (r % width) as f64))).collect();
-                    w.frames[f].slots[b.slot as usize] = Some(V::Known(Known { of: Rc::new(of), level, within, literal: false }));
-                    w.value(f, b.body)
-                })?;
-                for &s in b.lazy.iter().chain([&b.slot]) {
-                    self.frames[f].slots[s as usize] = None;
-                }
-                self.frames[f].epoch = epoch;
-                y
-            }
+            Node::Big(b) if !ty.is_list() => self.big(f, b, ty, None)?,
             Node::Extra(k, args) => self.extra(f, *k, args, ty)?,
             Node::Undefined if !ty.is_list() => self.undefined(ty)?,
             _ if ty.is_list() => self.later(f, id),
@@ -845,7 +836,7 @@ impl Walk<'_> {
             }
             Op::Var(_) | Op::Extra(..) | Op::Long(..) | Op::Power(..) => Exact::Float,
             Op::Un(Un::Neg | Un::Abs, a) | Op::Whole(a, _) => self.kind(a, deep + 1),
-            Op::Un(Un::Floor | Un::Ceil | Un::Round | Un::Sign, _) => Exact::Whole,
+            Op::Un(Un::Floor | Un::Ceil | Un::Round | Un::Sign, _) | Op::Round(_) => Exact::Whole,
             Op::Un(..) | Op::Bin(Bin::Arctan2, ..) => Exact::Float,
             Op::Bin(op, a, b) => match (self.kind(a, deep + 1), self.kind(b, deep + 1)) {
                 (Exact::Float, _) | (_, Exact::Float) if matches!(op, Bin::Add | Bin::Sub | Bin::Mul | Bin::Div) => Exact::Float,
@@ -921,6 +912,7 @@ impl Walk<'_> {
         let (f, id, ix) = match l {
             V::Known(k) => return Ok((k.of.iter().map(|v| v.len()).collect(), k.level, k.within)),
             V::Later(f, id, ix) => (*f, *id, ix.clone()),
+            V::All(f, id, ix) => return self.all_length(*f, *id, ix),
             _ => return Err(Refused),
         };
         let code = self.frames[f].code.clone();
@@ -949,6 +941,8 @@ impl Walk<'_> {
                 join(self, all, &|a, b| a + b)
             }
             Node::Fill(_, l) => { let v = self.value(f, *l)?; self.length(&v) }
+            Node::Big(b) => self.big_length(f, b, &ix),
+            Node::Sort(l) | Node::SortBy(l, _) => { let v = self.with_ix(f, ix, |w| w.value(f, *l))?; self.length(&v) }
             Node::If(_, a, b) => {
                 let (a, b) = (self.value(f, *a)?, self.value(f, *b)?);
                 let (a, b) = (self.length(&a)?, self.length(&b)?);
@@ -1008,6 +1002,7 @@ impl Walk<'_> {
                 return Ok(V::Known(Known { of: Rc::new(of), level: most, within: id, literal: false }));
             }
             V::Later(f, id, own) => (*f, *id, own.clone()),
+            V::All(f, id, own) => return self.all_element(*f, *id, own, ix),
             _ => return Err(Refused),
         };
         let code = self.frames[f].code.clone();
@@ -1104,6 +1099,9 @@ impl Walk<'_> {
             }
             Node::Join(xs) => {
                 if let Ix::Moving(i, Some(s)) = ix {
+                    if s.to == 0 {
+                        return Err(Refused);
+                    }
                     let mut at = 0;
                     for &x in xs.iter() {
                         let v = self.with_ix(f, own.clone(), |w| w.value(f, x))?;
@@ -1137,6 +1135,10 @@ impl Walk<'_> {
                 self.undefined(ty)
             }
             Node::Fill(v, _) => self.with_ix(f, own, |w| w.value(f, *v)),
+            Node::Big(b) => self.with_ix(f, own, |w| w.big(f, b, ty, Some(ix))),
+            Node::Range(..) => self.range_element(l, ix),
+            Node::Sort(_) | Node::SortBy(..) => self.sorted_element(l, ix),
+            Node::Filter(..) => self.kept_element(l, ix, ty),
             Node::If(q, a, b) => {
                 let (q, a, b) = self.with_ix(f, own, |w| Ok((w.test(f, *q)?, w.value(f, *a)?, w.value(f, *b)?)))?;
                 let q = self.sure(&q)?;
@@ -1173,7 +1175,7 @@ impl Walk<'_> {
     }
     /// can it be gone through by a loop, the same steps for every element?
     fn even(&mut self, l: &V) -> R<bool> {
-        let V::Later(f, id, own) = l else { return Ok(true) };
+        let (V::Later(f, id, own) | V::All(f, id, own)) = l else { return Ok(true) };
         let (f, code) = (*f, self.frames[*f].code.clone());
         let sources: Vec<V> = match &code.nodes[*id as usize] {
             Node::Map(m) => {
@@ -1181,7 +1183,11 @@ impl Walk<'_> {
                 m.sources.iter().filter_map(|s| self.frames[f].slots[s.0 as usize].clone()).collect()
             }
             Node::For(l) => l.vars.iter().map(|v| self.value(f, v.1)).collect::<R<Vec<V>>>()?,
-            Node::Fill(..) => vec![],
+            Node::Filter(m, _) => {
+                self.lay(f, &m.sources, own)?;
+                m.sources.iter().filter_map(|s| self.frames[f].slots[s.0 as usize].clone()).collect()
+            }
+            Node::Fill(..) | Node::Big(..) | Node::Range(..) => vec![],
             _ => return Ok(false),
         };
         for s in sources {
@@ -1194,35 +1200,6 @@ impl Walk<'_> {
 
     // ---------------------------------------------------------------- loops
 
-    fn fold(&mut self, how: Fold, l: &V, ty: Ty) -> R<V> {
-        let (n, level, within) = self.length(l)?;
-        let op = match how { Fold::Total | Fold::Mean => Bin::Add, Fold::Min => Bin::Min, Fold::Max => Bin::Max, Fold::Median => return Err(Refused) };
-        if matches!(how, Fold::Min | Fold::Max) && n.contains(&0) {
-            return if n.iter().all(|n| *n == 0) { self.undefined(ty) } else { Err(Refused) };
-        }
-        let y = if self.even(l)? {
-            self.looped(&n, level, within, op, ty, |w, level, within| {
-                let width = w.around[level - 1].width;
-                let ix = Ix::Known(Rc::new((0..w.rounds(level)).map(|r| r % width).collect()), level, within);
-                w.element(l, &ix)
-            })?
-        } else {
-            if level > 0 || n[0] > 1000 {
-                return Err(Refused);
-            }
-            let mut y: Option<V> = None;
-            for k in 0..n[0] {
-                let x = self.element(l, &Ix::Known(Rc::new(vec![k]), 0, 0))?;
-                y = Some(match y { None => x, Some(y) => self.joined(op, &x, &y, ty)? });
-            }
-            match y { Some(y) => y, None => V::One(self.zero) }
-        };
-        if how != Fold::Mean {
-            return Ok(y);
-        }
-        let n = self.lift(&Known { of: Rc::new(n.iter().map(|&n| Val::Num(num::int(n))).collect()), level, within, literal: false }, 0)?;
-        Ok(if is_pair(ty) { let (a, b) = self.pair(&y)?; V::Pair(self.bin(Bin::Div, a, n)?, self.bin(Bin::Div, b, n)?) } else { let a = self.one(&y)?; V::One(self.bin(Bin::Div, a, n)?) })
-    }
     /// the next one and what there was so far
     fn joined(&mut self, op: Bin, x: &V, y: &V, ty: Ty) -> R<V> {
         if !is_pair(ty) {
@@ -1236,45 +1213,6 @@ impl Walk<'_> {
             _ => return Err(Refused),
         })
     }
-    fn looped(&mut self, counts: &[usize], level: usize, within: u32, op: Bin, ty: Ty, body: impl FnOnce(&mut Self, usize, u32) -> R<V>) -> R<V> {
-        let _ = within;
-        let depth = self.around.len();
-        let width = counts.iter().copied().max().unwrap_or(0);
-        let start = match op { Bin::Add => 0.0, Bin::Mul => 1.0, Bin::Min => f64::INFINITY, _ => f64::NEG_INFINITY };
-        let start = [self.number(start)?, self.zero];
-        let parts = if is_pair(ty) { 2 } else { 1 };
-        if width == 0 {
-            return Ok(if parts == 2 { V::Pair(start[0], start[1]) } else { V::One(start[0]) });
-        }
-        if self.rounds(depth) * width > ROUNDS || self.out.rows.len() > 4 * ROUNDS {
-            return Err(Refused);
-        }
-        let l = self.out.loops.len() as u32;
-        // known for the loops that the ends hang on; here for all around it
-        let inner = self.rounds(depth) / self.rounds(level);
-        self.out.loops.push(Loop { depth: depth as u32, counts: (0..self.rounds(depth)).map(|r| counts[r / inner] as u32).collect(), width: width as u32, held: vec![] });
-        self.ids += 1;
-        let id = self.ids;
-        self.around.push(Around { id, width, known: vec![], from: self.out.ops.len() });
-        self.op(Op::Begin(l))?;
-        let held: Vec<Ref> = (0..parts).map(|k| self.op(Op::Held(l, k))).collect::<R<_>>()?;
-        let so_far = if parts == 2 { V::Pair(held[0], held[1]) } else { V::One(held[0]) };
-        let x = body(self, depth + 1, id)?;
-        let y = self.joined(op, &x, &so_far, ty)?;
-        let next = if parts == 2 { let (a, b) = self.pair(&y)?; vec![a, b] } else { vec![self.one(&y)?] };
-        self.out.loops[l as usize].held = start.into_iter().zip(next).collect();
-        self.op(Op::End(l))?;
-        let a = self.around.pop().unwrap();
-        for (op, before) in a.known.into_iter().rev() {
-            match before { Some(r) => self.seen.insert(op, r), None => self.seen.remove(&op) };
-        }
-        self.gone[a.from..].fill(true);
-        for h in &held {
-            self.gone[*h as usize] = false;
-        }
-        Ok(so_far)
-    }
-
     // ---------------------------------------------------------------- functions of extra.rs
 
     fn z_mul(&mut self, a: (Ref, Ref), b: (Ref, Ref)) -> R<(Ref, Ref)> {
@@ -1312,6 +1250,9 @@ impl Walk<'_> {
     fn extra(&mut self, f: usize, k: usize, args: &[Id], ty: Ty) -> R<V> {
         let of = &crate::extra::ALL[k];
         let tys: Vec<Ty> = args.iter().map(|&a| self.frames[f].code.tys[a as usize]).collect();
+        if let Some(v) = self.of_lists(f, of.name, args, &tys)? {
+            return Ok(v);
+        }
         // numbers in, a number out: its own code can do it
         if ty == Ty::Num && args.len() <= 3 && tys.iter().all(|t| *t == Ty::Num) {
             let mut all = [0; 3];
@@ -1348,12 +1289,6 @@ impl Walk<'_> {
             (" z/", [a, b]) => { let v = self.z_div(*a, *b)?; two(v) }
             (" zexp", [a]) => { let v = self.z_exp(*a)?; two(v) }
             (" zln", [a]) => { let v = self.z_ln(*a)?; two(v) }
-            (" zsin" | " zcos", [a]) => {
-                let (s, c) = (self.un(Un::Sin, a.0)?, self.un(Un::Cos, a.0)?);
-                let (sh, ch) = (self.un(Un::Sinh, a.1)?, self.un(Un::Cosh, a.1)?);
-                let v = if of.name == " zsin" { (self.bin(Bin::Mul, s, ch)?, self.bin(Bin::Mul, c, sh)?) } else { let m = self.un(Un::Neg, s)?; (self.bin(Bin::Mul, c, ch)?, self.bin(Bin::Mul, m, sh)?) };
-                two(v)
-            }
             (" z^", [a, b]) => {
                 let whole = self.constant(b.0).filter(|n| b.1 == self.zero && n.fract() == 0.0 && n.abs() <= 64.0 && matches!(self.out.ops[b.0 as usize], Op::Const(_)));
                 if let Some(n) = whole {
@@ -1384,7 +1319,7 @@ impl Walk<'_> {
                 let v = (self.op(Op::Choose(none, low, y.0))?, self.op(Op::Choose(none, low, y.1))?);
                 two(v)
             }
-            _ => Err(Refused),
+            (name, z) => self.complex(name, z),
         }
     }
 }
@@ -1429,7 +1364,7 @@ impl Flat {
             self.ops[r as usize].parts(&mut |p| todo.push(p));
             let l = inside[r as usize];
             if l != u32::MAX && !std::mem::replace(&mut loops[l as usize], true) {
-                todo.extend(self.loops[l as usize].held.iter().flat_map(|h| [h.0, h.1]));
+                todo.extend(self.loops[l as usize].held.iter().flat_map(|h| [h.0, h.1]).chain(self.loops[l as usize].until));
                 for (i, op) in self.ops.iter().enumerate() {
                     if matches!(op, Op::Begin(k) | Op::Held(k, _) | Op::End(k) if *k == l) {
                         todo.push(i as Ref);
@@ -1438,7 +1373,7 @@ impl Flat {
             }
         }
         let mut new = vec![0; self.ops.len()];
-        let mut out = Flat { rows: self.rows.clone(), tables: self.tables.clone(), ..Flat::default() };
+        let mut out = Flat { rows: self.rows.clone(), tables: self.tables.clone(), rough: self.rough, ..Flat::default() };
         let mut names = vec![0; self.loops.len()];
         for (i, op) in self.ops.iter().enumerate().filter(|(i, _)| needed[*i]) {
             let op = match op.renamed(|r| new[r as usize]) {
@@ -1453,6 +1388,7 @@ impl Flat {
                 }
                 Op::Held(l, k) => Op::Held(names[l as usize], k),
                 Op::End(l) => Op::End(names[l as usize]),
+                Op::Round(l) => Op::Round(names[l as usize]),
                 o => o,
             };
             new[i] = out.ops.len() as Ref;
@@ -1460,6 +1396,7 @@ impl Flat {
         }
         for l in &mut out.loops {
             l.held.iter_mut().for_each(|h| *h = (new[h.0 as usize], new[h.1 as usize]));
+            l.until = l.until.map(|u| new[u as usize]);
         }
         out.outs = outs.iter().map(|&k| new[self.outs[k] as usize]).collect();
         out
@@ -1472,6 +1409,9 @@ impl Flat {
             match op {
                 Op::Begin(l) => { let l = &self.loops[*l as usize]; times.push(times[times.len() - 1] * l.counts.iter().map(|c| *c as f64).sum::<f64>() / l.counts.len().max(1) as f64) }
                 Op::End(_) => { times.pop(); }
+                // these go around in a loop of their own
+                Op::Bin(Bin::Gcd | Bin::Lcm, ..) => sum += 60.0 * times[times.len() - 1],
+                Op::Un(Un::Fact, _) | Op::Extra(..) => sum += 30.0 * times[times.len() - 1],
                 _ => sum += times[times.len() - 1],
             }
         }
@@ -1498,6 +1438,9 @@ pub struct Desk {
     lanes: Vec<Lane>,
     /// round and table row of each open loop
     rounds: Vec<(usize, usize, usize)>,
+    /// steps done, each for WIDE places, and after how many it gives up: then everything is undefined
+    pub did: f64,
+    pub most: f64,
 }
 
 impl Plan {
@@ -1523,6 +1466,7 @@ impl Plan {
                 }
                 Op::End(l) => {
                     flat.loops[*l as usize].held.iter().for_each(|h| read(h.1, i, &open));
+                    flat.loops[*l as usize].until.iter().for_each(|u| read(*u, i, &open));
                     open.pop();
                 }
                 op => op.parts(&mut |p| read(p, i, &open)),
@@ -1584,7 +1528,7 @@ impl Plan {
                 _ => {}
             }
         }
-        Desk { lanes, rounds: vec![] }
+        Desk { lanes, rounds: vec![], did: 0.0, most: f64::INFINITY }
     }
     /// The values for up to WIDE places: `give` gets each output's number and its lane.
     pub fn run(&self, d: &mut Desk, vars: &[&[f64]], give: impl FnMut(usize, &[f64])) {
@@ -1609,6 +1553,11 @@ impl Plan {
         let mut i = 0;
         d.rounds.clear();
         while i < f.ops.len() {
+            d.did += 1.0;
+            if d.did > d.most {
+                (0..f.outs.len()).for_each(|k| give(k, &[f64::NAN; WIDE][..n]));
+                return;
+            }
             let op = f.ops[i];
             let to = self.at[i] as usize;
             macro_rules! each {
@@ -1690,6 +1639,7 @@ impl Plan {
                     Cmp::Le => each!(a, b, |x, y| (x <= y) as u8 as f64),
                     Cmp::Ge => each!(a, b, |x, y| (x >= y) as u8 as f64),
                 },
+                Op::Round(l) => d.lanes[to] = [d.rounds[f.loops[l as usize].depth as usize].0 as f64; WIDE],
                 Op::And(a, b) => each!(a, b, |x, y| x * y),
                 Op::Or(a, b) => each!(a, b, |x, y| x.max(y)),
                 Op::Choose(q, a, b) => {
@@ -1704,7 +1654,21 @@ impl Plan {
                     for (k, h) in own.held.iter().enumerate() {
                         d.lanes[self.at[i + 1 + k] as usize] = d.lanes[at(h.0)];
                     }
-                    if own.counts[outer] == 0 {
+                    let most = match own.until {
+                        None => own.counts[outer] as f64,
+                        Some(u) => {
+                            let u = &d.lanes[at(u)][..n];
+                            if CARD && u.iter().any(|u| *u > UNTIL) {
+                                let all = u.iter().map(|u| *u > UNTIL).collect::<Vec<_>>();
+                                for h in 0..own.held.len() {
+                                    let to = self.at[i + 1 + h] as usize;
+                                    all.iter().enumerate().filter(|a| *a.1).for_each(|(k, _)| d.lanes[to][k] = f64::NAN);
+                                }
+                            }
+                            d.lanes[at(own.until.unwrap())][..n].iter().copied().filter(|u| !CARD || *u <= UNTIL).fold(0.0, f64::max)
+                        }
+                    };
+                    if !(most > 0.0) {
                         i = self.ends[l as usize] + 1;
                         continue;
                     }
@@ -1713,14 +1677,25 @@ impl Plan {
                 Op::End(l) => {
                     let own = &f.loops[l as usize];
                     let begin = d.rounds.last().unwrap().2;
-                    let next: [Lane; 2] = std::array::from_fn(|k| own.held.get(k).map_or([0.0; WIDE], |h| d.lanes[at(h.1)]));
-                    for k in 0..own.held.len() {
-                        d.lanes[self.at[begin + 1 + k] as usize] = next[k];
+                    let next: [Lane; CARRIED] = std::array::from_fn(|k| own.held.get(k).map_or([0.0; WIDE], |h| d.lanes[at(h.1)]));
+                    let until = own.until.map(|u| d.lanes[at(u)]);
+                    let round = d.rounds.last().unwrap().0;
+                    for (k, next) in next.iter().enumerate().take(own.held.len()) {
+                        let to = &mut d.lanes[self.at[begin + 1 + k] as usize];
+                        match &until {
+                            None => *to = *next,
+                            // each place has its own number of rounds
+                            Some(u) => (0..n).filter(|&k| u[k] > round as f64 && !(CARD && u[k] > UNTIL)).for_each(|k| to[k] = next[k]),
+                        }
                     }
                     let outer = d.rounds.len().checked_sub(2).map_or(0, |k| d.rounds[k].1);
                     let r = d.rounds.last_mut().unwrap();
-                    (r.0, r.1) = (r.0 + 1, r.1 + 1);
-                    if r.0 < own.counts[outer] as usize {
+                    r.0 += 1;
+                    let more = match &until {
+                        None => { r.1 += 1; r.0 < own.counts[outer] as usize }
+                        Some(u) => u[..n].iter().any(|u| *u > r.0 as f64 && !(CARD && *u > UNTIL)),
+                    };
+                    if more {
                         i = begin + 1;
                         continue;
                     }
@@ -1735,6 +1710,17 @@ impl Plan {
         for (k, &o) in f.outs.iter().enumerate() {
             give(k, &d.lanes[at(o)][..n]);
         }
+    }
+    /// How many steps a place takes, by a look at some if there are loops whose ends hang on the place. More than `most` is not counted further.
+    pub fn work(&self, vars: &[&[f64]], most: f64) -> f64 {
+        if self.flat.loops.iter().all(|l| l.until.is_none()) {
+            return self.flat.work();
+        }
+        let n = vars[0].len().min(WIDE);
+        let mut d = self.desk();
+        d.most = most + 1.0;
+        self.run(&mut d, &vars.iter().map(|v| &v[..n]).collect::<Vec<_>>(), |_, _| {});
+        d.did
     }
     /// ... for any number of places, all values of a place beside each other
     pub fn all(&self, d: &mut Desk, vars: &[&[f64]], out: &mut Vec<f64>) {
@@ -1840,6 +1826,114 @@ mod tests {
             &["c_{omplex}=1", "\\left|(x+iy)^2-1\\right|<1.5"],
             &["c_{omplex}=1", "c=\\frac{2\\pi i}{\\ln(16)+2\\pi i}", "\\operatorname{real}(e^{c\\ln(x+iy)})>0.3"],
             &["c_{omplex}=1", "\\operatorname{imag}(\\sin(x+iy)+\\frac{1}{x+iy})>0.3"],
+            &["\\operatorname{median}([x,y,xy,\\sin(x),2])>0.5"],
+            &["L=[1,3,2.5,-4]", "\\operatorname{median}(L\\sin(xL+y))>0.3"],
+            &["\\operatorname{stdev}([x,y,xy,\\sin(x),2])>0.5"],
+            &["L=[1,3,2.5,-4]", "\\operatorname{stdev}(L\\sin(xL+y))>0.3"],
+            &["\\operatorname{stdevp}([x,y,xy,\\sin(x),2])>0.5"],
+            &["L=[1,3,2.5,-4]", "\\operatorname{stdevp}(L\\sin(xL+y))>0.3"],
+            &["\\operatorname{var}([x,y,xy,\\sin(x),2])>0.5"],
+            &["L=[1,3,2.5,-4]", "\\operatorname{var}(L\\sin(xL+y))>0.3"],
+            &["\\operatorname{varp}([x,y,xy,\\sin(x),2])>0.5"],
+            &["L=[1,3,2.5,-4]", "\\operatorname{varp}(L\\sin(xL+y))>0.3"],
+            &["\\operatorname{mad}([x,y,xy,\\sin(x),2])>0.5"],
+            &["L=[1,3,2.5,-4]", "\\operatorname{mad}(L\\sin(xL+y))>0.3"],
+            &["L=[1,3,2.5,-4]", "\\operatorname{quantile}(L\\sin(xL+y),0.3)>0"],
+            &["q=0.7", "L=[1,3,2.5,-4]", "\\operatorname{quantile}(L\\sin(xL+y),q)>0"],
+            &["L=[1...9]", "\\operatorname{quantile}(L\\sin(xL+y),\\left|\\sin(y)\\right|)>0"],
+            &["L=[1...9]", "\\operatorname{quartile}(L\\sin(xL+y),1)>0"],
+            &["L=[1,3,2.5,-4]", "\\operatorname{sort}(L\\sin(xL+y))[2]>0"],
+            &["L=[1,3,2.5,-4]", "\\operatorname{sort}(\\sqrt{xL+y})[3]>0"],
+            &["L=[1,3,2.5,-4]", "\\operatorname{sort}(\\ln(xL+y))[\\operatorname{floor}(\\left|y\\right|)]>0"],
+            &["L=[1...7]", "\\operatorname{total}(\\operatorname{sort}(\\sin(xL+y))L)>1"],
+            &["L=[1...7]", "\\operatorname{sort}(L,\\sin(xL+y))[2]>3"],
+            &["L=[1...7]", "\\operatorname{sort}(L,\\operatorname{floor}(xL/3+y))[2]>3"],
+            &["L=[1...50]", "\\operatorname{total}(L[L<\\left|x\\right|])>\\left|y\\right|"],
+            &["L=[1...50]", "\\operatorname{length}(L[L<\\left|x\\right|])>\\left|y\\right|"],
+            &["L=[1...20]", "\\operatorname{mean}(L[L<x]^2+1)>y"],
+            &["L=[1...20]", "\\min(\\sin(L[L>x]))>y/9"],
+            &["L=[1...20]", "\\operatorname{stdev}(\\sin(L[L>x]y))>0.5"],
+            &["L=[1...20]", "\\operatorname{total}((\\sin(L[L>x]y)+1)^2)>5+x"],
+            &["L=[1...20]", "L[L>x][2]>y"],
+            &["P=[(1,2),(-3,1),(4,-4)]", "\\operatorname{total}(P[\\left|P-(x,y)\\right|<4]).x>0"],
+            &["L=[1...20]", "\\sum_{n=1}^{3}\\operatorname{total}(L[L<x+n])>y"],
+            &["P=[(1,2),(-3,1),(4,-4)]", "D=[1...3]", "\\sin(5\\min(\\operatorname{distance}((x,y),P)))>0"],
+            &["\\operatorname{distance}((x,y),(1,2))<3"],
+            &["\\sum_{n=1}^{\\operatorname{floor}(\\left|x\\right|)}\\cos(ny)>0"],
+            &["\\sum_{n=1}^{x}n>y"],
+            &["\\prod_{n=\\operatorname{floor}(y)}^{x}(n+0.5)>y"],
+            &["\\sum_{n=1}^{x}\\sum_{m=n}^{3+y}\\sin(nm)>0.4"],
+            &["\\sum_{k=1}^{3}\\sum_{n=1}^{x+k}\\cos(ny)k>1"],
+            &["\\sum_{n=1}^{x}\\operatorname{total}(\\sin([1...4]n+y))>0"],
+            &["\\operatorname{total}([1...x])>y"],
+            &["\\operatorname{total}(\\sin([1,3...x]y))>0.2"],
+            &["\\operatorname{mean}([1...\\operatorname{floor}(\\left|x\\right|)]^2)>\\left|y\\right|"],
+            &["\\operatorname{length}([y...x])>4"],
+            &["[y...x][3]>2"],
+            &["\\sum_{n=1}^{9}\\sin(nx+[1...4]y)>1"],
+            &["\\operatorname{total}(\\sum_{n=1}^{5}\\sin(nx+[1...4]y))>1"],
+            &["L=[1,3,2.5,-4]", "M=[2,1,-1,5]", "\\operatorname{corr}(\\sin(Lx),M+y)>0.2"],
+            &["L=[1,3,2.5,-4]", "M=[2,1,-1,5]", "\\operatorname{cov}(\\sin(Lx),M\\cos(Ly))>0.2"],
+            &["f(l)=\\operatorname{sort}(l)", "f(\\sin([1...5]x+y))[1]>-0.5"],
+            &["\\{x<0:[1...4]x,[2...5]y\\}[\\operatorname{floor}(\\left|y\\right|)]>1"],
+            &["\\operatorname{normaldist}(1,2).\\operatorname{pdf}(xy/3)>0.1"],
+            &["\\operatorname{normaldist}(1,2).\\operatorname{cdf}(xy/3)>0.5"],
+            &["\\operatorname{normaldist}(1,2).\\operatorname{cdf}(x,y)>0.5"],
+            &["\\operatorname{tdist}(3).\\operatorname{pdf}(xy/3)>0.1"],
+            &["\\operatorname{tdist}(3).\\operatorname{cdf}(xy/3)>0.5"],
+            &["\\operatorname{tdist}(3).\\operatorname{cdf}(x,y)>0.5"],
+            &["\\operatorname{tdist}(4,1,2).\\operatorname{pdf}(xy/3)>0.1"],
+            &["\\operatorname{tdist}(4,1,2).\\operatorname{cdf}(xy/3)>0.5"],
+            &["\\operatorname{tdist}(4,1,2).\\operatorname{cdf}(x,y)>0.5"],
+            &["\\operatorname{tdist}(1).\\operatorname{pdf}(xy/3)>0.1"],
+            &["\\operatorname{tdist}(1).\\operatorname{cdf}(xy/3)>0.5"],
+            &["\\operatorname{tdist}(1).\\operatorname{cdf}(x,y)>0.5"],
+            &["\\operatorname{uniformdist}(-1,3).\\operatorname{pdf}(xy/3)>0.1"],
+            &["\\operatorname{uniformdist}(-1,3).\\operatorname{cdf}(xy/3)>0.5"],
+            &["\\operatorname{uniformdist}(-1,3).\\operatorname{cdf}(x,y)>0.5"],
+            &["\\operatorname{binomialdist}(9,0.4).\\operatorname{pdf}(xy/3)>0.1"],
+            &["\\operatorname{binomialdist}(9,0.4).\\operatorname{cdf}(xy/3)>0.5"],
+            &["\\operatorname{binomialdist}(9,0.4).\\operatorname{cdf}(x,y)>0.5"],
+            &["\\operatorname{poissondist}(4).\\operatorname{pdf}(xy/3)>0.1"],
+            &["\\operatorname{poissondist}(4).\\operatorname{cdf}(xy/3)>0.5"],
+            &["\\operatorname{poissondist}(4).\\operatorname{cdf}(x,y)>0.5"],
+            &["\\operatorname{geodist}(0.3).\\operatorname{pdf}(xy/3)>0.1"],
+            &["\\operatorname{geodist}(0.3).\\operatorname{cdf}(xy/3)>0.5"],
+            &["\\operatorname{geodist}(0.3).\\operatorname{cdf}(x,y)>0.5"],
+            &["\\operatorname{nCr}(x,3)>y"],
+            &["\\operatorname{nPr}(x,y)>1"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\sin(x+iy))+2\\operatorname{imag}(\\sin((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\cos(x+iy))+2\\operatorname{imag}(\\cos((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\tan(x+iy))+2\\operatorname{imag}(\\tan((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\cot(x+iy))+2\\operatorname{imag}(\\cot((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\sec(x+iy))+2\\operatorname{imag}(\\sec((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\csc(x+iy))+2\\operatorname{imag}(\\csc((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\sinh(x+iy))+2\\operatorname{imag}(\\sinh((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\cosh(x+iy))+2\\operatorname{imag}(\\cosh((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\tanh(x+iy))+2\\operatorname{imag}(\\tanh((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\coth(x+iy))+2\\operatorname{imag}(\\coth((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\operatorname{sech}(x+iy))+2\\operatorname{imag}(\\operatorname{sech}((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\operatorname{csch}(x+iy))+2\\operatorname{imag}(\\operatorname{csch}((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\arcsin(x+iy))+2\\operatorname{imag}(\\arcsin((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\arccos(x+iy))+2\\operatorname{imag}(\\arccos((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\arctan(x+iy))+2\\operatorname{imag}(\\arctan((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\operatorname{arccot}(x+iy))+2\\operatorname{imag}(\\operatorname{arccot}((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\operatorname{arcsec}(x+iy))+2\\operatorname{imag}(\\operatorname{arcsec}((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\operatorname{arccsc}(x+iy))+2\\operatorname{imag}(\\operatorname{arccsc}((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\operatorname{arcsinh}(x+iy))+2\\operatorname{imag}(\\operatorname{arcsinh}((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\operatorname{arccosh}(x+iy))+2\\operatorname{imag}(\\operatorname{arccosh}((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\operatorname{arctanh}(x+iy))+2\\operatorname{imag}(\\operatorname{arctanh}((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\operatorname{arcsech}(x+iy))+2\\operatorname{imag}(\\operatorname{arcsech}((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\operatorname{arccsch}(x+iy))+2\\operatorname{imag}(\\operatorname{arccsch}((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\operatorname{arccoth}(x+iy))+2\\operatorname{imag}(\\operatorname{arccoth}((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\ln(x+iy))+2\\operatorname{imag}(\\ln((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\log(x+iy))+2\\operatorname{imag}(\\log((x+iy)/3))>0.3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\sqrt{x+iy})>1.5"],
+            &["c_{omplex}=1", "\\operatorname{imag}(\\sqrt{x+iy})>1"],
+            &["c_{omplex}=1", "\\operatorname{arg}(x+iy)>1"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\operatorname{sign}(x+iy))>0.3"],
+            &["c_{omplex}=1", "\\left|\\operatorname{floor}(x+iy)+\\operatorname{ceil}(y+ix)-\\operatorname{round}(x-iy)\\right|>3"],
+            &["c_{omplex}=1", "\\operatorname{real}(\\log_{1+i}(x+iy))>0.3"],
         ];
         let mut by_number = vec![];
         for lines in cases {
@@ -1859,6 +1953,7 @@ mod tests {
                 let mut out = vec![];
                 plan.all(&mut d, &[&x[..], &y[..]][..params.len()], &mut out);
                 let wide = plan.flat.outs.len();
+                assert!(out.iter().any(|v| v.is_finite()), "{lines:?} is undefined everywhere");
                 for (k, p) in places.iter().enumerate() {
                     let v = g.run_with(&code, &p[..params.len()]);
                     let v = crate::complex::plainly(v, false);
@@ -1902,12 +1997,37 @@ mod tests {
             }
         }
         // in how many ways the elements of these lists are made
-        assert_eq!(by_number, [1, 1, 3, 6, 1, 2]);
+        assert_eq!(by_number, [1, 1, 3, 6, 1, 2, 1]);
+    }
+    /// integrals are as near as a picture needs, and say so
+    #[test]
+    fn integrals_are_near() {
+        for (line, most) in [("\\int_{0}^{x}t^{2}dt>y", 0), ("\\int_{0}^{x}\\sin(yt^{2})dt>0.5", 0), ("\\int_{y}^{x}e^{-t^{2}}dt>0.1", 0), ("\\int_{-\\infty}^{x}e^{-t^{2}}dt>y", 0), ("\\int_{x}^{\\infty}\\frac{1}{t^{2}+1}dt>y", 0),
+            ("\\int_{0}^{1}\\cos(xt+y)dt>0", 0), ("\\int_{0}^{x}\\ln(t+7)dt>y", 3), ("\\int_{0}^{x}\\frac{1}{t}dt>y", 0), ("\\int_{0}^{1}\\int_{0}^{x}\\cos(ts+y)dtds>0.2", 0), ("\\sum_{n=1}^{3}\\int_{0}^{x}\\cos(nt)dt>y", 0), ("\\int_{0}^{x}\\left|\\sin(t)\\right|dt>y", 64), ("\\int_{1}^{x}\\frac{1}{t}dt>y", 0), ("\\int_{1}^{x}\\frac{1}{t-0.3}dt>y", 0), ("\\int_{0}^{x^{2}+1}\\frac{1}{\\sqrt{t}}dt>y", 64)] {
+            let mut g = graph(&[line]);
+            let c = g.items[0].curve.clone().unwrap_or_else(|| panic!("{line}: {:?}", g.says(0).error));
+            let (code, _) = g.instance(c.parts[0].0, &g.defs[c.parts[0].0 as usize].params.clone().unwrap(), &[Ty::Num; 2], &[]).unwrap_or_else(|e| panic!("{}", e.text));
+            let code = g.codes[code as usize].clone();
+            g.begin_reading();
+            let plan = Plan::new(g.flat(&[code.clone()], 2).unwrap_or_else(|| panic!("{line} was refused")));
+            assert!(plan.flat.rough);
+            let places: Vec<[f64; 2]> = (0..64).map(|k| [((k * 7919) % 2003) as f64 / 100.0 - 10.0, ((k * 104729) % 1201) as f64 / 100.0 - 6.0]).collect();
+            let (x, y): (Vec<f64>, Vec<f64>) = places.iter().map(|p| (p[0], p[1])).unzip();
+            let mut out = vec![];
+            plan.all(&mut plan.desk(), &[&x[..], &y[..]], &mut out);
+            let mut bad = vec![];
+            for (p, b) in places.iter().zip(&out) {
+                let a = g.run_with(&code, p).num().v();
+                assert!(!line.contains("\\left|") || (a - b).abs() < 2e-3, "{line} at {p:?}: {a} and {b}");
+                if !(a.is_nan() && b.is_nan() || (a - b).abs() <= 1e-6 * a.abs().max(1.0)) { bad.push((*p, a, *b)); }
+            }
+            assert!(bad.len() <= most, "{line}: {} differ, such as {:?}", bad.len(), &bad[..bad.len().min(4)]);
+        }
     }
     /// what can't be flat is said to be so, and other values aren't disturbed
     #[test]
     fn some_are_refused() {
-        for lines in [&["\\int_{0}^{x}t^2dt>y"][..], &["\\operatorname{median}([x,y,1])>0.5"], &["\\sum_{n=1}^{x}n>y"], &["x^{\\frac{\\operatorname{floor}(y)}{3}}>1"], &["f(n)=\\left\\{n<0:1,f(n-x^2-1)\\right\\}", "f(y)>0"]] {
+        for lines in [&["\\operatorname{unique}([x,y,1])[1]>0.5"][..], &["\\operatorname{tdist}(2.5).\\operatorname{cdf}(x)>y"], &["x^{\\frac{\\operatorname{floor}(y)}{3}}>1"], &["f(n)=\\left\\{n<0:1,f(n-x^2-1)\\right\\}", "f(y)>0"]] {
             let mut g = graph(lines);
             let c = g.items[lines.len() - 1].curve.clone().unwrap();
             let (code, _) = g.instance(c.parts[0].0, &g.defs[c.parts[0].0 as usize].params.clone().unwrap(), &[Ty::Num; 2], &[]).unwrap_or_else(|e| panic!("{}", e.text));
