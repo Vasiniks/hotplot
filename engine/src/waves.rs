@@ -65,8 +65,10 @@ fn all<const TURN: usize>(xs: &[f64], out: &mut [f64], one: impl Fn(f64) -> f64)
     for (xs, out) in xs.chunks(SIDE).zip(out.chunks_mut(SIDE)) {
         let mut a = [0.0; SIDE];
         a[..xs.len()].copy_from_slice(xs);
+        // (in whole eights: the processor takes some of them at once)
+        let many = xs.len().next_multiple_of(8).min(SIDE);
         let (mut n, mut r, mut rest) = ([0.0; SIDE], [0.0; SIDE], [0.0; SIDE]);
-        for k in 0..SIDE {
+        for k in 0..many {
             let m = a[k] * STEPS + ROUND;
             n[k] = m;
             let m = m - ROUND;
@@ -79,13 +81,13 @@ fn all<const TURN: usize>(xs: &[f64], out: &mut [f64], one: impl Fn(f64) -> f64)
             rest[k] = (first - (near - back)) - (second + back) - m * STEP[2];
         }
         let (mut s, mut s2, mut c, mut c2) = ([0.0; SIDE], [0.0; SIDE], [0.0; SIDE], [0.0; SIDE]);
-        for k in 0..SIDE {
+        for k in 0..many {
             let at = n[k].to_bits() as usize + TURN;
             [s[k], s2[k]] = table[at % 256];
             [c[k], c2[k]] = table[(at + 64) % 256];
         }
         let mut y = [0.0; SIDE];
-        for k in 0..SIDE {
+        for k in 0..many {
             let z = r[k] * r[k];
             // sin(r) - r and cos(r) - 1: r is at most 1/80
             let sine = r[k] * z * (-1.0 / 6.0 + z * (1.0 / 120.0 - z * (1.0 / 5040.0)));

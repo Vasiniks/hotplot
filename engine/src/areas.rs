@@ -31,6 +31,8 @@ const STRIP: f64 = 0.05;
 const COARSE: [i32; 6] = [4, 8, 16, 32, 64, 128];
 /// so much more may be done for a picture while nothing moves
 const EAGER: f64 = 2.5;
+/// ... for so many milliseconds: between two steps of a wheel there are pictures in which nothing does
+const AT_REST: f64 = 40.0;
 /// numbers in a row of their texture
 const ROW: usize = 1024;
 
@@ -490,6 +492,8 @@ pub struct Slots {
     behind: bool,
     /// when there was something to do for the last time
     worked: Option<web_time::Instant>,
+    /// when something was another way than in the picture before
+    moved: Option<web_time::Instant>,
     slots: HashMap<u64, Slot>,
     stacks: Vec<Stack>,
     desk: Desk,
@@ -631,7 +635,7 @@ fn pass(e: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, group: &w
 impl Slots {
     pub fn new(programs: Arc<Programs>) -> Slots {
         let desk = Desk { programs: programs.clone(), uniforms: None, used: 0, new: Default::default(), numbers: vec![], fed: vec![], nothing: None, sheets: vec![] };
-        Slots { programs, at_once: true, did: 0.0, behind: false, worked: None, slots: HashMap::new(), stacks: vec![], desk, coarse: None }
+        Slots { programs, at_once: true, did: 0.0, behind: false, worked: None, moved: None, slots: HashMap::new(), stacks: vec![], desk, coarse: None }
     }
     /// the last picture showed something older: another one has to follow
     pub fn behind(&self) -> bool {
@@ -660,6 +664,10 @@ impl Slots {
             programs.rested();
         }
         let still = stacks.iter().zip(runs).all(|(s, run)| s.last.len() == run.len() && s.last.iter().zip(run).all(|(a, b)| a.same(b)));
+        if !still || self.moved.is_none() {
+            self.moved = Some(begun);
+        }
+        let still = self.moved.is_some_and(|m| (begun - m).as_secs_f64() * 1e3 > AT_REST);
         let mut budget = if self.at_once { f64::INFINITY } else { programs.budget() * if still { EAGER } else { 1.0 } };
         for (s, run) in stacks.iter_mut().zip(runs) {
             let whole = |i: &Image| i.shows(run, scale, inverted, seen);
