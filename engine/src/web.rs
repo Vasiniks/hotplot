@@ -302,22 +302,27 @@ pub async fn beside<T>(raw: &JsValue, device: &wgpu::Device, work: impl Fn() -> 
     // for as long as `work` runs, this is asked instead of the browser
     let instead = |f: Box<dyn FnMut(JsValue) -> JsValue>| {
         let (name, f) = (JsValue::from("createRenderPipeline"), Closure::wrap(f));
-        let scopes = [wgpu::ErrorFilter::Validation, wgpu::ErrorFilter::Internal].map(|k| device.push_error_scope(k));
         let _ = Reflect::set(raw, &name, f.as_ref());
         let made = work();
         let _ = Reflect::delete_property(raw.unchecked_ref::<js_sys::Object>(), &name);
-        let [outer, inner] = scopes;
-        let (inner, outer) = (inner.pop(), outer.pop());
-        async move { (made, inner.await.or(outer.await).is_none()) }
+        made
     };
-    let (asked, asked2) = { let a = Array::new(); (a.clone(), a) };
-    let (first, fine) = instead(Box::new(move |how| { asked2.push(&how); js_sys::Object::new().into() })).await;
+    // (a text that isn't taken is told by its programs, and once more here)
+    let scopes = [wgpu::ErrorFilter::Validation, wgpu::ErrorFilter::Internal].map(|k| device.push_error_scope(k));
+    let (asked, own) = { let a = Array::new(); (a.clone(), a) };
+    let first = instead(Box::new(move |how| { own.push(&how); js_sys::Object::new().into() }));
+    let [outer, inner] = scopes;
+    let (inner, outer) = (inner.pop(), outer.pop());
     let make = Reflect::get(raw, &"createRenderPipelineAsync".into()).ok().and_then(|f| f.dyn_into::<Function>().ok());
-    let (true, Some(make)) = (fine, make) else { return (first, false) };
+    let Some(make) = make else { return (first, false) };
+    // everything is asked for before anything is waited for: each answer comes from another process
     let all: Array = asked.iter().map(|how| make.call1(raw, &how).unwrap_or_else(|e| Promise::reject(&e).into())).collect();
-    let Ok(ready) = wasm_bindgen_futures::JsFuture::from(Promise::all(&all)).await else { return (first, false) };
+    let Ok(ready) = JsFuture::from(Promise::all(&all)).await else { return (first, false) };
+    if inner.await.or(outer.await).is_some() {
+        return (first, false);
+    }
     let ready: Array = ready.unchecked_into();
-    instead(Box::new(move |_| ready.shift())).await
+    (instead(Box::new(move |_| ready.shift())), true)
 }
 /// so many milliseconds
 pub async fn pause(ms: i32) {

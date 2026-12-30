@@ -70,7 +70,7 @@ pub fn div(a: Z, b: Z) -> Z {
     ((a.0 * b.0 + a.1 * b.1) / size, (a.1 * b.0 - a.0 * b.1) / size)
 }
 pub fn size(a: Z) -> f64 {
-    a.0.hypot(a.1)
+    crate::num::long(a.0, a.1)
 }
 pub fn arg(a: Z) -> f64 {
     (a.1 + 0.0).atan2(a.0)

@@ -1524,6 +1524,38 @@ impl Flat {
 
 /// so many places side by side
 pub const WIDE: usize = 64;
+
+/// What a function gave lately. Places stand in rows and columns: \sin(2x) is asked for the same few numbers over and over, and in a page every
+/// sine is a call of the browser's. `wait`: so many lanes are worked out without a look, as the last numbers were all new.
+struct Lately { known: [(u64, f64); LATELY], wait: u8 }
+const LATELY: usize = 512;
+/// kinds of functions that are remembered
+const ASKED: usize = 8;
+thread_local! {
+    static KNOWN: std::cell::RefCell<Vec<Lately>> = const { std::cell::RefCell::new(vec![]) };
+}
+fn lately(kind: usize, a: &[f64], o: &mut [f64], f: impl Fn(f64) -> f64) {
+    KNOWN.with_borrow_mut(|all| {
+        // (these bits are no number, and nothing is what every function gives for that)
+        if all.is_empty() { all.extend((0..ASKED).map(|_| Lately { known: [(u64::MAX, f64::NAN); LATELY], wait: 0 })) }
+        let own = &mut all[kind];
+        if own.wait > 0 {
+            own.wait -= 1;
+            return a.iter().zip(o).for_each(|(x, o)| *o = f(*x));
+        }
+        let mut new = 0;
+        for (x, o) in a.iter().zip(o) {
+            let bits = x.to_bits();
+            let at = &mut own.known[(bits.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 55) as usize];
+            if at.0 != bits {
+                *at = (bits, f(*x));
+                new += 1;
+            }
+            *o = at.1;
+        }
+        if new * 4 > a.len() * 3 { own.wait = 16 }
+    })
+}
 type Lane = [f64; WIDE];
 
 /// the steps with a place for what each of them gives; the places are used again
@@ -1678,6 +1710,9 @@ impl Plan {
                 ($a:expr, |$x:ident| $y:expr) => {{ let a = d.lanes[at($a)]; let o = &mut d.lanes[to]; for k in 0..n { let $x = a[k]; o[k] = $y; } }};
                 ($a:expr, $b:expr, |$x:ident, $z:ident| $y:expr) => {{ let (a, b) = (d.lanes[at($a)], d.lanes[at($b)]); let o = &mut d.lanes[to]; for k in 0..n { let ($x, $z) = (a[k], b[k]); o[k] = $y; } }};
             }
+            macro_rules! recent {
+                ($a:expr, $kind:expr, $f:expr) => {{ let a = d.lanes[at($a)]; lately($kind, &a[..n], &mut d.lanes[to][..n], $f) }};
+            }
             match op {
                 Op::Const(_) | Op::Given(_) | Op::Held(..) => {}
                 Op::Var(k) => d.lanes[to][..n].copy_from_slice(&vars[k as usize][..n]),
@@ -1698,11 +1733,14 @@ impl Plan {
                     Un::Abs => each!(a, |x| x.abs()),
                     Un::Sign => each!(a, |x| if x.is_nan() { x } else { (x > 0.0) as u8 as f64 - (x < 0.0) as u8 as f64 }),
                     Un::Sqrt => each!(a, |x| x.sqrt()),
-                    Un::Exp => each!(a, |x| libm::exp(x)),
-                    Un::Ln => each!(a, |x| libm::log(x)),
-                    Un::Sin => each!(a, |x| num::sin(x)),
-                    Un::Cos => each!(a, |x| num::cos(x)),
-                    Un::Tan => each!(a, |x| num::tan(x)),
+                    Un::Exp => recent!(a, 0, libm::exp),
+                    Un::Ln => recent!(a, 1, libm::log),
+                    Un::Sin => recent!(a, 2, num::sin),
+                    Un::Cos => recent!(a, 3, num::cos),
+                    Un::Tan => recent!(a, 4, num::tan),
+                    Un::Sinh => recent!(a, 5, |x| crate::run::un(op, float(x)).v()),
+                    Un::Cosh => recent!(a, 6, |x| crate::run::un(op, float(x)).v()),
+                    Un::Tanh => recent!(a, 7, |x| crate::run::un(op, float(x)).v()),
                     op => each!(a, |x| crate::run::un(op, float(x)).v()),
                 },
                 Op::Bin(op, a, b) => match op {
@@ -1718,7 +1756,7 @@ impl Plan {
                     Bin::Gcd | Bin::Lcm if CARD => each!(a, b, |x, y| if x.abs().round() < 4294967040.0 && y.abs().round() < 4294967040.0 { crate::run::bin(op, float(x), float(y)).v() } else { f64::NAN }),
                     op => each!(a, b, |x, y| crate::run::bin(op, float(x), float(y)).v()),
                 },
-                Op::Long(a, b) => each!(a, b, |x, y| x.hypot(y)),
+                Op::Long(a, b) => each!(a, b, |x, y| num::long(x, y)),
                 Op::Whole(a, p) => {
                     let a = d.lanes[at(a)];
                     let o = &mut d.lanes[to];
@@ -1859,6 +1897,49 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn some(seed: &mut u64) -> u64 {
+        *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *seed ^ *seed >> 29
+    }
+    /// the length is the number that is nearest to it: looked at with whole numbers, which lose nothing
+    #[test]
+    fn lengths_are_right() {
+        let mut seed = 7;
+        for k in 0..12_000_000u64 {
+            // 53 digits each, one of them up to 64 times as large
+            let mut own = |more: u64| (some(&mut seed) >> 11 | 1 << 52) >> (k % 5 * 9) << more;
+            let (x, y) = (own(k % 7), own(0));
+            let r = num::long(x as f64, y as f64);
+            let (s, r2) = (4 * (x as u128 * x as u128 + y as u128 * y as u128), 2 * r as u128);
+            // half of the way to the next numbers
+            let half = (r.to_bits() + 1) as i128;
+            let step = (f64::from_bits(half as u64) - r).max(2f64.powi(-1));
+            if step < 1.0 { continue }
+            let step = step as u128;
+            assert!((r2 - step).pow(2) <= s && s <= (r2 + step).pow(2), "{x} {y}: {r}");
+        }
+        for (x, y) in [(3.0, 4.0), (0.0, -0.0), (1e300, 1e300), (3e-300, 4e-300), (f64::INFINITY, 1.0), (1.0, 1e-20), (-5.0, 0.0), (1.0, 0.9e-9), (1.9999999999999998, 1.9e-9), (1.0, 1.1e-9), (1.0, 2e-8), (0.0, 5e-324), (f64::MAX, 1.0)] {
+            assert_eq!(num::long(x, y).to_bits(), f64::hypot(x, y).to_bits(), "{x} {y}");
+        }
+        assert!(num::long(f64::NAN, 1.0).is_nan());
+    }
+    /// what is remembered is what the function gives, whether places come back or not
+    #[test]
+    fn remembered_is_the_same() {
+        let mut seed = 3;
+        let odd = [0.0, -0.0, f64::NAN, f64::from_bits(u64::MAX), f64::INFINITY, 1e300, std::f64::consts::PI];
+        for few in [40, 700, u64::MAX] {
+            for (kind, f) in [libm::exp as fn(f64) -> f64, libm::log, num::sin, num::cos, num::tan].into_iter().enumerate() {
+                for _ in 0..3000 {
+                    let a: Vec<f64> = (0..WIDE).map(|k| if k % 13 == 0 { odd[(some(&mut seed) >> 20) as usize % odd.len()] } else { ((some(&mut seed) >> 20) % few) as f64 * 0.0137 - 9.0 }).collect();
+                    let mut o = vec![0.0; WIDE];
+                    lately(kind, &a, &mut o, f);
+                    a.iter().zip(&o).for_each(|(x, o)| assert!(o.to_bits() == f(*x).to_bits() || o.is_nan() && f(*x).is_nan(), "{kind} of {x:e}: {o:e}"));
+                }
+            }
+        }
+    }
     use serde_json::json;
 
     pub fn graph(lines: &[&str]) -> Graph {

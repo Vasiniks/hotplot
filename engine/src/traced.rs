@@ -192,27 +192,8 @@ fn lines(ink: &[u8], w: usize) -> Vec<Vec<[f32; 2]>> {
             at = to;
         }
         if line.len() > 2 {
-            all.push(fewer(&line));
+            all.push(crate::words::fewer(&line, NEAR));
         }
     }
     all
-}
-/// the same closed line with as few points as it needs
-fn fewer(line: &[[f32; 2]]) -> Vec<[f32; 2]> {
-    let far = |p: [f32; 2]| (p[0] - line[0][0]).hypot(p[1] - line[0][1]);
-    let middle = (0..line.len()).max_by(|&a, &b| far(line[a]).total_cmp(&far(line[b]))).unwrap();
-    let mut keep = vec![false; line.len()];
-    (keep[0], keep[middle]) = (true, true);
-    let mut parts = vec![(0, middle), (middle, line.len())];
-    while let Some((from, to)) = parts.pop() {
-        let (a, b) = (line[from], line[to % line.len()]);
-        let long = (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-6);
-        let off = |p: [f32; 2]| ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])).abs() / long;
-        let Some(k) = (from + 1..to).max_by(|&i, &j| off(line[i]).total_cmp(&off(line[j]))) else { continue };
-        if off(line[k]) > NEAR {
-            keep[k] = true;
-            parts.extend([(from, k), (k, to)]);
-        }
-    }
-    line.iter().zip(keep).filter(|p| p.1).map(|p| *p.0).collect()
 }

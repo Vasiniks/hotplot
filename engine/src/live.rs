@@ -17,6 +17,9 @@ const AT_ONCE: f64 = 3.0;
 /// milliseconds in one picture for what can't be done beside it, while the paper moves and while it stands still
 const PART: f64 = 3.0;
 const PART_STILL: f64 = 12.0;
+/// ... and to come to the end where nothing is seen yet
+#[cfg(target_arch = "wasm32")]
+const NEARLY: f64 = 24.0;
 /// ... which begins as soon as nobody would feel it
 const SOON: Duration = Duration::from_millis(40);
 /// when nothing is there for so long, a coarse picture is made first
@@ -410,7 +413,14 @@ impl Item {
         if let Some(mut j) = self.running.take() {
             let start = Instant::now();
             let part = if self.at.as_ref().is_some_and(|a| a.1.elapsed() < SOON) { PART } else { PART_STILL };
-            if *left > 0.0 && j.go(Some(start + Duration::from_secs_f64(part.min(*left) / 1e3))) { self.take_back(g, i, j) } else { self.running = Some(j) }
+            let mut done = *left > 0.0 && j.go(Some(start + Duration::from_secs_f64(part.min(*left) / 1e3)));
+            // Nothing is seen of it yet, and it is nearly there: this picture comes a little later instead of two or three without it. (What takes
+            // longer isn't held on to: meanwhile the card may have its program.)
+            if !done && *left > 0.0 && self.made.as_ref().is_none_or(|m| m.old) {
+                let rest = j.task.rest().map_or(f64::NAN, |r| j.took * r);
+                if rest < NEARLY { done = j.go(Some(start + Duration::from_secs_f64((part + NEARLY) / 1e3))) }
+            }
+            if done { self.take_back(g, i, j) } else { self.running = Some(j) }
             *left -= start.elapsed().as_secs_f64() * 1e3;
         }
     }

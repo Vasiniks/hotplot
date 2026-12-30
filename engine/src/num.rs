@@ -259,6 +259,30 @@ fn whole(x: f64) -> bool {
 }
 
 /// sin(pi) is 0, cos(pi/2) too, tan(pi/2) infinite
+/// The length of (x, y), the number that is nearest to it, as `hypot` gives it in a page. That one works with `fma`, which a browser's processor isn't asked for: it is
+/// put together from a hundred steps there.
+pub fn long(x: f64, y: f64) -> f64 {
+    let (x, y) = (x.abs(), y.abs());
+    let (a, b) = if x < y { (y, x) } else { (x, y) };
+    // it adds less than half of the last digit
+    if b < a * 1e-9 {
+        return a;
+    }
+    if !(a < 1e140 && b > 1e-140) || b < a * 1e-7 {
+        return x.hypot(y);
+    }
+    // what a product loses when it is rounded
+    let square = |v: f64| { let (s, t) = (v * v, v * 134217729.0); let h = t - (t - v); let l = v - h; (s, ((h * h - s) + 2.0 * h * l) + l * l) };
+    let ((p, p2), (q, q2)) = (square(a), square(b));
+    let s = p + q;
+    let s2 = (p - s + q) + (p2 + q2);
+    let r = s.sqrt();
+    let (t, t2) = square(r);
+    let more = ((s - t) + (s2 - t2)) / (2.0 * r);
+    // so near the middle between two numbers that this isn't enough to tell which is nearer
+    let (low, high) = (r + (more - r * 1e-28), r + (more + r * 1e-28));
+    if low == high { low } else { x.hypot(y) }
+}
 pub fn sin(x: f64) -> f64 {
     if whole(x / PI) { 0.0 } else { crate::js::sin(x) }
 }

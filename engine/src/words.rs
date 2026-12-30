@@ -12,7 +12,10 @@ pub struct Words {
     slanted: Option<AnyFont>,
     /// letters that were drawn before: while the paper is zoomed the same digits come again and again
     stamps: RefCell<HashMap<Which, Stamp>>,
+    /// their outlines and those of the lines around them, which take longer than to draw them: only moved for another place
+    forms: RefCell<HashMap<(bool, u16, u32, u32), Form>>,
 }
+type Form = Option<(Path, Option<Path>)>;
 /// a letter: in the font for formulas or not, which one, its size and the width of its line, and how far into its pixel it begins (in STEPS, and quarters)
 type Which = (bool, u16, u32, u32, u16, u8);
 /// Parts of a pixel at which a letter can begin. Fine ones: a hair more or less can tip an edge by the quarter of a pixel that is counted in. Digits are
@@ -51,7 +54,7 @@ impl Words {
         if font.is_none() {
             crate::tell("no font found (Arial or Liberation Sans): labels and numbers on the axes are not drawn");
         }
-        Words { font, slanted: fonts::SLANTED.font(), stamps: Default::default() }
+        Words { font, slanted: fonts::SLANTED.font(), stamps: Default::default(), forms: Default::default() }
     }
 
     fn line(&self, text: &str, size: f32, math: bool, mut each: impl FnMut(&AnyFont, ab_glyph::GlyphId, f32, f32)) -> f32 {
@@ -85,6 +88,7 @@ impl Words {
         let mut all = self.stamps.borrow_mut();
         if all.len() > STAMPS {
             all.clear();
+            self.forms.borrow_mut().clear();
         }
         let mut row: Vec<(Which, i32)> = vec![];
         self.line(&t.text, t.size, t.math, |f, g, x, s| {
@@ -92,9 +96,15 @@ impl Words {
             let first = (steps / STEPS).floor();
             let which = (t.math, g.0, t.size.to_bits(), t.around.to_bits(), (steps - first * STEPS) as u16, t.part[1]);
             all.entry(which).or_insert_with(|| {
-                let mut b = PathBuilder::new();
-                letter(f, g, |p| (which.4 as f32 / STEPS + p.x * s, which.5 as f32 / 4.0 - p.y * s), &mut b);
-                stamp(b.finish(), t.around).unwrap_or(Stamp { corner: [0; 2], size: [0; 2], around: vec![], inside: vec![] })
+                let mut forms = self.forms.borrow_mut();
+                let form = forms.entry((which.0, which.1, which.2, which.3)).or_insert_with(|| {
+                    let mut b = PathBuilder::new();
+                    small(f, g, s, &mut b);
+                    let path = b.finish()?;
+                    let line = if t.around > 0.0 { Some(path.stroke(&edge(t.around), 1.0)?) } else { None };
+                    Some((path, line))
+                });
+                form.as_ref().and_then(|f| stamp(f, [which.4 as f32 / STEPS, which.5 as f32 / 4.0], t.around)).unwrap_or(Stamp { corner: [0; 2], size: [0; 2], around: vec![], inside: vec![] })
             });
             row.push((which, first as i32));
         });
@@ -135,21 +145,18 @@ impl Words {
     }
 }
 
-/// None: a letter without an outline
-fn stamp(path: Option<Path>, around: f32) -> Option<Stamp> {
-    let path = path?;
-    let r = path.bounds();
+fn stamp((path, line): &(Path, Option<Path>), [x, y]: [f32; 2], around: f32) -> Option<Stamp> {
+    let r = path.bounds().transform(Transform::from_translate(x, y))?;
     let more = around / 2.0 + 1.0;
     let (left, top) = ((r.left() - more).floor(), (r.top() - more).floor());
     let size = [((r.right() + more).ceil() - left) as usize, ((r.bottom() + more).ceil() - top) as usize];
-    let layer = |line: bool| -> Option<Vec<u8>> {
+    let layer = |path: &Path| -> Option<Vec<u8>> {
         let mut pixels = vec![0; size[0] * size[1] * 4];
         let mut map = PixmapMut::from_bytes(&mut pixels, size[0] as u32, size[1] as u32)?;
-        let (paint, to) = (Paint { anti_alias: true, ..Default::default() }, Transform::from_translate(-left, -top));
-        if line { map.stroke_path(&path, &paint, &edge(around), to, None) } else { map.fill_path(&path, &paint, FillRule::Winding, to, None) }
+        map.fill_path(path, &Paint { anti_alias: true, ..Default::default() }, FillRule::Winding, Transform::from_translate(x - left, y - top), None);
         Some(pixels.iter().skip(3).step_by(4).copied().collect())
     };
-    Some(Stamp { corner: [left as i32, top as i32], size, around: if around > 0.0 { layer(true)? } else { vec![0; size[0] * size[1]] }, inside: layer(false)? })
+    Some(Stamp { corner: [left as i32, top as i32], size, around: match line { Some(l) => layer(l)?, None => vec![0; size[0] * size[1]] }, inside: layer(path)? })
 }
 fn edge(width: f32) -> Stroke {
     Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() }
@@ -198,6 +205,48 @@ pub fn letter(f: &AnyFont, g: ab_glyph::GlyphId, to: impl Fn(ab_glyph::Point) ->
     if end.is_some() {
         b.close();
     }
+}
+
+/// One that is drawn at its size, `s` pixels to a unit. In a page letters are followed from large ones (`traced`): hundreds of lines, and each of their
+/// corners would be rounded, where at the size of a number on an axis a few dozen look the same.
+fn small(f: &AnyFont, g: ab_glyph::GlyphId, s: f32, b: &mut PathBuilder) {
+    let straight = f.outline(g).filter(|o| o.curves.iter().all(|c| matches!(c, OutlineCurve::Line(..))));
+    let Some(o) = straight else { return letter(f, g, |p| (p.x * s, -p.y * s), b) };
+    let mut line: Vec<[f32; 2]> = vec![];
+    let mut end = None;
+    let mut done = |line: &mut Vec<[f32; 2]>| {
+        for (k, p) in if line.len() > 2 { fewer(line, 0.015) } else { vec![] }.iter().enumerate() {
+            if k == 0 { b.move_to(p[0], p[1]) } else { b.line_to(p[0], p[1]) }
+        }
+        if line.len() > 2 { b.close() }
+        line.clear();
+    };
+    for c in &o.curves {
+        let OutlineCurve::Line(from, to) = c else { continue };
+        if end != Some(*from) { done(&mut line) }
+        line.push([from.x * s, -from.y * s]);
+        end = Some(*to);
+    }
+    done(&mut line);
+}
+/// the same closed line with as few points as it needs to stay this `near`
+pub fn fewer(line: &[[f32; 2]], near: f32) -> Vec<[f32; 2]> {
+    let far = |p: [f32; 2]| (p[0] - line[0][0]).hypot(p[1] - line[0][1]);
+    let middle = (0..line.len()).max_by(|&a, &b| far(line[a]).total_cmp(&far(line[b]))).unwrap();
+    let mut keep = vec![false; line.len()];
+    (keep[0], keep[middle]) = (true, true);
+    let mut parts = vec![(0, middle), (middle, line.len())];
+    while let Some((from, to)) = parts.pop() {
+        let (a, b) = (line[from], line[to % line.len()]);
+        let long = (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-6);
+        let off = |p: [f32; 2]| ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])).abs() / long;
+        let Some(k) = (from + 1..to).max_by(|&i, &j| off(line[i]).total_cmp(&off(line[j]))) else { continue };
+        if off(line[k]) > near {
+            keep[k] = true;
+            parts.extend([(from, k), (k, to)]);
+        }
+    }
+    line.iter().zip(keep).filter(|p| p.1).map(|p| *p.0).collect()
 }
 
 #[cfg(test)]
