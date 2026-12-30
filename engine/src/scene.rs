@@ -945,7 +945,10 @@ impl Scene {
         let mut item = self.curves.remove(&id).unwrap_or_default();
         item.seen = self.count;
         item.belongs(g, i);
+        let start = Instant::now();
         let on_card = self.on_card(g, i, view, sheet, &mut item);
+        // what went into finding out how to do it is missing for doing it: that keeps for the next picture
+        *left -= start.elapsed().as_secs_f64() * 1e3;
         if let Some((areas, wrong)) = on_card.as_ref().filter(|(_, wrong)| wrong[1] <= shade::MOST_OFF) {
             // not quite right: until the processor's picture of this view is whole
             let rough = wrong[0] > shade::MOST_WRONG;
@@ -1001,7 +1004,10 @@ impl Scene {
         if self.marks.over.is_some_and(|o| o.0 == i) || programs.ready() == Some(false) {
             return None;
         }
-        let made = g.steps(i, card.steps.as_ref())?;
+        let start = Instant::now();
+        let made = g.steps(i, card.steps.as_ref());
+        self.checked += start.elapsed().as_secs_f64() * 1e3;
+        let made = made?;
         let (steps, many) = (made.maker.clone(), made.many);
         if many > crate::areas::MOST {
             return None;

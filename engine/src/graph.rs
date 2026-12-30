@@ -200,6 +200,8 @@ pub struct Graph {
     /// both for the curve that was looked at last around the mouse only
     pub close: Option<(usize, crate::curves::Kept, Option<Slowly>)>,
     pub near_enough: Vec<crate::curves::Near>,
+    /// while something is worked out for a picture: integrals that came up
+    pub within: Option<Vec<crate::flat::within::Within>>,
     /// curves with too many pieces to be known as a whole: only what is near the mouse is worked out
     pub large: HashSet<usize>,
     /// the paper has just moved, in a window
@@ -282,7 +284,7 @@ impl Graph {
         let list = &all[..];
         let mut g = Graph { listed, names: Names::default(), defs: vec![], items: vec![], codes: vec![], instances: HashMap::new(), open: vec![], unsolved: vec![], made: vec![], floor: 0, varying: vec![], compiled: HashMap::new(), readers: vec![], below: HashMap::new(),
             draw_places: vec![], writing: String::new(), own: vec![], functions: HashSet::new(), lost: HashSet::new(), defined: HashSet::new(), twice: HashSet::new(), columns: HashSet::new(), own_cells: HashMap::new(), fits: HashMap::new(), recursive: HashSet::new(), started: HashSet::new(), starts: vec![], kinds_changed: 0, said: vec![], ticker: None, min_step: None, dt: 0, index: 1, role: Role::Plain, graph: json["graph"].clone(), options: Json::Null, degrees: json["graph"]["degreeMode"] == true && json["graph"]["complex"] != true, viewport,
-            size, shown: vec![], kept: HashMap::new(), slowly: HashMap::new(), close: None, near_enough: vec![], large: HashSet::new(), moving: false, live: false, tasks: HashMap::new(), busy: HashSet::new(), drawn: HashMap::new(), more: 0.0,
+            size, shown: vec![], kept: HashMap::new(), slowly: HashMap::new(), close: None, near_enough: vec![], within: None, large: HashSet::new(), moving: false, live: false, tasks: HashMap::new(), busy: HashSet::new(), drawn: HashMap::new(), more: 0.0,
             number: NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed), now: 1, count: 0, reader: 0, reading: vec![], failed: None, slots: Vec::with_capacity(1 << 14), base: 0, ix: 0, trail: vec![], trail_from: 0, event: 0, plain: false, seed: json["randomSeed"].as_str().unwrap_or("").into(), by_params: json["includeFunctionParametersInRandomSeed"] == true, draws: 0,
             depth: 0, too_deep: false, step: crate::run::STEP, around: 0, waits: None, climbed: None, known: HashMap::new(), known_for: 0,
             acting: false, drawn_slots: vec![], watch: false, slow: 0.0, compiling: 0.0, inside: 0 };

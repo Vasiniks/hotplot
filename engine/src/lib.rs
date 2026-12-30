@@ -66,6 +66,7 @@ mod slope;
 mod sound;
 mod stage;
 mod versions;
+mod waves;
 mod table;
 mod things;
 mod tiles;

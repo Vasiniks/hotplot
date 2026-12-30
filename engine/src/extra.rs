@@ -785,6 +785,23 @@ struct Part {
     /// f grows at an end as fast as 1/x or faster: no area
     endless: bool,
 }
+/// by how far off they are; of two that are as far the left one is the larger, so that there is one order
+impl Ord for Part {
+    fn cmp(&self, o: &Part) -> std::cmp::Ordering {
+        self.off.total_cmp(&o.off).then(o.a.total_cmp(&self.a))
+    }
+}
+impl PartialOrd for Part {
+    fn partial_cmp(&self, o: &Part) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl PartialEq for Part {
+    fn eq(&self, o: &Part) -> bool {
+        self.cmp(o).is_eq()
+    }
+}
+impl Eq for Part {}
 
 /// The area under f with 65 places that crowd at both ends ("tanh-sinh"), so that an end where f has no value or grows without end does no harm.
 /// Sums over each second and each fourth place tell how fast it comes near, and so how far off it still is. Where that is too much the worst
@@ -792,6 +809,10 @@ struct Part {
 /// "undefined": f without a value on more than 2^-26 of the way, or growing faster than about x^-0.963 at an end. Desmos gives up after 30
 /// halvings (the sine from 0 to 1000 is -26.99 there); here it goes on.
 pub fn integral(a: f64, b: f64, f: &mut dyn FnMut(f64) -> f64) -> f64 {
+    integral_in_rows(a, b, &mut |xs, out| out.extend(xs.iter().map(|&x| f(x))))
+}
+/// ... where f takes many places in one go
+pub fn integral_in_rows(a: f64, b: f64, f: &mut dyn FnMut(&[f64], &mut Vec<f64>)) -> f64 {
     if a.is_nan() || b.is_nan() {
         return f64::NAN;
     }
@@ -799,45 +820,60 @@ pub fn integral(a: f64, b: f64, f: &mut dyn FnMut(f64) -> f64) -> f64 {
         return 0.0;
     }
     if a > b {
-        return -integral(b, a, f);
+        return -integral_in_rows(b, a, f);
     }
     if a.is_infinite() && b.is_infinite() {
-        return integral(a, 0.0, f) + integral(0.0, b, f);
+        return integral_in_rows(a, 0.0, f) + integral_in_rows(0.0, b, f);
     }
     if a.is_infinite() {
-        return integral(-b, f64::INFINITY, &mut |x| f(-x));
+        return integral_in_rows(-b, f64::INFINITY, &mut |xs, out| f(&xs.iter().map(|x| -x).collect::<Vec<_>>(), out));
     }
     if b.is_infinite() {
         // the same height for ever
-        let far = [1e3, 1e10, 1e100, 1e200].map(|x| f(x));
+        let mut far = vec![];
+        f(&[1e3, 1e10, 1e100, 1e200], &mut far);
         if far[0].is_finite() && far[0] != 0.0 && far.iter().all(|y| *y == far[0]) {
             return far[0] * f64::INFINITY;
         }
         // x = a + (1 - s) / s: the far end comes to 0, where numbers are finest
-        return integral(0.0, 1.0, &mut |s| f(a + (1.0 - s) / s) / s / s);
+        return integral_in_rows(0.0, 1.0, &mut |ss, out| {
+            let from = out.len();
+            f(&ss.iter().map(|s| a + (1.0 - s) / s).collect::<Vec<_>>(), out);
+            out[from..].iter_mut().zip(ss).for_each(|(y, s)| *y = *y / s / s);
+        });
     }
     let whole = b - a;
+    let (mut xs, mut ys): (Vec<f64>, Vec<f64>) = Default::default();
     let mut part = |a: f64, b: f64| -> Part {
         let (h, m) = ((b - a) / 2.0, (a + b) / 2.0);
-        let middle = f(m);
+        // the middle and what lies around it in turn; the outermost only if anything is there
+        let ends = |k: usize| { let away = h * places()[k].0; [a + away, b - away] };
+        xs.clear();
+        ys.clear();
+        xs.push(m);
+        xs.extend((1..32).flat_map(ends));
+        f(&xs, &mut ys);
+        let middle = ys[0];
         let hole = !middle.is_finite();
         let middle = if hole { 0.0 } else { middle };
         let mut lost = 0.0;
-        let mut at = |x: f64, weight: f64| {
-            let y = f(x);
+        let mut at = |y: f64, weight: f64| {
             if y.is_finite() { y } else { lost += weight * h; 0.0 }
         };
         let mut most = 0f64;
         let mut sums = [1.0, 2.0, 4.0].map(|s| s * places()[0].1 * middle);
-        let mut ends = [[0f64; 2]; 2];
-        for (k, (away, weight)) in places().iter().enumerate().skip(1) {
-            if k == 32 && most == 0.0 && middle == 0.0 {
-                break;
+        let mut rims = [[0f64; 2]; 2];
+        for (k, (_, weight)) in places().iter().enumerate().skip(1) {
+            if k == 32 {
+                if most == 0.0 && middle == 0.0 {
+                    break;
+                }
+                f(&ends(32), &mut ys);
             }
-            let y = [at(a + h * away, *weight), at(b - h * away, *weight)];
+            let y = [at(ys[2 * k - 1], *weight), at(ys[2 * k], *weight)];
             most = most.max(y[0].abs()).max(y[1].abs());
             if k == 20 || k == 24 {
-                ends[k / 4 - 5] = y.map(f64::abs);
+                rims[k / 4 - 5] = y.map(f64::abs);
             }
             for (i, s) in [1usize, 2, 4].into_iter().enumerate() {
                 if k % s == 0 {
@@ -849,19 +885,21 @@ pub fn integral(a: f64, b: f64, f: &mut dyn FnMut(f64) -> f64) -> f64 {
         let (last, before) = ((area - half).abs(), (half - quarter).abs());
         let off = if before == 0.0 { last / 4.0 } else { last * (last / before).powi(2) };
         let nearer = (places()[20].0 / places()[24].0).ln();
-        let endless = (0..2).any(|i| ends[0][i] > 0.0 && (ends[1][i] / ends[0][i]).ln() / nearer > 0.9635);
+        let endless = (0..2).any(|i| rims[0][i] > 0.0 && (rims[1][i] / rims[0][i]).ln() / nearer > 0.9635);
         // no value in the middle: only what cancels to nothing (1/x from -1 to 1) may stay whole
         if hole && (area != 0.0 || b - a < whole) {
             return Part { a, b, area, off: f64::INFINITY, good: false, lost: lost + places()[0].1 * h, endless };
         }
         Part { a, b, area, off, good: off <= 2f64.powi(-49) * (1.81708 * most * (b - a)).max(1.0), lost, endless }
     };
-    let mut open = vec![part(a, b)];
     let mut done: Vec<Part> = vec![];
+    // the worst comes first
+    let mut open = std::collections::BinaryHeap::new();
+    let first = part(a, b);
+    if first.good { done.push(first) } else { open.push(first) }
     let mut poles = vec![];
     for _ in 0..4000 {
-        let Some(k) = (0..open.len()).filter(|&k| !open[k].good).max_by(|&i, &j| open[i].off.total_cmp(&open[j].off)) else { break };
-        let p = open.swap_remove(k);
+        let Some(p) = open.pop() else { break };
         let m = (p.a + p.b) / 2.0;
         if m <= p.a || m >= p.b || p.b - p.a < whole * 2f64.powi(-60) {
             // a place inside where f grows without end: as fast as 1/x beside it?
@@ -875,7 +913,9 @@ pub fn integral(a: f64, b: f64, f: &mut dyn FnMut(f64) -> f64) -> f64 {
     }
     done.extend(open);
     let pole = poles.iter().any(|m| [-1.0, 1.0].iter().any(|side| {
-        let y = [20, 30].map(|k| f(m + side * whole * 2f64.powi(-k)).abs());
+        let mut y = vec![];
+        f(&[20, 30].map(|k| m + side * whole * 2f64.powi(-k)), &mut y);
+        let y = [y[0].abs(), y[1].abs()];
         y[0] > 0.0 && (y[1] / y[0]).log2() / 10.0 > 0.9635
     }));
     if pole || done.iter().any(|p| p.endless) || done.iter().map(|p| p.lost).sum::<f64>() > whole * 2f64.powi(-26) {

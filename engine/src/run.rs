@@ -1183,7 +1183,7 @@ impl Graph {
                 }))
             };
             match ty {
-                Ty::Num => Val::Num(one(self, &|v| v.num().v())),
+                Ty::Num => Val::Num(match self.quick_integral(c, b, from, to) { Some(y) => float(y), None => one(self, &|v| v.num().v()) }),
                 Ty::Point => Val::Point([0, 1].map(|k| one(self, &|v| v.point()[k].v()))),
                 Ty::Thing(crate::value::Thing::Complex) => {
                     let (a, b) = (one(self, &|v| crate::complex::of(v).0), one(self, &|v| crate::complex::of(v).1));

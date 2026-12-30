@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 mod more;
 mod split;
+pub mod within;
 
 /// a step, by its number; also what it gives
 pub type Ref = u32;
@@ -1735,8 +1736,8 @@ impl Plan {
                     Un::Sqrt => each!(a, |x| x.sqrt()),
                     Un::Exp => recent!(a, 0, libm::exp),
                     Un::Ln => recent!(a, 1, libm::log),
-                    Un::Sin => recent!(a, 2, num::sin),
-                    Un::Cos => recent!(a, 3, num::cos),
+                    Un::Sin => { let a = d.lanes[at(a)]; crate::waves::sines(&a[..n], &mut d.lanes[to][..n]) }
+                    Un::Cos => { let a = d.lanes[at(a)]; crate::waves::cosines(&a[..n], &mut d.lanes[to][..n]) }
                     Un::Tan => recent!(a, 4, num::tan),
                     Un::Sinh => recent!(a, 5, |x| crate::run::un(op, float(x)).v()),
                     Un::Cosh => recent!(a, 6, |x| crate::run::un(op, float(x)).v()),
@@ -1895,7 +1896,7 @@ impl Plan {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     fn some(seed: &mut u64) -> u64 {

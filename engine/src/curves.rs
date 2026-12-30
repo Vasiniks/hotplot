@@ -386,12 +386,12 @@ impl Graph {
             };
             let value = values(&all);
             let (begun, mut asked, mut bad) = (web_time::Instant::now(), 0, 0);
-            for n in 0..places {
+            self.for_a_picture(|g| for n in 0..places {
                 if asked >= 8 && begun.elapsed().as_secs_f64() > 0.006 {
                     break;
                 }
                 asked += 1;
-                let v = plainly(self.run_with(code, &all[n][..if shape == Shape::Plane { 2 } else { 1 }]), false);
+                let v = plainly(g.run_with(code, &all[n][..if shape == Shape::Plane { 2 } else { 1 }]), false);
                 let (a, b) = (if code.tys[code.root as usize].is_list() { if v.len() > 0 { v.at(0).num().v() } else { f64::NAN } } else { v.num().v() }, value[n]);
                 if a.is_nan() && b.is_nan() || a == b {
                     continue;
@@ -406,7 +406,7 @@ impl Graph {
                     let k = (shape == Shape::Up) as usize;
                     off <= 1e-4 * a.abs() || !log[k] && off * grid.unit[k] <= 0.2
                 } as usize;
-            }
+            });
             bad * 12 <= asked
         };
         self.near_enough.retain(|n| !Rc::ptr_eq(&n.code, code));
@@ -499,6 +499,9 @@ impl Graph {
     /// What only the evaluator can do for a task, until then or to the end. Some(false): something is left; what it has said is remembered, and
     /// with that the way to where it was is short. None: this isn't the curve of the task anymore.
     pub fn answer(&mut self, i: usize, task: &mut Task, until: Option<web_time::Instant>, used: &mut Vec<u32>) -> Option<bool> {
+        self.for_a_picture(|g| g.answer_all(i, task, until, used))
+    }
+    fn answer_all(&mut self, i: usize, task: &mut Task, until: Option<web_time::Instant>, used: &mut Vec<u32>) -> Option<bool> {
         if !task.asks() {
             return Some(true);
         }
