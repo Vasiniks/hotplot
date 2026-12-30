@@ -1810,7 +1810,9 @@ mod tests {
             let (a, b) = (parts.done().0, whole.done().0);
             assert_eq!(a.len(), b.len());
             for (a, b) in a.iter().zip(b.iter()) {
-                assert!(a.lines == b.lines && a.area.len() == b.area.len() && !(b.lines.is_empty() && b.area.is_empty()), "{latex}");
+                // (an integral goes on from the places that were asked for before: the last digits hang on which they were)
+                let near = |p: &[Vec<[f64; 2]>], q: &[Vec<[f64; 2]>]| p.len() == q.len() && p.iter().zip(q).all(|(p, q)| p.len() == q.len() && p.iter().zip(q).all(|(p, q)| p[0] == q[0] && (p[1] - q[1]).abs() < 1e-6));
+                assert!((a.lines == b.lines || latex.contains("int") && near(&a.lines, &b.lines)) && a.area.len() == b.area.len() && !(b.lines.is_empty() && b.area.is_empty()), "{latex}");
             }
         }
     }

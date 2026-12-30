@@ -122,6 +122,19 @@ pub struct Flat {
     /// There are integrals in it, which are only as good as a picture needs, and not everywhere: curves.rs asks the evaluator at some places
     /// before it takes them.
     pub rough: bool,
+    /// integrals between two numbers: those that end at x go on from one x to the next (split.rs)
+    pub areas: Vec<Between>,
+}
+/// Steps of an integral that nothing else reads: how long it is (its end - its beginning), the middle of one of its parts (its beginning + ...), and
+/// what comes out.
+#[derive(Clone, Copy, Debug)]
+pub struct Between {
+    pub whole: Ref,
+    pub middle: Ref,
+    pub out: Ref,
+    /// It is only there for what lies between two places, and nobody reads it: the integral itself (this step) comes from beyond all numbers, on
+    /// this side; or it goes there (true).
+    pub far: Option<(Ref, i32, bool)>,
 }
 
 /// so many steps are written down at most, and so deep functions call each other
@@ -413,6 +426,15 @@ impl Walk<'_> {
             a.known.push((op, before));
         }
         Ok(r)
+    }
+    /// a step of its own, also if there is the same one already
+    fn fresh(&mut self, op: Op) -> R<Ref> {
+        if self.out.ops.len() >= MOST {
+            return Err(Refused);
+        }
+        self.out.ops.push(op);
+        self.gone.push(false);
+        Ok(self.out.ops.len() as Ref - 1)
     }
     fn number(&mut self, x: f64) -> R<Ref> {
         self.op(Op::Const(x.to_bits()))
@@ -1410,6 +1432,10 @@ impl Flat {
         let bits = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits());
         self.alike(o) && bits(&self.given, &o.given) && bits(&self.rows, &o.rows)
     }
+    /// without the steps that are only there to go on from place to place
+    pub fn read(&self) -> Flat {
+        Flat { areas: vec![], ..self.clone() }.only(&(0..self.outs.len()).collect::<Vec<_>>())
+    }
     /// only what some of the values need
     pub fn only(&self, outs: &[usize]) -> Flat {
         let mut needed = vec![false; self.ops.len()];
@@ -1423,7 +1449,14 @@ impl Flat {
             if let Some(&l) = open.last() { inside[i] = l }
             if let Op::End(_) = op { open.pop(); }
         }
-        while let Some(r) = todo.pop() {
+        let mut open = self.areas.clone();
+        loop {
+            let Some(r) = todo.pop() else {
+                // what is needed to go on from place to place
+                open.retain(|a| { let own = a.far.is_some_and(|f| needed[f.0 as usize]); if own { todo.push(a.out) } !own });
+                if todo.is_empty() { break }
+                continue;
+            };
             if std::mem::replace(&mut needed[r as usize], true) {
                 continue;
             }
@@ -1465,6 +1498,8 @@ impl Flat {
             l.until = l.until.map(|u| new[u as usize]);
         }
         out.outs = outs.iter().map(|&k| new[self.outs[k] as usize]).collect();
+        let there = |r: Ref| needed[r as usize].then(|| new[r as usize]);
+        out.areas = self.areas.iter().filter_map(|a| Some(Between { whole: there(a.whole)?, middle: there(a.middle)?, out: there(a.out)?, far: match a.far { Some((r, side, to)) => Some((there(r)?, side, to)), None => None } })).collect();
         out
     }
     /// how many steps one place takes
@@ -1516,6 +1551,7 @@ pub struct Desk {
 impl Plan {
     pub fn new(flat: Flat) -> Plan {
         let split = split::Split::of(&flat).map(Arc::new);
+        let flat = if flat.areas.iter().any(|a| a.far.is_some()) { flat.read() } else { flat };
         Plan { split, ..Plan::whole(flat) }
     }
     /// what it gave for an x is known afterwards
@@ -2140,7 +2176,39 @@ mod tests {
                 (a, b) = (vec![], vec![]);
                 plan.all(&mut plan.desk(), &[&x, &y], &mut a);
                 whole.all(&mut whole.desk(), &[&x, &y], &mut b);
-                assert!(a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan()), "{line}");
+                // (an integral goes on from the last x: as near, but not the same)
+                let same = |a: f64, b: f64| a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan() || line.contains("int") && (a - b).abs() < 1e-5 * b.abs().max(1.0);
+                assert!(a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| same(*a, *b)), "{line}");
+            }
+        }
+    }
+    /// Integrals up to x go on from the last x, and are as near as those from the beginning; also in another order, back and forth, beyond a pole,
+    /// with both signs, and where they can't.
+    #[test]
+    fn integrals_go_on() {
+        for (line, goes_on) in [("\\int_{0}^{x}\\sin(t^{2})dt>y", 1), ("\\int_{x}^{1}\\sin(t^{2})dt>y", 1), ("\\int_{1}^{x}\\frac{1}{t}dt>y", 1), ("\\int_{1}^{x}\\frac{x-1}{t}dt>y", 0), ("\\int_{0}^{x}xt\\,dt>y", 0), ("\\int_{0}^{x^{2}}\\cos(t)dt\\cdot x>y", 1),
+            ("\\int_{0}^{x}\\left|\\sin(3t)\\right|dt+\\int_{1}^{\\sin(x)}e^{t}dt>y", 2), ("\\int_{0}^{x}\\left\\{t>2:t,1\\right\\}dt>y", 1), ("\\int_{-1}^{x}\\sqrt{t+3}dt>y", 1), ("\\int_{0}^{x}\\frac{1}{\\sqrt{\\left|t\\right|}}dt>y", 1), ("\\int_{x}^{x+1}t^{3}dt>y", 0), ("\\int_{-\\infty}^{x}e^{-t^{2}}dt>y", 1), ("\\int_{x}^{\\infty}e^{-\\left|t\\right|}dt>y", 1),
+            ("\\int_{\\infty}^{x}e^{-t^{2}}dt>y", 1), ("\\int_{x}^{-\\infty}e^{-t^{2}}dt>y", 1), ("\\int_{-\\infty}^{x}\\frac{1}{t^{2}}dt>y", 1), ("\\int_{-\\infty}^{x}e^{-xt^{2}}dt>y", 0)] {
+            let mut g = graph(&[line]);
+            let c = g.items[0].curve.clone().unwrap_or_else(|| panic!("{line}: {:?}", g.says(0).error));
+            let (code, _) = g.instance(c.parts[0].0, &g.defs[c.parts[0].0 as usize].params.clone().unwrap(), &[Ty::Num; 2], &[]).unwrap_or_else(|e| panic!("{}", e.text));
+            let code = g.codes[code as usize].clone();
+            g.begin_reading();
+            let plan = Plan::new(g.flat(&[code.clone()], 2).unwrap_or_else(|| panic!("{line} was refused")));
+            assert_eq!(plan.split.as_ref().map_or(0, |s| s.goes_on()), goes_on, "{line}");
+            let whole = Plan::whole(plan.flat.clone());
+            for (from, step, many) in [(-8.0, 0.25, 64), (7.9, -0.31, 50), (0.0, 1.0, 1), (-3.0, 0.0625, 100), (2.03, 0.001, 200), (-8.0, 0.25, 64)] {
+                let x: Vec<f64> = (0..many).map(|k| from + step * k as f64).collect();
+                let y = vec![0.5; x.len()];
+                let (mut a, mut b) = (vec![], vec![]);
+                plan.all(&mut plan.desk(), &[&x, &y], &mut a);
+                whole.all(&mut whole.desk(), &[&x, &y], &mut b);
+                for ((x, a), b) in x.iter().zip(&a).zip(&b) {
+                    // what the evaluator says; from the beginning it may miss a corner or a jump
+                    let right = g.run_with(&code, &[*x, 0.5]).num().v();
+                    let off = |v: f64| if v.is_nan() && right.is_nan() { 0.0 } else if v.is_nan() || right.is_nan() { f64::INFINITY } else { (v - right).abs() / right.abs().max(1.0) };
+                    assert!(off(*a) <= off(*b).max(1e-3), "{line} at {x}: {a}, not {right}; from the beginning {b}");
+                }
             }
         }
     }

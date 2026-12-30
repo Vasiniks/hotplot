@@ -868,8 +868,18 @@ impl Walk<'_> {
         match (far(&ends[0])?, far(&ends[1])?) {
             (0, 0) => { let (a, to) = (self.one(&ends[0])?, self.one(&ends[1])?); let y = self.area_between(f, b, [a, to], None, ty, pick)?; Ok(Self::whole_of(&y, ty)) }
             // t = a + (1 - s) / s: the far end comes to 0
-            (0, side) => { let a = self.one(&ends[0])?; let y = self.half_line(f, b, a, side, ty, pick)?; if side > 0 { Ok(Self::whole_of(&y, ty)) } else { self.turned_round(y, ty) } }
-            (side, 0) => { let a = self.one(&ends[1])?; let y = self.half_line(f, b, a, side, ty, pick)?; if side < 0 { Ok(Self::whole_of(&y, ty)) } else { self.turned_round(y, ty) } }
+            (0, side) | (side, 0) => {
+                let to = far(&ends[1])? != 0;
+                let a = self.one(&ends[!to as usize])?;
+                let y = self.half_line(f, b, a, side, ty, pick)?;
+                let y = if (side > 0) == to { Self::whole_of(&y, ty) } else { self.turned_round(y, ty)? };
+                if let (V::One(r), None) = (&y, self.constant(a)) {
+                    let zero = self.zero;
+                    self.area_between(f, b, [zero, a], None, ty, pick)?;
+                    if let Some(own) = self.out.areas.last_mut() { own.far = Some((*r, side, to)) }
+                }
+                Ok(y)
+            }
             (-1, 1) => {
                 let (zero, mut all) = (self.zero, vec![]);
                 let (p, q) = (self.half_line(f, b, zero, -1, ty, pick)?, self.half_line(f, b, zero, 1, ty, pick)?);
@@ -894,7 +904,8 @@ impl Walk<'_> {
     fn area_between(&mut self, f: usize, b: &Run, ends: [Ref; 2], line: Option<(Ref, i32)>, ty: Ty, pick: Option<&Ix>) -> R<Vec<Ref>> {
         let parts = if is_pair(ty) { 2 } else { 1 };
         let [from, to] = ends;
-        let whole = self.bin(Bin::Sub, to, from)?;
+        let whole = self.fresh(Op::Bin(Bin::Sub, to, from))?;
+        let mut places = None;
         let (most, half, u) = (self.number(f64::INFINITY)?, self.number(0.5)?, self.number(f64::NAN)?);
         // the area, how much the last step has changed it, and all of it counted as positive
         let mut start = vec![self.zero; parts];
@@ -919,7 +930,8 @@ impl Walk<'_> {
                 let k = w.round()?;
                 let k = w.bin(Bin::Add, k, half)?;
                 let k = w.bin(Bin::Mul, k, wide)?;
-                let middle = w.bin(Bin::Add, from, k)?;
+                let middle = w.fresh(Op::Bin(Bin::Add, from, k))?;
+                places = Some(middle);
                 w.carried(Rounds::Known(&[RULE.len()], 0), held, |w, level, within, held| {
                     let (at, weight) = (w.by_round(level, within, |r| RULE[r].0)?, w.by_round(level, within, |r| RULE[r].1)?);
                     let at = w.bin(Bin::Mul, at, reach)?;
@@ -981,6 +993,11 @@ impl Walk<'_> {
         let fine = self.op(Op::And(fine, calm))?;
         let there = self.op(Op::Test(Cmp::Eq, whole, whole))?;
         let fine = self.op(Op::And(fine, there))?;
+        if let (1, None, Some(middle)) = (parts, line, places) {
+            let out = self.fresh(Op::Choose(fine, y[0], u))?;
+            self.out.areas.push(Between { whole, middle, out, far: None });
+            return Ok(vec![out]);
+        }
         y[..parts].iter().map(|y| self.op(Op::Choose(fine, *y, u))).collect()
     }
 
