@@ -324,9 +324,13 @@ impl Item {
             return self.ask(g, i, left);
         }
         if self.took.is_some_and(|t| t < AT_ONCE.min(*left)) {
-            j.go(None);
+            // (the last time may have been that of another formula: this one may take seconds, and a page has no other threads)
+            let until = cfg!(target_arch = "wasm32").then(|| Instant::now() + Duration::from_secs_f64((AT_ONCE * 2.0).min(*left) / 1e3));
+            let done = j.go(until);
             *left -= j.took;
-            return self.take_back(g, i, j);
+            if done {
+                return self.take_back(g, i, j);
+            }
         }
         g.busy.insert(i);
         #[cfg(not(target_arch = "wasm32"))]
@@ -373,7 +377,9 @@ impl Item {
         }
         let moved = self.at.as_ref().is_some_and(|a| a.0 != view);
         if moved || self.at.is_none() {
-            self.at = Some((view, Instant::now()));
+            // (what is new didn't move: nobody would feel it)
+            let now = Instant::now();
+            self.at = Some((view, if moved { now } else { now.checked_sub(STILL).unwrap_or(now) }));
         }
         self.arrived();
         if let Some(j) = self.back.take() {

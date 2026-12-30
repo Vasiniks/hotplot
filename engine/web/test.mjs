@@ -420,6 +420,23 @@ const TESTS = {
     await e.close();
   },
 
+  /** A small formula becomes one of a great many lines: what the small one took says nothing about it. (It stood still for seconds, and then the memory was full.) */
+  async heavier(card) {
+    const e = await open(graph(['y=1']), { card, size: [1920, 1080], options: { list: false } });
+    await e.page.waitForTimeout(500);
+    const longest = await e.page.evaluate(async g => {
+      let last = performance.now(), longest = 0;
+      const until = last + 2500, next = () => new Promise(requestAnimationFrame);
+      engine.load(g);
+      while (last < until) { await next(); const now = performance.now(); longest = Math.max(longest, now - last); last = now; }
+      return longest;
+    }, JSON.stringify({ ...graph(['\\sin\\left(x^{2}+y^{2}\\right)=\\cos\\left(xy\\right)']), graph: { viewport: { xmin: -48, ymin: -27, xmax: 48, ymax: 27 } } }));
+    const goes = await e.page.evaluate(() => { try { return engine.state().length > 0; } catch (x) { return x.message; } });
+    check(goes === true, `a small formula becomes a heavy one, and the engine goes on: ${goes}`);
+    check(longest < 1500, `... and the page never stands still for long: ${Math.round(longest)} ms at the most`);
+    await e.close();
+  },
+
   async nothing() {
     const e = await open(CASES.curves.graph, { card: 'none' });
     const said = await e.page.locator('#problem').innerText();
