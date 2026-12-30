@@ -1,6 +1,6 @@
 // The engine's frame: starts it with the page's graph and hands the graph back. The two panels are film.ts and numbers.ts.
 import type { Graph } from '../shared/graph.ts';
-import { byId } from '../shared/graph.ts';
+import { byId, merged } from '../shared/graph.ts';
 import { line } from '../shared/line.ts';
 import type { FromEngine, Shown, ToEngine } from '../shared/protocol.ts';
 import { digits, listed } from '../shared/show.ts';
@@ -78,6 +78,11 @@ async function hear(m: ToEngine) {
       say({ type: 'started' });
     } catch (e) { failed(e); }
   } else if (m.type === 'load') { given = m.graph; read(given); running?.load(JSON.stringify(m.graph)); }
+  else if (m.type === 'apply') {
+    // in one go: what is moved or changed by hand can't come between reading and loading
+    given = merged(graph(), m.graph, m.changed === 'all' ? 'all' : new Set(m.changed)); read(given); running?.load(JSON.stringify(given));
+    say({ type: 'state', turn: m.turn, graph: given });
+  }
   else if (m.type === 'title') { title = m.title; if (film) film.title = title; }
   else if (m.type === 'list') running?.show_list(m.on);
   else if (m.type === 'picture') { pictures.get(m.turn)?.(m.picture); pictures.delete(m.turn); }

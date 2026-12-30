@@ -133,13 +133,15 @@ export class Sync {
     else for (const id of changed) this.loose.delete(id);
     const old = this.base!, there = await this.hooks.apply(this.toGraph(r.graph), changed);
     this.applied = r.graph;
-    // what was changed in the graph meanwhile is still to be written into the code: it counts as new
-    const waits = this.later ? changes(old, settled(old, this.later.graph, this.later.selected)) : null;
-    const was = new Map(old.expressions.list.map(e => [e.id, e])), still = new Set(waits?.changed.filter(id => !changed.includes(id)));
-    const fresh = new Set(waits?.added), sets = this.later ? changedSettings(old, this.later.graph).filter(n => !set.includes(n)) : [];
+    // What was changed in the graph meanwhile is still to be written into the code: it counts as new. Also what only the answer tells,
+    // because the graph was moved or changed while this was on its way
+    const by = this.later?.selected ?? null, seen = changed === 'all' ? this.later?.graph : there, mine = new Set(changed === 'all' ? [] : changed);
+    const waits = seen ? changes(old, settled(old, seen, by)) : null;
+    const was = new Map(old.expressions.list.map(e => [e.id, e])), still = new Set(waits?.changed.filter(id => !mine.has(id)));
+    const fresh = new Set(waits?.added.filter(id => !mine.has(id))), sets = seen ? changedSettings(old, seen).filter(n => !set.includes(n)) : [];
     const paper = sets.length ? withSettings(there, settingsOf(old), sets) : there;
     this.base = { ...paper, expressions: { ...there.expressions, list: there.expressions.list.filter(e => !fresh.has(e.id)).map(e => still.has(e.id) ? was.get(e.id)! : e) } };
-    if (this.later) this.later.graph = there;
+    if (this.later || still.size || fresh.size || sets.length) this.later = { graph: there, selected: by };
     await this.afterwards();
     this.fine(r);
   }

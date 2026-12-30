@@ -196,3 +196,13 @@ test('a deleted settings file comes back whole, and nothing is lost', async () =
   assert.equal(t.files[SETTINGS], 'viewport: x 5 to 9, y -1 to 1\nshowGrid: no\nrandomSeed: "abc"\n');
   await t.type('num a = 4\n'); assert.equal(t.graph.graph.showGrid, false);
 });
+test('moved by hand while a change of the code is on its way: the answer brings it, and it is written', async () => {
+  const t = await table('', PAPER), hooks = (t.sync as unknown as { hooks: { apply(g: Graph, c: string[] | 'all'): Promise<Graph> } }).hooks, put = hooks.apply;
+  hooks.apply = (g, c) => { t.graph.graph = { ...t.graph.graph, viewport: { xmin: 5, ymin: -1, xmax: 9, ymax: 1 } }; t.graph.expressions = { list: [{ ...t.graph.expressions.list[0]!, latex: 'a=3' }] }; hooks.apply = put; return put(g, c); };
+  t.files = { ...t.files, [SETTINGS]: t.files[SETTINGS]!.replace('showGrid: no', 'showGrid: yes'), 'main.plot': t.text + 'num b = 2\n' }; t.sync.typed(); await t.sync.rest();
+  // the graph tells of it when it rests
+  await t.edit(() => {});
+  assert.equal(t.files[SETTINGS], 'viewport: x 5 to 9, y -1 to 1\nshowGrid: yes\nrandomSeed: "abc"\n');
+  assert.equal(t.text, 'num a = 3\nnum b = 2\n'); assert.equal(t.graph.graph.showGrid, true);
+  assert.deepEqual(t.latex(), ['a=3', 'b=2']);
+});

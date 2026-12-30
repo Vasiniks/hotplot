@@ -27,6 +27,7 @@ export type ToEngine =
   | { type: 'start'; graph: Graph; list: boolean; title: string }
   | { type: 'title'; title: string }
   | { type: 'load'; graph: Graph }
+  | { type: 'apply'; turn: number; graph: Graph; changed: string[] | 'all' }           // the program's changes into the graph as it is now; answered with `state`
   | { type: 'list'; on: boolean }
   | { type: 'state'; turn: number }
   | { type: 'values'; ids: string[] }
