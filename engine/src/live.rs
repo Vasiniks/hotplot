@@ -23,6 +23,8 @@ const SOON: Duration = Duration::from_millis(40);
 const PATIENCE: Duration = Duration::from_millis(120);
 /// the paper stands still
 pub const STILL: Duration = Duration::from_millis(100);
+/// ... and long enough for the processor to begin where the card's numbers aren't good enough: nobody should see that for long
+const RESTS: Duration = Duration::from_millis(15);
 
 pub struct Job {
     card: Option<wgpu::Device>,
@@ -207,7 +209,19 @@ impl Item {
             (c.since, c.known) = (Instant::now(), false);
         }
         (c.areas, c.draws) = (new, true);
-        if c.since.elapsed() >= STILL && (!c.known || self.busy()) {
+        if c.since.elapsed() >= if rough { RESTS } else { STILL } && (!c.known || self.busy()) {
+            if rough {
+                // begun when the paper rested for a moment somewhere else
+                let (scale, old) = (view.width / g.size.0, |j: &mut Box<Job>, scale: f64| j.view != view && !covers(&j.view, j.more, &view, scale));
+                #[cfg(target_arch = "wasm32")]
+                let gone = self.running.take_if(|j| old(j, scale)).is_some();
+                #[cfg(not(target_arch = "wasm32"))]
+                let gone = false;
+                if self.asking.take_if(|j| old(j, scale)).is_some() || gone {
+                    g.busy.remove(&i);
+                    g.shown[i] = None;
+                }
+            }
             let busy = self.busy();
             let c = self.card.as_mut().unwrap();
             c.known = true;
@@ -239,10 +253,12 @@ impl Item {
     /// it will be worked out once more, for a paper that stands still
     pub fn rough(&self) -> Option<Duration> {
         if let Some(c) = self.card.as_ref().filter(|c| c.draws) {
+            let own = (!c.known).then(|| if c.rough { RESTS } else { STILL }.saturating_sub(c.since.elapsed()));
             if let Some((_, at)) = c.at.filter(|_| c.loose) {
-                return Some(STILL.saturating_sub(at.elapsed()));
+                let looser = STILL.saturating_sub(at.elapsed());
+                return Some(own.filter(|_| c.rough).map_or(looser, |o| o.min(looser)));
             }
-            return (!c.known).then(|| STILL.saturating_sub(c.since.elapsed()));
+            return own;
         }
         let since = self.at.as_ref()?.1.elapsed();
         Some(()).filter(|_| self.coarse() && !self.busy()).map(|_| STILL.saturating_sub(since))

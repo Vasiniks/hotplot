@@ -454,6 +454,24 @@ const TESTS = {
     await e.close();
   },
 
+  /** The driver may read a formula's program for seconds: that is asked for beside the pictures, never in a way that holds them up. */
+  async beside() {
+    const e = await open(graph(['y=1']), { options: { list: false } });
+    await e.page.waitForTimeout(500);
+    const got = await e.page.evaluate(async g => {
+      const all = { createRenderPipeline: 0, createRenderPipelineAsync: 0 };
+      for (const k of Object.keys(all)) { const was = GPUDevice.prototype[k]; GPUDevice.prototype[k] = function (d) { all[k]++; return was.call(this, d); }; }
+      let draws = 0; const draw = GPURenderPassEncoder.prototype.setPipeline, made = new WeakSet(), later = GPUDevice.prototype.createRenderPipelineAsync;
+      GPUDevice.prototype.createRenderPipelineAsync = function (d) { return later.call(this, d).then(p => { made.add(p); return p; }); };
+      GPURenderPassEncoder.prototype.setPipeline = function (p) { if (made.has(p)) draws++; return draw.call(this, p); };
+      engine.load(g); await new Promise(r => setTimeout(r, 1200));
+      return { ...all, draws };
+    }, JSON.stringify(graph([`\\sin\\left(${(1 + Math.random()).toFixed(6)}x^{2}+y^{2}\\right)<\\cos\\left(xy\\right)`])));
+    check(got.createRenderPipeline === 0 && got.createRenderPipelineAsync > 0, `a formula's program is made beside the pictures: ${got.createRenderPipelineAsync}, and ${got.createRenderPipeline} that hold them up`);
+    check(got.draws > 0, `... and the card draws with it: ${got.draws} times`);
+    await e.close();
+  },
+
   async nothing() {
     const e = await open(CASES.curves.graph, { card: 'none' });
     const said = await e.page.locator('#problem').innerText();

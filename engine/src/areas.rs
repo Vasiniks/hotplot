@@ -148,13 +148,23 @@ impl Programs {
         self.hurry.store(false, Ordering::Relaxed);
         let to = new.clone();
         self.make(move |all| {
-            let p = all.pipeline(&all.module(&format!("{OWN}\n{FORMULA}\n{value}")), "formula", CELLS, false, 1);
+            let (p, to) = (all.pipeline(&all.module(&format!("{OWN}\n{FORMULA}\n{value}")), "formula", CELLS, false, 1), to.clone());
             move |_: &Programs, fine| { let _ = to.made.set(fine.then_some(p)); }
         });
         new
     }
     /// Makes something for the card and then tells whether the card took it: what it doesn't take is no reason to stop.
-    fn make<T: FnOnce(&Programs, bool) + 'static>(self: &Arc<Programs>, work: impl FnOnce(&Programs) -> T + crate::crew::Goes + 'static) {
+    fn make<T: FnOnce(&Programs, bool) + 'static>(self: &Arc<Programs>, work: impl Fn(&Programs) -> T + crate::crew::Goes + 'static) {
+        // a browser that can makes it beside its pictures
+        #[cfg(target_arch = "wasm32")]
+        if let Some(raw) = self.device.as_webgpu().map(|d| wasm_bindgen::JsValue::from(d.clone())) {
+            let all = self.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let (done, fine) = crate::web::beside(&raw, &all.device, || work(&all)).await;
+                done(&all, fine);
+            });
+            return;
+        }
         let all = self.clone();
         let asked = move || {
             let guard = all.device.push_error_scope(wgpu::ErrorFilter::Validation);
