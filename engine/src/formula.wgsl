@@ -20,6 +20,25 @@ fn larger(a: f32, b: f32) -> f32 { if (undefined(a) || undefined(b)) { return na
 fn direction(x: f32) -> f32 { if (undefined(x)) { return x; } return sign(x); }
 fn nearest(x: f32) -> f32 { let f = floor(x); return select(f, f + 1.0, x - f >= 0.5); }
 fn rest(a: f32, b: f32) -> f32 { if (b == 0.0) { return nan(); } return a - b * floor(a / b); }
+// counted in whole numbers, so nothing is lost. What is too large for them is undefined (`as_card` knows that)
+fn divisor(a: f32, b: f32) -> f32 {
+    let m = nearest(abs(a));
+    let n = nearest(abs(b));
+    if (!(m < 4294967040.0 && n < 4294967040.0)) { return nan(); }
+    var p = u32(m);
+    var q = u32(n);
+    while (q != 0u) {
+        let r = p % q;
+        p = q;
+        q = r;
+    }
+    return f32(p);
+}
+fn multiple(a: f32, b: f32) -> f32 {
+    let d = divisor(a, b);
+    if (d == 0.0) { return 0.0; }
+    return nearest(abs(a)) / d * nearest(abs(b));
+}
 fn long(a: f32, b: f32) -> f32 {
     let m = max(abs(a), abs(b));
     if (m == 0.0 || m > 1e30 || undefined(a) || undefined(b)) { return abs(a) + abs(b); }

@@ -113,7 +113,7 @@ pub fn pow(a: Z, b: Z) -> Z {
         return (a.0.powf(b.0), 0.0);
     }
     if a == (0.0, 0.0) {
-        return if b.1 == 0.0 && b.0 > 0.0 { a } else { NOTHING };
+        return if b.0 > 0.0 { a } else { NOTHING };
     }
     let y = mul(b, ln(a));
     // half turns are exact
@@ -294,6 +294,14 @@ pub fn ranks(v: &Val) -> Val {
 mod tests {
     use super::*;
 
+    /// as recorded from Desmos
+    #[test]
+    fn powers_of_nothing() {
+        let y = |b: Z| { let y = pow((0.0, 0.0), b); if y.0.is_nan() { None } else { Some(y) } };
+        for b in [(1.0, 1.0), (1.0, -1.0), (2.0, 3.0), (0.5, 0.0), (2.0, 0.0)] { assert_eq!(y(b), Some((0.0, 0.0)), "{b:?}"); }
+        for b in [(0.0, 1.0), (-1.0, 1.0), (-2.0, 3.0)] { assert_eq!(y(b), None, "{b:?}"); }
+        assert_eq!(y((0.0, 0.0)), Some(ONE));
+    }
     #[test]
     fn functions_and_their_inverses() {
         let near = |a: Z, b: Z| assert!(size(sub(a, b)) < 1e-12, "{a:?} {b:?}");

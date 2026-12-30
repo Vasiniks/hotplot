@@ -114,10 +114,12 @@ pub fn bin(op: Bin, a: Num, b: Num) -> Num {
             if !(x + y < num::MAX) {
                 return NAN;
             }
-            let (mut p, mut q) = (x, y);
-            while q != 0.0 {
-                (p, q) = (q, p % q);
+            // (below 2^53 whole numbers give the same, faster)
+            let (mut p, mut q) = (x as u64, y as u64);
+            while q != 0 {
+                (p, q) = if p >> 32 == 0 && q >> 32 == 0 { (q, (p as u32 % q as u32) as u64) } else { (q, p % q) };
             }
+            let p = p as f64;
             float(if op == Bin::Gcd { p } else if p == 0.0 { 0.0 } else { x / p * y })
         }
     }

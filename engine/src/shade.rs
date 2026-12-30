@@ -109,6 +109,8 @@ pub fn source(f: &Flat) -> Option<Source> {
                 Bin::Max => format!("larger(v{a}, v{b})"),
                 Bin::Mod => format!("rest(v{a}, v{b})"),
                 Bin::Arctan2 => format!("angle2(v{a}, v{b})"),
+                Bin::Gcd => format!("divisor(v{a}, v{b})"),
+                Bin::Lcm => format!("multiple(v{a}, v{b})"),
                 _ => return None,
             },
             Op::Long(a, b) => format!("long(v{a}, v{b})"),
@@ -322,7 +324,7 @@ mod tests {
     fn the_card_knows_when_it_is_wrong() {
         let sees = |lines: &[&str], v: [f64; 4]| { let (p, g) = area(lines, v); wrong(&p, 0, Some(true), &g, [1000.0, 600.0])[0] };
         let home = [-10.0, 10.0, -6.0, 6.0];
-        for l in [&["\\sin(x^2+y^2)<\\cos(xy)"][..], &["\\sin(20x)\\sin(20y)>0"], &["f(x,y)=\\frac{\\cos(x)}{\\sin(y)}+\\frac{\\sin(x)}{\\cos(x)}", "2f(x,y)<\\sin(x)"], &["\\operatorname{mod}(x,3)>\\operatorname{mod}(y,2)"], &["\\sum_{n=1}^{30}\\frac{\\sin(nx)}{n}>y"]] {
+        for l in [&["\\sin(x^2+y^2)<\\cos(xy)"][..], &["\\sin(20x)\\sin(20y)>0"], &["f(x,y)=\\frac{\\cos(x)}{\\sin(y)}+\\frac{\\sin(x)}{\\cos(x)}", "2f(x,y)<\\sin(x)"], &["\\operatorname{mod}(x,3)>\\operatorname{mod}(y,2)"], &["\\operatorname{gcd}(x,y)<2"], &["\\operatorname{lcm}(x,y)>\\operatorname{gcd}(x,6)"], &["\\sum_{n=1}^{30}\\frac{\\sin(nx)}{n}>y"]] {
             crate::areas::check(&source(&area(l, home).0.flat).unwrap().text);
             assert!(sees(l, home) < MOST_WRONG, "{l:?}: {}", sees(l, home));
         }
@@ -334,7 +336,7 @@ mod tests {
     }
     #[test]
     fn some_have_no_counterpart() {
-        for l in ["x!>y", "\\operatorname{gcd}(x,6)>y"] {
+        for l in ["x!>y", "\\operatorname{nCr}(x,6)>y"] {
             assert!(source(&area(&[l], [0.0, 1.0, 0.0, 1.0]).0.flat).is_none(), "{l}");
         }
         assert!(source(&area(&["\\sum_{n=1}^{5000}\\sin(nx)>y"], [0.0, 1.0, 0.0, 1.0]).0.flat).is_none());
