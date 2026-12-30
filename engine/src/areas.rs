@@ -996,6 +996,64 @@ mod tests {
         assert_eq!(settled(&mut g, &mut scene), 1, "... and goes on when it stops");
     }
 
+    /// Another graph in the same window, or a formula that was edited: its items have the ids of the old ones, but nothing that was drawn for those stays.
+    /// (A picture that was there at once stayed until the paper moved, and one that was still being worked out came back into the wrong graph.)
+    #[test]
+    fn nothing_stays_of_another_graph() {
+        const SIZE: (f64, f64) = (500.0, 300.0);
+        let card = pollster::block_on(Gpu::new(&wgpu::Instance::default(), None)).ok().filter(|c| c.1.get_info().device_type != wgpu::DeviceType::Cpu);
+        let load = |latex: &str| Graph::load(&json!({ "expressions": { "list": [{ "type": "expression", "id": "1", "latex": latex, "color": "#c74440" }] } }), SIZE).unwrap();
+        let settled = |g: &mut Graph, scene: &mut Scene, sheet: &mut Sheet| {
+            scene.draw(g, sheet);
+            while scene.behind() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                scene.draw(g, sheet);
+            }
+        };
+        let scene = |g: &Graph, on_card: bool| {
+            let mut s = Scene::new(g, (vec![[None; 3]; 1], vec![]), 1.0);
+            s.live = true;
+            if let Some((gpu, _)) = card.as_ref().filter(|_| on_card) { s.for_window(gpu) }
+            s
+        };
+        // (the card has the long one at once, but its form for the mouse takes a while)
+        let (quick, slow, long) = ("x^2+y^2<9", "\\sin(x^2+y^2)=\\cos(xy)", "\\sum_{n=1}^{2000}\\frac{\\sin(nx+y)}{n}>0");
+        for on_card in [false, true] {
+            for (first, wait, then) in [(quick, true, "(x-4)^2+y^2<4"), (quick, true, "\\int_1^x\\frac{1}{t}dt>y"), (quick, false, "(x-4)^2+y^2<4"), (slow, false, quick), (slow, true, quick), (long, true, "\\int_1^x\\frac{1}{t}dt>y"), (long, true, quick), (long, true, "y=\\sin(x)"), ("y=x^2", true, "y=\\sin(x)")] {
+                let (mut g, mut sheet, mut right) = (load(first), Sheet::default(), Sheet::default());
+                let mut s = scene(&g, on_card);
+                if on_card {
+                    // the card knows the second formula already, as after an undo
+                    let mut known = load(then);
+                    let mut warm = scene(&known, true);
+                    (warm.card_first, warm.programs) = (true, s.programs.clone());
+                    settled(&mut known, &mut warm, &mut right);
+                }
+                if wait && first == long && !on_card { continue }
+                if wait { settled(&mut g, &mut s, &mut sheet) } else { s.draw(&mut g, &mut sheet) }
+                if first == long {
+                    let from = std::time::Instant::now();
+                    while from.elapsed().as_millis() < 160 {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        s.draw(&mut g, &mut sheet);
+                    }
+                }
+                let mut g = load(then);
+                s.renew(&g, (vec![[None; 3]; 1], vec![]));
+                let from = std::time::Instant::now();
+                settled(&mut g, &mut s, &mut sheet);
+                let took = from.elapsed().as_millis();
+                let mut alone = load(then);
+                let mut fresh = scene(&alone, false);
+                settled(&mut alone, &mut fresh, &mut right);
+                let forms = |s: &Sheet| s.meshes.iter().map(|m| (m.0.vertices.len(), m.0.indices.len())).collect::<Vec<_>>();
+                // (either the card draws it, or it is the processor's picture)
+                assert!(!sheet.areas.is_empty() || forms(&sheet) == forms(&right) && !forms(&right).is_empty(), "{first}, then {then}, card: {on_card}: {:?} instead of {:?}", forms(&sheet), forms(&right));
+                assert!(took < 500, "{first}, then {then}, card: {on_card}: nobody waits for the old one, but it took {took} ms");
+            }
+        }
+    }
+
     /// The card draws what the processor does, but for the pixels beside a border; and while a slider moves its program stays. Without a real
     /// card there is nothing to try.
     #[test]

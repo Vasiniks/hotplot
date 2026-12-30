@@ -944,6 +944,7 @@ impl Scene {
         let id = g.items[i].id.clone();
         let mut item = self.curves.remove(&id).unwrap_or_default();
         item.seen = self.count;
+        item.belongs(g, i);
         let on_card = self.on_card(g, i, view, sheet, &mut item);
         if let Some((areas, wrong)) = on_card.as_ref().filter(|(_, wrong)| wrong[1] <= shade::MOST_OFF) {
             // not quite right: until the processor's picture of this view is whole

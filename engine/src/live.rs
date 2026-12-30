@@ -72,6 +72,8 @@ struct Made {
     /// what it was made of, and when
     built: u64,
     used: Vec<u32>,
+    /// it was made for another graph (a formula was edited, a file opened): seen until there is a new one, but never taken for it
+    old: bool,
 }
 impl Made {
     /// The paper has only been moved, and not so far that its edge comes near: this one can be shown moved. `scale`: pixels of the screen for one of the graph.
@@ -87,6 +89,10 @@ fn covers(m: &View, more: f64, v: &View, scale: f64) -> bool {
 
 #[derive(Default)]
 pub struct Item {
+    /// the graph it was last drawn for, and the formula it had there
+    of: Option<(u64, String)>,
+    /// `made` is old, but of the same formula
+    alike: bool,
     made: Option<Made>,
     #[cfg(not(target_arch = "wasm32"))]
     running: Option<std::sync::mpsc::Receiver<Box<Job>>>,
@@ -158,9 +164,24 @@ impl Item {
     pub fn behind(&self) -> bool {
         match &self.card { Some(c) if c.draws => c.rough, Some(c) if c.waits => true, _ => self.busy() || self.coarse() }
     }
+    /// Before anything else in a picture. In another graph nothing that was begun for the last one is waited for: it could take seconds, and what comes
+    /// out would be taken for the new formula's. (A thread goes on to its end.)
+    pub fn belongs(&mut self, g: &Graph, i: usize) {
+        if self.of.as_ref().is_some_and(|o| o.0 == g.number) {
+            return;
+        }
+        let formula = g.items[i].json["latex"].as_str().unwrap_or("").to_string();
+        if let Some((_, was)) = self.of.replace((g.number, formula.clone())) {
+            self.alike = was == formula && (self.alike || self.made.as_ref().is_some_and(|m| !m.old));
+            (self.running, self.back, self.asking, self.hurried, self.large) = (None, None, None, false, None);
+            (self.since, self.first, self.looked) = (None, None, false);
+            if let Some(m) = &mut self.made { m.old = true }
+            if let Some(c) = &mut self.card { c.known = false }
+        }
+    }
     /// the processor's picture is there, for this view, and nothing has changed since
     pub fn is_whole(&self, g: &mut Graph, view: &View, style: &Option<Style>) -> bool {
-        !self.busy() && self.made.as_ref().is_some_and(|m| (m.mesh.is_some() && m.view == *view || m.holds(view, view.width / g.size.0)) && m.style == *style && !g.changed(&m.used, m.built))
+        !self.busy() && self.made.as_ref().is_some_and(|m| !m.old && (m.mesh.is_some() && m.view == *view || m.holds(view, view.width / g.size.0)) && m.style == *style && !g.changed(&m.used, m.built))
     }
     /// Its areas for this picture. `rough`: only until the processor has drawn it, as `look` says.
     #[allow(clippy::too_many_arguments)]
@@ -259,7 +280,7 @@ impl Item {
         // the paper has moved on since: then it is asked for again
         g.shown[i] = (j.paper == (g.viewport, g.size)).then(|| Shown { what: What::Curves(j.drawn.clone()), built: j.built, used: std::mem::take(&mut j.used) });
         self.took = Some(j.took);
-        self.made = Some(Made { mesh: j.mesh, style: j.style, view: j.view, more: j.more, built: j.built, used });
+        self.made = Some(Made { mesh: j.mesh, style: j.style, view: j.view, more: j.more, built: j.built, used, old: false });
         crate::crew::away(old);
     }
     fn ask(&mut self, g: &mut Graph, i: usize, left: &mut f64) {
@@ -296,7 +317,7 @@ impl Item {
             // is there a picture that shows about the same?
             let (style, near) = (j.style.clone(), |a: f64, b: f64, most: f64| (a - b).abs() < most);
             let fits = |m: &Made| m.mesh.is_some() && m.view.log == view.log && (0.4..2.5).contains(&(m.view.unit / view.unit)) && near(m.view.left, view.left, view.width / view.unit / 3.0)
-                && near(m.view.top, view.top, view.height / view.unit_y / 3.0) && !g.changed(&m.used, m.built);
+                && near(m.view.top, view.top, view.height / view.unit_y / 3.0) && if m.old { self.alike } else { !g.changed(&m.used, m.built) };
             if self.looked || since.elapsed() < PATIENCE || self.made.as_ref().is_some_and(fits) {
                 return false;
             }
@@ -316,7 +337,7 @@ impl Item {
         let done = g.answer(i, &mut j.task, until, &mut j.used);
         if done == Some(true) && j.go(until) {
             if j.mesh.is_some() {
-                self.made = Some(Made { mesh: j.mesh, style: j.style, view: j.view, more: 0.0, built: j.built, used: j.used });
+                self.made = Some(Made { mesh: j.mesh, style: j.style, view: j.view, more: 0.0, built: j.built, used: j.used, old: false });
             } else {
                 g.drawn.entry(i).or_insert(j.drawn);
             }
@@ -418,7 +439,7 @@ impl Item {
             self.ask(g, i, left);
         }
         let moving = self.at.as_ref().unwrap().1.elapsed() < STILL;
-        let enough = (moving || self.made.as_ref().is_some_and(|m| m.more > 0.0)) && !g.items[i].hidden && g.items[i].curve.is_some() && self.made.as_ref().is_some_and(|m| m.holds(&view, view.width / g.size.0) && !g.changed(&m.used, m.built) && m.style.as_ref().is_some_and(|s| style(g, s.each.len()).as_ref() == Some(s)));
+        let enough = (moving || self.made.as_ref().is_some_and(|m| m.more > 0.0)) && !g.items[i].hidden && g.items[i].curve.is_some() && self.made.as_ref().is_some_and(|m| !m.old && m.holds(&view, view.width / g.size.0) && !g.changed(&m.used, m.built) && m.style.as_ref().is_some_and(|s| style(g, s.each.len()).as_ref() == Some(s)));
         if self.running.is_none() && self.asking.is_none() && !enough {
             let rough = self.coarse() && self.at.as_ref().unwrap().1.elapsed() >= STILL;
             if rough {
@@ -441,7 +462,7 @@ impl Item {
                 None => {
                     let d = own(g).unwrap();
                     let s = style(g, d.len());
-                    if self.made.as_ref().is_none_or(|m| m.style != s || m.view != view && m.mesh.is_some()) {
+                    if self.made.as_ref().is_none_or(|m| m.old || m.style != s || m.view != view && m.mesh.is_some()) {
                         let s2 = g.shown[i].as_ref().unwrap();
                         let j = Job { card: card.clone(), task: Task::Ready(d), kept: None, drawn: Arc::default(), style: s, mesh: None, paper: (g.viewport, g.size), view, more: 0.0, built: s2.built, used: s2.used.clone(), took: 0.0, over: false, on_card: false };
                         self.begin(g, i, Box::new(j), left);

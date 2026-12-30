@@ -437,6 +437,23 @@ const TESTS = {
     await e.close();
   },
 
+  /** One graph after another in the same window, their items have the same ids: each looks as in a window of its own. (What was still being worked out
+   *  for the last one, its form for the mouse, was waited for, and came back as the new one's; the picture before it stayed until something moved.) */
+  async after(card) {
+    const all = ['\\sum_{n=1}^{500}\\frac{\\sin\\left(nx+y\\right)}{n}>0', '\\left(x-1\\right)^{2}+\\left(y-2\\right)^{2}<9', '\\int_{1}^{x}\\frac{1}{t}dt>y', '\\sum_{n=1}^{500}\\frac{\\cos\\left(nx+y\\right)}{n}>0', 'y=\\sin\\left(x\\right)'];
+    const still = async (e, l) => { await e.page.evaluate(g => engine.load(g), JSON.stringify(graph([l]))); await e.page.waitForTimeout(1300); return e.page.screenshot(); };
+    const e = await open(graph(['y=1']), { card, options: { list: false } });
+    for (const [k, l] of all.entries()) {
+      const got = await still(e, l), own = await open(graph([l]), { card, options: { list: false } });
+      await own.page.waitForTimeout(1300);
+      const want = await own.page.screenshot(); await own.close();
+      const [a, b] = [`after${k}.png`, `after${k}-own.png`].map(f => path.join(out, f)); fs.writeFileSync(a, got); fs.writeFileSync(b, want);
+      const off = apart(a, b, path.join(out, `after${k}-off.png`));
+      check(off.far < 0.02, `${l.slice(0, 34)} after another graph is as in a window of its own: ${(off.far * 100).toFixed(2)} % of the pixels differ`);
+    }
+    await e.close();
+  },
+
   async nothing() {
     const e = await open(CASES.curves.graph, { card: 'none' });
     const said = await e.page.locator('#problem').innerText();
