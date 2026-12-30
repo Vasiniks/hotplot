@@ -30,7 +30,7 @@ const STRIP: f64 = 0.05;
 /// a pixel of a coarse picture is so many wide and high: the first of these that is little enough work
 const COARSE: [i32; 6] = [4, 8, 16, 32, 64, 128];
 /// so much more may be done for a picture while nothing moves
-const EAGER: f64 = 5.0;
+const EAGER: f64 = 2.5;
 /// numbers in a row of their texture
 const ROW: usize = 1024;
 
@@ -361,9 +361,9 @@ fn bits(a: &[f32], b: &[f32]) -> bool {
 
 /// what is worked out of one area: its borders, where there are any, and how far along they are
 struct Marks {
-    cells: wgpu::TextureView,
-    blocks: wgpu::TextureView,
-    links: Option<wgpu::TextureView>,
+    cells: Sheet,
+    blocks: Sheet,
+    links: Option<Sheet>,
 }
 /// ... and kept
 struct Slot {
@@ -379,7 +379,7 @@ struct Image {
     /// from which pixel on the graph began; more than the graph is on it
     lead: [f32; 2],
     size: [i32; 2],
-    view: wgpu::TextureView,
+    view: Sheet,
 }
 /// where an image is now: its pixels for one of the screen, and which one the graph begins at
 struct Place {
@@ -430,9 +430,9 @@ struct Work {
     band: [i32; 2],
     marks: Option<Marks>,
     /// values at the corners and whose they are, and links on the way
-    values: Option<([i32; 2], wgpu::TextureView)>,
+    values: Option<([i32; 2], Sheet)>,
     of: Option<Arc<Area>>,
-    between: Option<([i32; 2], wgpu::TextureView)>,
+    between: Option<([i32; 2], Sheet)>,
 }
 impl Work {
     fn new(to: Image) -> Work {
@@ -444,7 +444,7 @@ struct Stack {
     work: Option<Work>,
     /// what was asked for the last time
     last: Vec<Arc<Area>>,
-    spare: Option<([i32; 2], wgpu::TextureView)>,
+    spare: Option<([i32; 2], Sheet)>,
     show: Vec<Shown>,
     /// a coarse one for where the front doesn't reach
     rough: Option<Image>,
@@ -482,8 +482,24 @@ struct Desk {
     new: std::cell::Cell<f64>,
     numbers: Vec<(wgpu::Texture, u32)>,
     fed: Vec<Arc<Area>>,
-    nothing: Option<[wgpu::TextureView; 2]>,
+    nothing: Option<[Sheet; 2]>,
+    /// images that nobody has anymore are used again: at each step of a zoom new ones would be needed, and a page stops for 20 milliseconds now and
+    /// then to clear them away
+    sheets: Vec<Kept>,
 }
+/// an image that can be drawn on
+type Sheet = Arc<wgpu::TextureView>;
+struct Kept {
+    size: [i32; 2],
+    format: wgpu::TextureFormat,
+    view: Sheet,
+    /// nobody had it when this picture began; and for how many pictures
+    free: bool,
+    idle: u32,
+}
+/// so many pixels wait for their next use at most, and for so many pictures
+const WAITING: f64 = 2.4e7;
+const PATIENT: u32 = 60;
 impl Desk {
     fn texture(&self, size: [i32; 2], format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::Texture {
         self.programs.device.create_texture(&wgpu::TextureDescriptor {
@@ -498,16 +514,31 @@ impl Desk {
             texture_binding_view_dimension: None,
         })
     }
-    fn target(&self, size: [i32; 2], format: wgpu::TextureFormat) -> wgpu::TextureView {
+    /// what is on it is whatever was drawn there before
+    fn target(&mut self, size: [i32; 2], format: wgpu::TextureFormat) -> Sheet {
+        if let Some(k) = self.sheets.iter_mut().find(|k| k.free && k.size == size && k.format == format) {
+            k.free = false;
+            return k.view.clone();
+        }
         self.new.set(self.new.get() + size[0] as f64 * size[1] as f64);
-        self.texture(size, format, wgpu::TextureUsages::RENDER_ATTACHMENT).create_view(&Default::default())
+        let view = Arc::new(self.texture(size, format, wgpu::TextureUsages::RENDER_ATTACHMENT).create_view(&Default::default()));
+        self.sheets.push(Kept { size, format, view: view.clone(), free: false, idle: 0 });
+        view
     }
-    fn marks(&self, a: &Area) -> Marks {
+    fn marks(&mut self, a: &Area) -> Marks {
         Marks { cells: self.target(a.cells, CELLS), blocks: self.target(a.cells.map(|c| (c + 7) / 8), BLOCKS), links: a.dashed().then(|| self.target(a.cells, LINKS)) }
     }
     fn begin(&mut self) {
         self.used = 0;
         self.new.set(0.0);
+        // (one that is given back within a picture may still be shown by it)
+        let mut waiting = 0.0;
+        self.sheets.retain_mut(|k| {
+            k.free = Arc::strong_count(&k.view) == 1;
+            k.idle = if k.free { k.idle + 1 } else { 0 };
+            if k.free { waiting += k.size[0] as f64 * k.size[1] as f64 }
+            !k.free || k.idle < PATIENT && waiting <= WAITING
+        });
         self.fed.clear();
         if self.nothing.is_none() {
             self.nothing = Some([self.target([1, 1], CELLS), self.target([1, 1], self.programs.format)]);
@@ -574,7 +605,7 @@ fn pass(e: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, group: &w
 
 impl Slots {
     pub fn new(programs: Arc<Programs>) -> Slots {
-        let desk = Desk { programs: programs.clone(), uniforms: None, used: 0, new: Default::default(), numbers: vec![], fed: vec![], nothing: None };
+        let desk = Desk { programs: programs.clone(), uniforms: None, used: 0, new: Default::default(), numbers: vec![], fed: vec![], nothing: None, sheets: vec![] };
         Slots { programs, at_once: true, did: 0.0, behind: false, worked: None, slots: HashMap::new(), stacks: vec![], desk, coarse: None }
     }
     /// the last picture showed something older: another one has to follow
@@ -752,12 +783,12 @@ impl Slots {
                 w.step += 1;
                 if w.step == 2 {
                     let u = desk.uniform(queue, a.uniform(0, a.offset, scale, inverted));
+                    if a.dashed() && w.between.as_ref().is_none_or(|b| b.0 != a.cells) {
+                        w.between = Some((a.cells, desk.target(a.cells, LINKS)));
+                    }
                     let mut step = |pipeline, second: Option<&wgpu::TextureView>, to| pass(e, pipeline, &desk.group(None, [Some(&marks.cells), second, None], None), u, to, None, true);
                     step(&common.somewhere, None, &marks.blocks);
                     if let Some(links) = &marks.links {
-                        if w.between.as_ref().is_none_or(|b| b.0 != a.cells) {
-                            w.between = Some((a.cells, desk.target(a.cells, LINKS)));
-                        }
                         let between = &w.between.as_ref().unwrap().1;
                         // up to 64 and then 64 times 64 pixels straight up; 22, 22 times 22 and so on along a line: more than 10,000
                         step(&common.ways, None, links);
@@ -774,7 +805,7 @@ impl Slots {
         }
         let there = [0, 1].map(|k| a.offset[k] - w.to.lead[k] / scale);
         let u = desk.uniform(queue, a.uniform(0, there, scale, inverted));
-        let group = desk.group(None, [Some(&marks.cells), marks.links.as_ref(), Some(&marks.blocks)], None);
+        let group = desk.group(None, [Some(&marks.cells), marks.links.as_deref(), Some(&marks.blocks)], None);
         pass(e, &common.picture, &group, u, &w.to.view, None, w.layer == 0);
         let marks = w.marks.take().unwrap();
         if let Some(slots) = slots.as_mut().filter(|s| s.values().map(|s| s.area.own_room()).sum::<u64>() + a.own_room() <= KEPT) {

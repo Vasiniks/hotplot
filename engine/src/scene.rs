@@ -1026,7 +1026,9 @@ impl Scene {
             card.at = Some((*view, Instant::now()));
         }
         // while the paper is dragged more than can be seen is worked out, and only moved then
-        card.loose = (moved || card.loose) && card.at.unwrap().1.elapsed() < STILL;
+        // (what the card can do in one picture is worked out as it is, every time: then nothing is left to be put right when it stops)
+        let light = self.work[1] * if card.wide { 0.8 } else { 1.25 } < programs.budget();
+        card.loose = (moved || card.loose) && !light && card.at.unwrap().1.elapsed() < STILL;
         let heavy = card.grid != Grid::default() && self.work[1] > programs.budget();
         let away = card.grid.away(under, unit, view.log).unwrap_or_else(|| {
             card.grid = Grid { from: under, unit, log: view.log };
@@ -1035,8 +1037,9 @@ impl Scene {
             [0.0; 2]
         });
         let part = match card.part {
-            Some(p) if card.loose && p.holds(away, g.size) => p,
-            _ => { card.sights.clear(); Part::new(away, g.size, if card.loose { MORE as i32 } else { 0 }) }
+            // (it stays when the paper stops: made anew its dashes would begin elsewhere)
+            Some(p) if card.wide && p.holds(away, g.size) => p,
+            _ => { card.sights.clear(); card.wide = card.loose; Part::new(away, g.size, if card.loose { MORE as i32 } else { 0 }) }
         };
         card.part = Some(part);
         if part.cells.iter().any(|&c| c as f64 * self.scale.max(1.0) > programs.widest() as f64) {
@@ -1055,7 +1058,7 @@ impl Scene {
             }
             let beyond = [if wide > 3.0 { wide } else { 0.0 }, width + 3.0];
             let seen = [away[0] - beyond[0], away[1] - beyond[1], away[0] + g.size.0 + beyond[0], away[1] + g.size.1 + beyond[1]];
-            let more = if card.loose { MORE } else { 0.0 };
+            let more = if card.wide { MORE } else { 0.0 };
             if card.sights.len() <= k {
                 card.sights.push([seen[0] - more, seen[1] - more, seen[2] + more, seen[3] + more]);
             }

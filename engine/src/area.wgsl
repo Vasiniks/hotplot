@@ -285,7 +285,21 @@ fn dense(p: vec2f) -> f32 {
         let t = textureLoad(third, clamp(vec2i(corner) + o, vec2i(0), last), 0).x;
         n += share.x * share.y * vec2f(f32(t & 63u), f32(t >> 6u));
     }
-    return max(smoothstep(24.0, 36.0, n.x), smoothstep(1.0, 2.0, n.y));
+    let own = max(smoothstep(24.0, 36.0, n.x), smoothstep(1.0, 2.0, n.y));
+    if (own >= 1.0) { return own; }
+    // a quiet place in the middle of such a pattern belongs to it
+    var all = 0.0;
+    var many = 0.0;
+    for (var k = 0; k < 16; k++) {
+        let o = vec2i(k & 3, k >> 2u) - 1;
+        let far = max(2.0 - abs(vec2f(o) - part), vec2f(0.0));
+        let at = vec2i(corner) + o;
+        if (any(at < vec2i(0)) || any(at > last)) { continue; }
+        let t = textureLoad(third, at, 0).x;
+        many += far.x * far.y;
+        if ((t & 63u) >= 30u || (t >> 6u) >= 2u) { all += far.x * far.y; }
+    }
+    return max(own, smoothstep(0.45, 0.7, all / max(many, 1e-6)));
 }
 
 // ---------------------------------------------------------------- the picture

@@ -39,6 +39,11 @@ pub struct Gpu {
     told_when_done: bool,
     #[cfg(target_arch = "wasm32")]
     asked: Option<(std::sync::Arc<std::sync::OnceLock<f64>>, f64)>,
+    #[cfg(target_arch = "wasm32")]
+    clock: Option<Clock>,
+    /// milliseconds until a page hears that the card is done, at the least
+    #[cfg(target_arch = "wasm32")]
+    trip: f64,
     /// that a picture has too much in it was said
     told: bool,
     /// the list beside the graph: its triangles, and the picture with its letters; None until there is a list
@@ -55,6 +60,65 @@ struct Covered {
     view: wgpu::TextureView,
     group: wgpu::BindGroup,
     screen: (wgpu::Buffer, wgpu::BindGroup),
+}
+
+/// How long the card itself took for a picture. A page only hears of that some milliseconds later, however little it was.
+#[cfg(target_arch = "wasm32")]
+struct Clock {
+    times: wgpu::QuerySet,
+    found: wgpu::Buffer,
+    back: wgpu::Buffer,
+    dot: wgpu::TextureView,
+}
+#[cfg(target_arch = "wasm32")]
+impl Clock {
+    fn new(device: &wgpu::Device) -> Clock {
+        let room = |usage| device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage, mapped_at_creation: false });
+        let dot = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        Clock {
+            times: device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: 2 }),
+            found: room(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
+            back: room(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST),
+            dot: dot.create_view(&Default::default()),
+        }
+    }
+    /// times can only be taken where a pass begins or ends: one that draws nothing
+    fn mark(&self, e: &mut wgpu::CommandEncoder, k: u32) {
+        e.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.dot, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+            timestamp_writes: Some(wgpu::RenderPassTimestampWrites { query_set: &self.times, beginning_of_pass_write_index: None, end_of_pass_write_index: Some(k) }),
+            ..Default::default()
+        });
+    }
+    fn begin(&self, e: &mut wgpu::CommandEncoder) {
+        self.mark(e, 0);
+    }
+    fn end(&self, e: &mut wgpu::CommandEncoder) {
+        self.mark(e, 1);
+        e.resolve_query_set(&self.times, 0..2, &self.found, 0);
+        e.copy_buffer_to_buffer(&self.found, 0, &self.back, 0, 16);
+    }
+    /// milliseconds; None: the card's clock was set anew meanwhile
+    fn read(&self, queue: &wgpu::Queue) -> Option<f64> {
+        let t: [u64; 2] = {
+            let all = self.back.slice(..).get_mapped_range().ok()?;
+            [0, 8].map(|k| u64::from_le_bytes(all[k..k + 8].try_into().unwrap()))
+        };
+        self.back.unmap();
+        let ms = t[1].checked_sub(t[0])? as f64 * queue.get_timestamp_period() as f64 / 1e6;
+        (ms < 2000.0).then_some(ms)
+    }
 }
 
 impl Gpu {
@@ -120,7 +184,9 @@ impl Gpu {
             None => FORMAT,
         };
         let least = if cfg!(target_arch = "wasm32") && adapter.get_info().backend == wgpu::Backend::Gl { wgpu::Limits::downlevel_webgl2_defaults() } else { wgpu::Limits::default() };
-        let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor { required_limits: least.using_resolution(adapter.limits()), ..Default::default() }).await.map_err(|e| e.to_string())?;
+        // (a window asks the card itself how long it took: see `Clock`)
+        let required_features = if cfg!(target_arch = "wasm32") { adapter.features() & wgpu::Features::TIMESTAMP_QUERY } else { wgpu::Features::empty() };
+        let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor { required_features, required_limits: least.using_resolution(adapter.limits()), ..Default::default() }).await.map_err(|e| e.to_string())?;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()) });
         let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
         let screen_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -177,6 +243,10 @@ impl Gpu {
             told_when_done: info.backend == wgpu::Backend::BrowserWebGpu,
             #[cfg(target_arch = "wasm32")]
             asked: None,
+            #[cfg(target_arch = "wasm32")]
+            clock: device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| Clock::new(&device)),
+            #[cfg(target_arch = "wasm32")]
+            trip: f64::INFINITY,
             white: Gpu::texture(&device, &queue, &layout, &how, &Picture { width: 1, height: 1, pixels: vec![255; 4] }, false),
             name: format!("{} ({})", info.name, info.backend),
             format, device, queue, pipeline, alone, covers: vec![], layout, how, screens, rooms, meshes: Default::default(), screen_layout, areas, told: false, side: None, pictures: vec![], words: vec![], smooth: None,
@@ -329,7 +399,13 @@ impl Gpu {
         }
         #[cfg(target_arch = "wasm32")]
         if let Some(ms) = self.asked.as_ref().and_then(|a| a.0.get().copied()) {
-            self.areas.programs.took(self.asked.take().unwrap().1, ms);
+            // the answer of a card that did nothing takes some milliseconds too: the shortest way there and back so far
+            self.trip = self.trip.min(ms);
+            let ms = match &self.clock { Some(c) => c.read(&self.queue), None => Some((ms - self.trip).max(0.1)) };
+            let did = self.asked.take().unwrap().1;
+            if let Some(ms) = ms {
+                self.areas.programs.took(did, ms);
+            }
         }
         let mut e = self.device.create_command_encoder(&Default::default());
         // areas with nothing between them
@@ -338,6 +414,12 @@ impl Gpu {
             let Paint::Area(i) = paint else { open = false; continue };
             if !std::mem::replace(&mut open, true) { runs.push(vec![]) }
             runs.last_mut().unwrap().push(sheet.areas[i].clone());
+        }
+        #[cfg(target_arch = "wasm32")]
+        let timed = self.asked.is_none() && !runs.is_empty();
+        #[cfg(target_arch = "wasm32")]
+        if let Some(c) = self.clock.as_ref().filter(|_| timed) {
+            c.begin(&mut e);
         }
         self.areas.prepare(&self.queue, &mut e, &runs, sheet.scale as f32, sheet.inverted, left as f32, [graph as f32, high as f32]);
         self.cover(&mut e, &sheet.covers);
@@ -414,6 +496,10 @@ impl Gpu {
             pass.draw_indexed(0..s.indices.len() as u32, 0, 0..1);
         }
         drop(pass);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(c) = self.clock.as_ref().filter(|_| timed && self.areas.did > 0.0) {
+            c.end(&mut e);
+        }
         self.queue.submit([e.finish()]);
         let sent = Some((web_time::Instant::now(), self.areas.did)).filter(|s| s.1 > 0.0 && !self.areas.at_once);
         // A page is told when the card is done. Elsewhere one has to ask, and by the time of the next picture the answer says nothing.
@@ -423,7 +509,11 @@ impl Gpu {
             // one at a time: those behind it would wait for it too
             if self.asked.is_none() {
                 self.asked = Some((took.clone(), did));
-                self.queue.on_submitted_work_done(move || { let _ = took.set(start.elapsed().as_secs_f64() * 1e3); });
+                let done = move || { let _ = took.set(start.elapsed().as_secs_f64() * 1e3); };
+                match &self.clock {
+                    Some(c) => c.back.map_async(wgpu::MapMode::Read, .., move |_| done()),
+                    None => self.queue.on_submitted_work_done(done),
+                }
             }
         }
         #[cfg(not(target_arch = "wasm32"))]

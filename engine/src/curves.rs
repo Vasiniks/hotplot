@@ -511,7 +511,7 @@ impl Graph {
             Task::Lines { line, many, out, ask: Some(ask), .. } if !plane => {
                 while out.len() < *many && !e.stopped {
                     let k = out.len();
-                    let lines = line.followed(&mut |xs, out| out.extend(xs.iter().map(|&x| e.value(&mut ask.known, &[x], k, 0))));
+                    let lines = line.followed([false; 2], &mut |xs, out| out.extend(xs.iter().map(|&x| e.value(&mut ask.known, &[x], k, 0))));
                     if !e.stopped {
                         out.push(line.drawn(k, lines));
                     }
@@ -815,13 +815,14 @@ impl Task {
     }
     /// the tiles that are there already
     fn so_far(self) -> Option<Kept> {
-        match self { Task::Planes { kept, .. } => Some(kept), _ => None }
+        match self { Task::Planes { kept, .. } => Some(kept), Task::Lines { maker, .. } => maker.filter(|m| m.plans.iter().any(|p| p.keeps())).map(|m| Kept { of: Some(m), ..Kept::default() }), _ => None }
     }
     /// what came out
     pub fn done(self) -> (Arc<Vec<Drawn>>, Option<Kept>) {
         match self {
             Task::Ready(d) => (d, None),
-            Task::Lines { out, .. } => (Arc::new(out), None),
+            // what its formula has given is known the next time
+            Task::Lines { out, maker, .. } => (Arc::new(out), maker.filter(|m| m.plans.iter().any(|p| p.keeps())).map(|m| Kept { of: Some(m), ..Kept::default() })),
             Task::Planes { mut kept, many, all, range, open, .. } => {
                 let one = (all.len() / many.max(1)).max(1);
                 let out = crate::crew::all(many, |k| {
@@ -856,7 +857,7 @@ impl Line {
     fn of(&self, plan: &Plan, k: usize) -> Drawn {
         let (work, wide) = (plan.flat.work(), plan.flat.outs.len());
         let mut desk = plan.desk();
-        self.drawn(k, self.followed(&mut |xs, out| {
+        self.drawn(k, self.followed([plan.keeps(), plan.flat.rough], &mut |xs, out| {
             let ks = vec![k as f64; xs.len()];
             let mut values = vec![];
             if (xs.len() as f64) * work < 100_000.0 {
@@ -879,7 +880,7 @@ impl Line {
         let part = in_a_part(plan);
         let (mut desk, wide) = (plan.desk(), plan.flat.outs.len());
         let (mut at, mut new, mut stopped, mut values) = (0, false, false, vec![]);
-        let lines = self.followed(&mut |xs, out| for xs in xs.chunks(part) {
+        let lines = self.followed([plan.keeps(), plan.flat.rough], &mut |xs, out| for xs in xs.chunks(part) {
             if at + xs.len() > said.len() {
                 // something new every time, or it would never end
                 stopped |= new && late();
@@ -922,7 +923,8 @@ impl Line {
         d
     }
     /// `f`: the values for many x: a number or a point; a number's second part is nothing if it is real
-    fn followed(&self, f: &mut dyn FnMut(&[f64], &mut Vec<P>)) -> Vec<Vec<P>> {
+    /// `fixed`: what is known of the last picture is worth using again, so the places lie still on the paper; `rough`: there are integrals in it
+    fn followed(&self, [fixed, rough]: [bool; 2], f: &mut dyn FnMut(&[f64], &mut Vec<P>)) -> Vec<Vec<P>> {
         let log = self.screen.log;
         let mut to = self.to;
         let mut steps = self.steps;
@@ -953,10 +955,25 @@ impl Line {
             }));
         };
         let mut steps = steps.clamp(16.0, 20_000.0) as usize;
-        if matches!(self.shape, Shape::Up | Shape::Across) && hasty(&mut places, self.from, to, steps, &self.screen) {
+        let plain = matches!(self.shape, Shape::Up | Shape::Across);
+        let axis = (self.shape == Shape::Across) as usize;
+        // a power of two, from 2 to 4 pixels: its multiples are exact, and closer up the places of now are among those of then
+        let mut one = (4.0 / self.screen.unit[axis]).log2().floor().exp2();
+        if fixed && plain && one > 0.0 && (to - self.from) / one > 64.0 && self.from.abs().max(to.abs()) / one < 1e8 {
+            let within = |one: f64, by: i64| ((self.from / one / by as f64).ceil() as i64..=(to / one / by as f64).floor() as i64).map(move |j| (j * by) as f64 * one);
+            if hasty(&mut places, &within(one, 64).filter(|x| x + one <= to).collect::<Vec<_>>(), one, &self.screen) {
+                one /= 16.0;
+            }
+            let mut at = vec![self.from];
+            at.extend(within(one, 1).filter(|x| *x > self.from && *x < to));
+            at.push(to);
+            return follow(&mut places, at, &self.screen, self.whole, rough);
+        }
+        let one = (to - self.from) / steps as f64;
+        if plain && hasty(&mut places, &(0..12).map(|k| self.from + one * (steps * (2 * k + 1) / 24) as f64).collect::<Vec<_>>(), one, &self.screen) {
             steps *= 13;
         }
-        follow(&mut places, self.from, to, steps, &self.screen, self.whole)
+        follow(&mut places, evenly(self.from, to, steps), &self.screen, self.whole, rough)
     }
 }
 
@@ -978,7 +995,7 @@ impl Graph {
         let mut out: Vec<P> = vec![];
         for e in ends.windows(2).filter(|e| e[1] > e[0]) {
             let steps = ((e[1] - e[0]) * screen.unit[0] / 3.0).clamp(4.0, 20_000.0) as usize;
-            for piece in follow(&mut |xs, out| out.extend(xs.iter().map(|&x| Some([x, f(x)]).filter(|p| p[1].is_finite()))), e[0], e[1], steps, &screen, true) {
+            for piece in follow(&mut |xs, out| out.extend(xs.iter().map(|&x| Some([x, f(x)]).filter(|p| p[1].is_finite()))), evenly(e[0], e[1], steps), &screen, true, false) {
                 match out.last() {
                     Some(l) if *l == piece[0] => out.extend(&piece[1..]),
                     Some(_) => { out.push([f64::NAN; 2]); out.extend(piece) }
@@ -1030,9 +1047,9 @@ impl Screen {
 }
 
 /// Whether the line goes up and down within the steps, so that places as far apart as these see nothing of it (y=\sin(500x)).
-fn hasty(f: Places, from: f64, to: f64, steps: usize, s: &Screen) -> bool {
-    let one = (to - from) / steps as f64;
-    let at: Vec<f64> = (0..12).flat_map(|k| [0.0, 0.381, 0.823, 1.0].map(|part| from + one * (steps * (2 * k + 1) / 24) as f64 + one * part)).collect();
+/// `at`: some of the steps, by where they begin; `one`: how long a step is
+fn hasty(f: Places, at: &[f64], one: f64, s: &Screen) -> bool {
+    let at: Vec<f64> = at.iter().flat_map(|x| [0.0, 0.381, 0.823, 1.0].map(|part| x + one * part)).collect();
     let mut p = vec![];
     f(&at, &mut p);
     p.chunks(4).any(|p| {
@@ -1047,14 +1064,19 @@ fn hasty(f: Places, from: f64, to: f64, steps: usize, s: &Screen) -> bool {
 /// where the line is for each of many x
 type Places<'a> = &'a mut dyn FnMut(&[f64], &mut Vec<Option<P>>);
 
+fn evenly(from: f64, to: f64, steps: usize) -> Vec<f64> {
+    (0..=steps).map(|k| if k == steps { to } else { from + (to - from) * k as f64 / steps as f64 }).collect()
+}
 /// The pieces of a line: as many places as it takes to be right to a quarter of a pixel, broken where it jumps or isn't there; `whole`: also what
-/// is out of sight. All parts are halved together, so that many places are asked for at once.
-fn follow(f: Places, from: f64, to: f64, steps: usize, s: &Screen, whole: bool) -> Vec<Vec<P>> {
+/// is out of sight. All parts are halved together, so that many places are asked for at once. `rough`: nothing is looked for in the middle of where
+/// it isn't there: nowhere does an integral take as long.
+fn follow(f: Places, at: Vec<f64>, s: &Screen, whole: bool, rough: bool) -> Vec<Vec<P>> {
     type Part = (f64, Option<P>, f64, Option<P>);
-    let at: Vec<f64> = (0..=steps).map(|k| if k == steps { to } else { from + (to - from) * k as f64 / steps as f64 }).collect();
+    let steps = at.len() - 1;
     let mut p = vec![];
     f(&at, &mut p);
-    let mut parts: Vec<Part> = (0..steps).map(|k| (at[k], p[k], at[k + 1], p[k + 1])).collect();
+    let there = |k: usize| p[k.saturating_sub(1)..(k + 3).min(steps + 1)].iter().any(|p| p.is_some());
+    let mut parts: Vec<Part> = (0..steps).filter(|&k| !rough || there(k)).map(|k| (at[k], p[k], at[k + 1], p[k + 1])).collect();
     // a line of random numbers is never right: it ends all the same
     let mut left = 100_000;
     // the parts that are right, by where they begin

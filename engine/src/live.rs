@@ -17,6 +17,8 @@ const AT_ONCE: f64 = 3.0;
 /// milliseconds in one picture for what can't be done beside it, while the paper moves and while it stands still
 const PART: f64 = 3.0;
 const PART_STILL: f64 = 12.0;
+/// ... which begins as soon as nobody would feel it
+const SOON: Duration = Duration::from_millis(40);
 /// when nothing is there for so long, a coarse picture is made first
 const PATIENCE: Duration = Duration::from_millis(120);
 /// the paper stands still
@@ -74,9 +76,13 @@ struct Made {
 impl Made {
     /// The paper has only been moved, and not so far that its edge comes near: this one can be shown moved. `scale`: pixels of the screen for one of the graph.
     fn holds(&self, v: &View, scale: f64) -> bool {
-        let (m, near) = (&self.view, |a: f64, b: f64| (a - b).abs() <= 1e-9 * b.abs());
-        self.mesh.is_some() && m.log == v.log && near(m.unit, v.unit) && near(m.unit_y, v.unit_y) && ((m.left - v.left) * v.unit).abs().max(((m.top - v.top) * v.unit_y).abs()) <= self.more * scale / 2.0
+        self.mesh.is_some() && covers(&self.view, self.more, v, scale)
     }
+}
+/// what was worked out for a view, and so much more on each side, is right for this one too
+fn covers(m: &View, more: f64, v: &View, scale: f64) -> bool {
+    let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * b.abs();
+    m.log == v.log && near(m.unit, v.unit) && near(m.unit_y, v.unit_y) && ((m.left - v.left) * v.unit).abs().max(((m.top - v.top) * v.unit_y).abs()) <= more * scale / 2.0
 }
 
 #[derive(Default)]
@@ -101,6 +107,8 @@ pub struct Item {
     looked: bool,
     /// the paper as it was in the last picture, and when it moved
     at: Option<(View, Instant)>,
+    /// pixels of the screen for one of the graph
+    scale: f64,
     pub seen: u64,
     /// what the card draws of it itself
     pub card: Option<Card>,
@@ -120,6 +128,8 @@ pub struct Card {
     pub numbers: Vec<Numbers>,
     pub sights: Vec<[f64; 4]>,
     pub loose: bool,
+    /// more of it is worked out than can be seen
+    pub wide: bool,
     /// the paper as it was in the last picture, and when it moved
     pub at: Option<(View, Instant)>,
     /// a program is still being made
@@ -135,18 +145,22 @@ pub struct Card {
 }
 impl Default for Card {
     fn default() -> Card {
-        Card { steps: None, programs: vec![], grid: Grid::default(), areas: vec![], wrong: vec![], part: None, numbers: vec![], sights: vec![], loose: false, at: None, waits: false, unsure: false, draws: false, rough: false, since: Instant::now(), known: false }
+        Card { steps: None, programs: vec![], grid: Grid::default(), areas: vec![], wrong: vec![], part: None, numbers: vec![], sights: vec![], loose: false, wide: false, at: None, waits: false, unsure: false, draws: false, rough: false, since: Instant::now(), known: false }
     }
 }
 
 impl Item {
+    /// what is there was made for a paper that moves, and doesn't reach over the one that is seen now
+    fn coarse(&self) -> bool {
+        self.made.as_ref().is_some_and(|m| m.more > 0.0 && !self.at.as_ref().is_some_and(|a| m.holds(&a.0, self.scale)))
+    }
     /// the last picture isn't what it should be
     pub fn behind(&self) -> bool {
-        match &self.card { Some(c) if c.draws => c.rough, Some(c) if c.waits => true, _ => self.busy() || self.made.as_ref().is_some_and(|m| m.more > 0.0) }
+        match &self.card { Some(c) if c.draws => c.rough, Some(c) if c.waits => true, _ => self.busy() || self.coarse() }
     }
     /// the processor's picture is there, for this view, and nothing has changed since
     pub fn is_whole(&self, g: &mut Graph, view: &View, style: &Option<Style>) -> bool {
-        !self.busy() && self.made.as_ref().is_some_and(|m| m.mesh.is_some() && m.view == *view && m.more == 0.0 && m.style == *style && !g.changed(&m.used, m.built))
+        !self.busy() && self.made.as_ref().is_some_and(|m| (m.mesh.is_some() && m.view == *view || m.holds(view, view.width / g.size.0)) && m.style == *style && !g.changed(&m.used, m.built))
     }
     /// Its areas for this picture. `rough`: only until the processor has drawn it, as `look` says.
     #[allow(clippy::too_many_arguments)]
@@ -197,7 +211,7 @@ impl Item {
             return (!c.known).then(|| STILL.saturating_sub(c.since.elapsed()));
         }
         let since = self.at.as_ref()?.1.elapsed();
-        self.made.as_ref().filter(|m| m.more > 0.0 && !self.busy()).map(|_| STILL.saturating_sub(since))
+        Some(()).filter(|_| self.coarse() && !self.busy()).map(|_| STILL.saturating_sub(since))
     }
     /// there is something new
     pub fn arrived(&mut self) -> bool {
@@ -240,7 +254,7 @@ impl Item {
         // it is of another graph, or of other values
         let (here, start) = (g.busy.contains(&i), Instant::now());
         let changed = here && (g.changed(&j.used, j.built) || g.changed(j.task.reads(), j.built));
-        let ms = if self.at.as_ref().is_some_and(|a| a.1.elapsed() < STILL) { PART.min(*left) } else { PART_STILL };
+        let ms = if self.at.as_ref().is_some_and(|a| a.1.elapsed() < SOON) { PART.min(*left) } else { PART_STILL };
         let until = (!self.hurried).then(|| start + Duration::from_secs_f64(ms.max(0.0) / 1e3));
         let done = if here && !changed { g.answer(i, &mut j.task, until, &mut j.used) } else { None };
         *left -= start.elapsed().as_secs_f64() * 1e3;
@@ -284,7 +298,7 @@ impl Item {
             return false;
         }
         let start = Instant::now();
-        let part = if self.at.as_ref().is_some_and(|a| a.1.elapsed() < STILL) { PART } else { PART_STILL };
+        let part = if self.at.as_ref().is_some_and(|a| a.1.elapsed() < SOON) { PART } else { PART_STILL };
         let until = Some(start + Duration::from_secs_f64(part.min(*left).max(0.0) / 1e3));
         let done = g.answer(i, &mut j.task, until, &mut j.used);
         if done == Some(true) && j.go(until) {
@@ -341,7 +355,7 @@ impl Item {
     fn further(&mut self, g: &mut Graph, i: usize, left: &mut f64) {
         if let Some(mut j) = self.running.take() {
             let start = Instant::now();
-            let part = if self.at.as_ref().is_some_and(|a| a.1.elapsed() < STILL) { PART } else { PART_STILL };
+            let part = if self.at.as_ref().is_some_and(|a| a.1.elapsed() < SOON) { PART } else { PART_STILL };
             if *left > 0.0 && j.go(Some(start + Duration::from_secs_f64(part.min(*left) / 1e3))) { self.take_back(g, i, j) } else { self.running = Some(j) }
             *left -= start.elapsed().as_secs_f64() * 1e3;
         }
@@ -366,7 +380,9 @@ impl Item {
             self.take_back(g, i, j);
         }
         // The paper stands still, and what is being worked out is for another place: nobody waits for that anymore. (A thread goes on to its end.)
-        let old = |j: &mut Box<Job>| j.view != view || j.more > 0.0;
+        let scale = view.width / g.size.0;
+        self.scale = scale;
+        let old = |j: &mut Box<Job>| j.view != view && !covers(&j.view, j.more, &view, scale);
         if self.at.as_ref().unwrap().1.elapsed() >= STILL {
             #[cfg(target_arch = "wasm32")]
             let gone = self.running.take_if(old).is_some();
@@ -383,9 +399,9 @@ impl Item {
             self.ask(g, i, left);
         }
         let moving = self.at.as_ref().unwrap().1.elapsed() < STILL;
-        let enough = moving && !g.items[i].hidden && g.items[i].curve.is_some() && self.made.as_ref().is_some_and(|m| m.holds(&view, view.width / g.size.0) && !g.changed(&m.used, m.built) && m.style.as_ref().is_some_and(|s| style(g, s.each.len()).as_ref() == Some(s)));
+        let enough = (moving || self.made.as_ref().is_some_and(|m| m.more > 0.0)) && !g.items[i].hidden && g.items[i].curve.is_some() && self.made.as_ref().is_some_and(|m| m.holds(&view, view.width / g.size.0) && !g.changed(&m.used, m.built) && m.style.as_ref().is_some_and(|s| style(g, s.each.len()).as_ref() == Some(s)));
         if self.running.is_none() && self.asking.is_none() && !enough {
-            let rough = self.made.as_ref().is_some_and(|m| m.more > 0.0) && self.at.as_ref().unwrap().1.elapsed() >= STILL;
+            let rough = self.coarse() && self.at.as_ref().unwrap().1.elapsed() >= STILL;
             if rough {
                 g.shown[i] = None;
             }

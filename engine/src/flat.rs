@@ -15,6 +15,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod more;
+mod split;
 
 /// a step, by its number; also what it gives
 pub type Ref = u32;
@@ -1497,6 +1498,8 @@ pub struct Plan {
     at: Vec<u32>,
     lanes: usize,
     ends: Vec<usize>,
+    /// the same in parts, where that is less
+    split: Option<Arc<split::Split>>,
 }
 /// what one thread writes into
 pub struct Desk {
@@ -1506,10 +1509,20 @@ pub struct Desk {
     /// steps done, each for WIDE places, and after how many it gives up: then everything is undefined
     pub did: f64,
     pub most: f64,
+    /// for what is left when parts were worked out before
+    rest: Option<Box<Desk>>,
 }
 
 impl Plan {
     pub fn new(flat: Flat) -> Plan {
+        let split = split::Split::of(&flat).map(Arc::new);
+        Plan { split, ..Plan::whole(flat) }
+    }
+    /// what it gave for an x is known afterwards
+    pub fn keeps(&self) -> bool {
+        self.split.is_some()
+    }
+    fn whole(flat: Flat) -> Plan {
         let n = flat.ops.len();
         // the last step that reads each, counting that a loop comes round again
         let (mut last, mut open, mut begins, mut ends) = (vec![0usize; n], vec![], vec![0; flat.loops.len()], vec![0; flat.loops.len()]);
@@ -1575,14 +1588,14 @@ impl Plan {
                 lanes += 1;
             }
         }
-        Plan { at, lanes: lanes as usize, ends, flat }
+        Plan { at, lanes: lanes as usize, ends, flat, split: None }
     }
     /// for the same formula with other numbers most of it stays
     pub fn with(self: &Arc<Plan>, flat: Flat) -> Arc<Plan> {
         if self.flat.same(&flat) {
             return self.clone();
         }
-        Arc::new(if self.flat.alike(&flat) { Plan { flat, at: self.at.clone(), ends: self.ends.clone(), lanes: self.lanes } } else { Plan::new(flat) })
+        Arc::new(if self.flat.alike(&flat) { Plan { split: split::Split::of(&flat).map(Arc::new), flat, at: self.at.clone(), ends: self.ends.clone(), lanes: self.lanes } } else { Plan::new(flat) })
     }
     pub fn desk(&self) -> Desk {
         let mut lanes = vec![[0.0; WIDE]; self.lanes.max(1)];
@@ -1593,7 +1606,7 @@ impl Plan {
                 _ => {}
             }
         }
-        Desk { lanes, rounds: vec![], did: 0.0, most: f64::INFINITY }
+        Desk { lanes, rounds: vec![], did: 0.0, most: f64::INFINITY, rest: None }
     }
     /// The values for up to WIDE places: `give` gets each output's number and its lane.
     pub fn run(&self, d: &mut Desk, vars: &[&[f64]], give: impl FnMut(usize, &[f64])) {
@@ -1789,6 +1802,9 @@ impl Plan {
     }
     /// ... for any number of places, all values of a place beside each other
     pub fn all(&self, d: &mut Desk, vars: &[&[f64]], out: &mut Vec<f64>) {
+        if let Some(s) = &self.split {
+            return s.all(d, vars, out);
+        }
         let (n, wide) = (vars[0].len(), self.flat.outs.len());
         let from = out.len();
         out.resize(from + n * wide, 0.0);
@@ -2102,6 +2118,30 @@ mod tests {
                 if !(a.is_nan() && b.is_nan() || (a - b).abs() <= 1e-6 * a.abs().max(1.0)) { bad.push((*p, a, *b)); }
             }
             assert!(bad.len() <= most, "{line}: {} differ, such as {:?}", bad.len(), &bad[..bad.len().min(4)]);
+        }
+    }
+    /// what hangs on x or on y alone is worked out once for each of them, and gives the same to the last bit
+    #[test]
+    fn parts_are_the_same() {
+        for (line, split) in [("\\int_{1}^{x}\\frac{1}{t}dt>y", true), ("\\sum_{n=1}^{200}\\sin(nx)/n+\\sum_{n=1}^{100}\\cos(ny)/n>xy/9", true), ("\\sum_{n=1}^{90}\\sin(nx)\\cdot y^{n}>\\sum_{k=1}^{99}\\cos(ky)", true),
+            ("\\int_{0}^{y}\\sin(t^{2})dt\\cdot\\sum_{n=1}^{40}\\sin(nx+y\\sum_{k=1}^{50}\\cos(kx))>0.1", true), ("\\sum_{n=1}^{200}\\sin(nx+y)>0", false), ("x^{2}+y^{2}<9", false)] {
+            let mut g = graph(&[line]);
+            let c = g.items[0].curve.clone().unwrap_or_else(|| panic!("{line}: {:?}", g.says(0).error));
+            let (code, _) = g.instance(c.parts[0].0, &g.defs[c.parts[0].0 as usize].params.clone().unwrap(), &[Ty::Num; 2], &[]).unwrap_or_else(|e| panic!("{}", e.text));
+            let code = g.codes[code as usize].clone();
+            g.begin_reading();
+            let plan = Plan::new(g.flat(&[code], 2).unwrap_or_else(|| panic!("{line} was refused")));
+            assert_eq!(plan.split.is_some(), split, "{line}");
+            let (x, y): (Vec<f64>, Vec<f64>) = (0..900).map(|k| ((k % 30) as f64 * 0.37 - 5.0, (k / 30) as f64 * 0.41 - 6.0)).unzip();
+            let whole = Plan::whole(plan.flat.clone());
+            let (mut a, mut b) = (vec![], vec![]);
+            // twice: the second time all of it is known
+            for _ in 0..2 {
+                (a, b) = (vec![], vec![]);
+                plan.all(&mut plan.desk(), &[&x, &y], &mut a);
+                whole.all(&mut whole.desk(), &[&x, &y], &mut b);
+                assert!(a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan()), "{line}");
+            }
         }
     }
     /// what can't be flat is said to be so, and other values aren't disturbed
