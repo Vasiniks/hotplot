@@ -15,8 +15,10 @@ pub const MORE: f64 = 128.0;
 /// what is ready in so many milliseconds is worked out at once
 const AT_ONCE: f64 = 3.0;
 /// milliseconds in one picture for what can't be done beside it, while the paper moves and while it stands still
-const PART: f64 = 6.0;
+const PART: f64 = 3.0;
 const PART_STILL: f64 = 12.0;
+/// when nothing is there for so long, a coarse picture is made first
+const PATIENCE: Duration = Duration::from_millis(120);
 /// the paper stands still
 pub const STILL: Duration = Duration::from_millis(100);
 
@@ -93,6 +95,10 @@ pub struct Item {
     large: Option<View>,
     /// how many milliseconds it took the last time
     took: Option<f64>,
+    /// since when something is worked out, a coarse picture for as long as that takes, and whether there was one already
+    since: Option<Instant>,
+    first: Option<Box<Job>>,
+    looked: bool,
     /// the paper as it was in the last picture, and when it moved
     at: Option<(View, Instant)>,
     pub seen: u64,
@@ -248,6 +254,51 @@ impl Item {
             }
         }
     }
+    /// What takes long and has nothing to show gets a coarse picture first. True: that is what the time of this picture went into.
+    fn look_first(&mut self, g: &mut Graph, i: usize, view: View, left: &mut f64) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        let own = self.asking.as_ref().or(self.running.as_ref());
+        #[cfg(not(target_arch = "wasm32"))]
+        let own = self.asking.as_ref();
+        let Some(j) = own.filter(|_| g.busy.contains(&i) && !self.card.as_ref().is_some_and(|c| c.draws)) else {
+            (self.since, self.first, self.looked) = (None, None, false);
+            return false;
+        };
+        let since = *self.since.get_or_insert_with(Instant::now);
+        if self.first.is_none() {
+            // is there a picture that shows about the same?
+            let (style, near) = (j.style.clone(), |a: f64, b: f64, most: f64| (a - b).abs() < most);
+            let fits = |m: &Made| m.mesh.is_some() && m.view.log == view.log && (0.4..2.5).contains(&(m.view.unit / view.unit)) && near(m.view.left, view.left, view.width / view.unit / 3.0)
+                && near(m.view.top, view.top, view.height / view.unit_y / 3.0) && !g.changed(&m.used, m.built);
+            if self.looked || since.elapsed() < PATIENCE || self.made.as_ref().is_some_and(fits) {
+                return false;
+            }
+            self.looked = true;
+            let (card, built) = (j.card.clone(), g.now);
+            let Some((task, used)) = g.coarsely(i) else { return false };
+            self.first = Some(Box::new(Job { card, task, kept: None, drawn: Arc::default(), style, mesh: None, paper: (g.viewport, g.size), view, more: 0.0, built, used, took: 0.0, over: false, on_card: false }));
+        }
+        let mut j = self.first.take().unwrap();
+        if g.changed(&j.used, j.built) {
+            self.looked = false;
+            return false;
+        }
+        let start = Instant::now();
+        let part = if self.at.as_ref().is_some_and(|a| a.1.elapsed() < STILL) { PART } else { PART_STILL };
+        let until = Some(start + Duration::from_secs_f64(part.min(*left).max(0.0) / 1e3));
+        let done = g.answer(i, &mut j.task, until, &mut j.used);
+        if done == Some(true) && j.go(until) {
+            if j.mesh.is_some() {
+                self.made = Some(Made { mesh: j.mesh, style: j.style, view: j.view, more: 0.0, built: j.built, used: j.used });
+            } else {
+                g.drawn.entry(i).or_insert(j.drawn);
+            }
+        } else if done.is_some() {
+            self.first = Some(j);
+        }
+        *left -= start.elapsed().as_secs_f64() * 1e3;
+        true
+    }
     fn begin(&mut self, g: &mut Graph, i: usize, mut j: Box<Job>, left: &mut f64) {
         j.on_card = self.card.as_ref().is_some_and(|c| c.draws);
         if j.on_card && j.style.is_none() {
@@ -313,9 +364,11 @@ impl Item {
         if let Some(j) = self.back.take() {
             self.take_back(g, i, j);
         }
-        #[cfg(target_arch = "wasm32")]
-        self.further(g, i, left);
-        self.ask(g, i, left);
+        if !self.look_first(g, i, view, left) {
+            #[cfg(target_arch = "wasm32")]
+            self.further(g, i, left);
+            self.ask(g, i, left);
+        }
         let moving = self.at.as_ref().unwrap().1.elapsed() < STILL;
         let enough = moving && !g.items[i].hidden && g.items[i].curve.is_some() && self.made.as_ref().is_some_and(|m| m.holds(&view, view.width / g.size.0) && !g.changed(&m.used, m.built) && m.style.as_ref().is_some_and(|s| style(g, s.each.len()).as_ref() == Some(s)));
         if self.running.is_none() && self.asking.is_none() && !enough {

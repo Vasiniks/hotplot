@@ -20,7 +20,7 @@ pub const MOST: usize = 64;
 const KEPT: u64 = ROOM / 2;
 /// Steps of formulas that the card may do for one picture while an older one can be shown instead: to begin with, and at the least and the most.
 /// How long the card takes for them says what it is from then on.
-const BUDGET: [u64; 3] = [200_000_000, 100_000_000, 40_000_000_000];
+const BUDGET: [u64; 3] = [200_000_000, 20_000_000, 40_000_000_000];
 /// milliseconds that telling the card what to do may take in one picture: with many areas that is more than the work itself
 const ORDERS: f64 = 2.0;
 /// pixels of new images in one picture: the card has to find and empty the room for them
@@ -28,9 +28,9 @@ const NEW: f64 = 4e6;
 /// share of the paper's width or height
 const STRIP: f64 = 0.05;
 /// a pixel of a coarse picture is so many wide and high: the first of these that is little enough work
-const COARSE: [i32; 4] = [4, 8, 16, 32];
+const COARSE: [i32; 6] = [4, 8, 16, 32, 64, 128];
 /// so much more may be done for a picture while nothing moves
-const EAGER: f64 = 2.5;
+const EAGER: f64 = 5.0;
 /// numbers in a row of their texture
 const ROW: usize = 1024;
 
@@ -190,7 +190,7 @@ impl Programs {
         }
         // (more is done for one while nothing moves)
         let ms = ms * (b / work).min(1.0);
-        let b = if ms < 1.5 { b * 1.6 } else if ms < 3.0 { b * 1.25 } else if ms > 4.5 { b * 0.7 } else { b };
+        let b = if ms < 1.2 { b * 1.6 } else if ms < 2.4 { b * 1.25 } else if ms > 7.0 { b * 0.5 } else if ms > 3.5 { b * 0.7 } else { b };
         self.budget.store((b as u64).clamp(BUDGET[1], BUDGET[2]), Ordering::Relaxed);
     }
     /// everything that is needed for any area is there; None: not yet
@@ -685,7 +685,7 @@ impl Slots {
     fn coarsely(&mut self, common: &Common, queue: &wgpu::Queue, e: &mut wgpu::CommandEncoder, run: &[Arc<Area>], scale: f32, inverted: bool, seen: [f32; 2]) -> Image {
         let all: f64 = run.iter().map(|a| a.cost(scale as f64)).sum();
         let most = if self.at_once { f64::INFINITY } else { self.programs.budget() };
-        let every = COARSE.into_iter().find(|c| all / (c * c) as f64 <= most).unwrap_or(COARSE[3]);
+        let every = COARSE.into_iter().find(|c| all / (c * c) as f64 <= most).unwrap_or(COARSE[5]);
         // layers of one formula have the same numbers
         let mut areas: Vec<Arc<Area>> = vec![];
         for (k, a) in run.iter().enumerate() {

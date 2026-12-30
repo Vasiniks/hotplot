@@ -9,6 +9,7 @@ use std::fmt::Write;
 /// A formula that takes more steps than this for one place is left to the processor. (Long ones are drawn strip by strip, so that nothing waits for them:
 /// areas.rs.)
 pub const MOST_WORK: f64 = 300_000.0;
+/// so many steps are written for the card at most: with 9000 (a fractal of 1000 rounds) the compiler of Chrome brings the whole page down, 5400 still work
 const LONGEST: usize = 4000;
 /// an area is left to the processor if more than this share of the places would be wrong (`wrong`): only those near a border can be, so a few are many
 pub const MOST_WRONG: f64 = 0.02;

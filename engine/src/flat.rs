@@ -127,6 +127,8 @@ pub struct Flat {
 const MOST: usize = 200_000;
 const DEEPEST: usize = if cfg!(target_arch = "wasm32") { 120 } else { 400 };
 const ROUNDS: usize = 200_000;
+/// calls that follow one another without being inside each other
+const MOST_CALLS: usize = 10_000;
 const MOST_WAYS: usize = 400;
 /// the card goes through a loop whose end hangs on the place at most so many times; beyond that it says that it doesn't know
 pub const UNTIL: f64 = 10_000.0;
@@ -660,14 +662,14 @@ impl Walk<'_> {
                 if ty.is_list() {
                     return Ok(self.later(f, id));
                 }
+                if self.leads_on(&code, *a) || self.leads_on(&code, *b) {
+                    return self.followed(f, id);
+                }
                 let q = self.sure(&q)?;
                 let (a, b) = (self.value(f, *a)?, self.value(f, *b)?);
                 self.choose(q, &a, &b, ty)?
             }
-            Node::Call(code, args) => {
-                let args = args.iter().map(|&a| self.value(f, a)).collect::<R<Vec<V>>>()?;
-                self.call(*code, args)?
-            }
+            Node::Call(..) => self.followed(f, id)?,
             Node::MakePoint(a, b) => V::Pair(self.num(f, *a)?, self.num(f, *b)?),
             Node::X(p) => V::One(self.two(f, *p)?.0),
             Node::Y(p) => V::One(self.two(f, *p)?.1),
@@ -742,10 +744,82 @@ impl Walk<'_> {
         let (a, b) = (self.one(a)?, self.one(b)?);
         Ok(V::One(self.op(Op::Choose(q, a, b))?))
     }
-    fn call(&mut self, code: u32, args: Vec<V>) -> R<V> {
-        if self.deep >= DEEPEST {
-            return Err(Refused);
+    /// is this a call, or one after some conditions?
+    fn leads_on(&self, code: &Code, id: Id) -> bool {
+        match &code.nodes[id as usize] {
+            Node::Call(..) => true,
+            Node::If(_, a, b) if !code.tys[id as usize].is_list() => self.leads_on(code, *b) || self.leads_on(code, *a),
+            _ => false,
         }
+    }
+    /// A call, or conditions with one behind them. Where a function gives just what its next call gives, as most that repeat something do, that
+    /// goes on in a loop: in a page there is no room for hundreds of calls inside each other.
+    fn followed(&mut self, mut f: usize, mut id: Id) -> R<V> {
+        enum Then {
+            /// the other side of a condition: which it is
+            Choose(Ref, V, bool, Ty),
+            /// what this call gives is remembered
+            Gave(usize, u32),
+        }
+        let mut then = vec![];
+        let mut calls = 0;
+        let mut last = loop {
+            let code = self.frames[f].code.clone();
+            let ty = code.tys[id as usize];
+            match &code.nodes[id as usize] {
+                Node::If(q, a, b) if !ty.is_list() && self.moves(f, id) => {
+                    let q = self.test(f, *q)?;
+                    if let V::Known(k) = &q {
+                        let yes = |v: &Val| v.num().v() == 1.0;
+                        if k.of.iter().all(|v| yes(v) == yes(&k.of[0])) {
+                            id = if yes(&k.of[0]) { *a } else { *b };
+                            continue;
+                        }
+                    }
+                    let q = self.sure(&q)?;
+                    let first = !self.leads_on(&code, *b) && self.leads_on(&code, *a);
+                    let (now, on) = if first { (*b, *a) } else { (*a, *b) };
+                    let other = self.value(f, now)?;
+                    then.push(Then::Choose(q, other, first, ty));
+                    id = on;
+                }
+                Node::Call(c, args) if self.moves(f, id) => {
+                    let args = args.iter().map(|&a| self.value(f, a)).collect::<R<Vec<V>>>()?;
+                    let (to, again) = match self.enter(*c, args)? {
+                        Ok(v) => break v,
+                        Err(to) => to,
+                    };
+                    calls += 1;
+                    if calls > MOST_CALLS {
+                        return Err(Refused);
+                    }
+                    self.drew += self.frames[to].chance as u32;
+                    if again {
+                        then.push(Then::Gave(to, self.drew - self.frames[to].chance as u32));
+                    }
+                    (f, id) = (to, self.frames[to].code.root);
+                }
+                _ => {
+                    if self.deep >= DEEPEST {
+                        return Err(Refused);
+                    }
+                    self.deep += 1;
+                    let v = self.value(f, id);
+                    self.deep -= 1;
+                    break v?;
+                }
+            }
+        };
+        while let Some(t) = then.pop() {
+            match t {
+                Then::Choose(q, v, first, ty) => last = if first { self.choose(q, &last, &v, ty)? } else { self.choose(q, &v, &last, ty)? },
+                Then::Gave(f, drew) => if self.drew == drew { self.gave.insert(f, last.clone()); },
+            }
+        }
+        Ok(last)
+    }
+    /// what a call gives if it is known already, or the frame it runs in and whether to remember it
+    fn enter(&mut self, code: u32, args: Vec<V>) -> R<Result<V, (usize, bool)>> {
         // the same call again: what it worked out on the way is still there
         let mut key = Some(vec![]);
         for a in &args {
@@ -766,7 +840,7 @@ impl Walk<'_> {
         let again = key.is_some();
         let known = key.as_ref().and_then(|k| self.called.get(&(code, k.clone()))).copied();
         if let Some(v) = known.and_then(|f| self.gave.get(&f)).filter(|v| self.holds(v)) {
-            return Ok(v.clone());
+            return Ok(Ok(v.clone()));
         }
         let f = match known {
             Some(f) => f,
@@ -779,17 +853,7 @@ impl Walk<'_> {
                 f
             }
         };
-        self.drew += self.frames[f].chance as u32;
-        let drew = self.drew - self.frames[f].chance as u32;
-        self.deep += 1;
-        let root = self.frames[f].code.root;
-        let v = self.value(f, root);
-        self.deep -= 1;
-        let v = v?;
-        if again && self.drew == drew {
-            self.gave.insert(f, v.clone());
-        }
-        Ok(v)
+        Ok(Err((f, again)))
     }
 
     fn two_numbers(&mut self, f: usize, op: Bin, a: Id, b: Id) -> R<Ref> {
@@ -1774,6 +1838,18 @@ mod tests {
         }
         let looped = flat(&[f, "f(a,1)=a", "\\sum_{k=1}^{3}\\left|f((x+k,y),20)\\right|<9"]).ops.len();
         assert!(looped < 500, "{looped} steps in a loop");
+        // one call after the other needs no room for calls inside each other: in a page there is little (z-escape-deep was empty there)
+        let small = std::thread::Builder::new().stack_size(1 << 20);
+        let steps = small.spawn(|| {
+            let mut g = graph(&["g(u,v,a,b,n)=\\{u^2+v^2>4:n,n=0:0,g(u^2-v^2+a,2uv+b,a,b,n-1)\\}", "g(0,0,x,y,1000)>50"]);
+            let c = g.items[1].curve.clone().unwrap();
+            let params = g.defs[c.parts[0].0 as usize].params.clone().unwrap();
+            let (code, _) = g.instance(c.parts[0].0, &params, &vec![Ty::Num; params.len()], &[]).unwrap_or_else(|e| panic!("{}", e.text));
+            let code = g.codes[code as usize].clone();
+            g.begin_reading();
+            g.flat(&[code], params.len()).map(|f| f.ops.len())
+        }).unwrap().join().unwrap();
+        assert!(steps.is_some_and(|n| n < 12_000), "{steps:?}");
     }
 
     /// the flat form gives what the evaluator gives; the lines before the last are definitions
@@ -1781,6 +1857,9 @@ mod tests {
     fn flat_is_the_same() {
         let cases: &[&[&str]] = &[
             &["x^2+y^2<9"],
+            &["g(u,v,a,b,n)=\\{u^2+v^2>4:n,n=0:0,g(u^2-v^2+a,2uv+b,a,b,n-1)\\}", "g(0,0,x/5,y/5,30)>5"],
+            &["g(u,n)=\\{n>0:g(u^2/9-1,n-1),u\\}", "g(x,7)>y"],
+            &["g(u,n)=\\{n>0:\\{u>0:g(u-y,n-1),1-g(u+x,n-1)\\},u\\}", "g(x,5)>y"],
             &["\\operatorname{gcd}(x,y)<2"],
             &["\\operatorname{lcm}(3x,2y)>\\operatorname{gcd}(5x,12)"],
             &["c_{omplex}=1", "f(l)=[\\left|\\operatorname{real}(l[1]^{i+1})\\right|+i\\left|\\operatorname{imag}(l[1]^{i+1})\\right|+l[2],l[2]]", "\\left|f(f(f([0,x-yi])))[1]\\right|<2"],

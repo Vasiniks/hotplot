@@ -563,13 +563,56 @@ pub fn to_line(v: &View, lines: &[Vec<P>], at: P) -> Option<(f64, P)> {
     best
 }
 
-/// the curves of an item: all of them, or if there are too many pieces those around a pixel
+/// The curves of an item that the mouse can take hold of here. None where lines are everywhere: whoever presses there wants to move the paper, and
+/// there would be no place left to do it (\gcd(x,y)<2 seen as a whole).
 fn around(g: &mut Graph, i: usize, v: &View, at: P) -> Option<std::sync::Arc<Vec<crate::curves::Drawn>>> {
-    if g.large.contains(&i) {
-        return g.curves_at(i, v.under(at[0], at[1]), 24.0);
+    let all = if g.large.contains(&i) {
+        g.curves_at(i, v.under(at[0], at[1]), 64.0)?
+    } else {
+        g.show(i);
+        match g.shown[i].as_ref().map(|s| &s.what) { Some(What::Curves(all)) => all.clone(), _ => return None }
+    };
+    // (a function of x can always be taken hold of, as in Desmos, and each curve of a list is looked at alone)
+    let plane = g.items[i].curve.as_ref().is_some_and(|c| c.shape == Shape::Plane);
+    if plane && all.iter().any(|d| crowded(v, d, at)) {
+        return None;
     }
-    g.show(i);
-    match g.shown[i].as_ref().map(|s| &s.what) { Some(What::Curves(all)) => Some(all.clone()), _ => None }
+    Some(all)
+}
+/// is there so much line around a pixel, or so many small pieces, that every place is near one?
+fn crowded(v: &View, d: &crate::curves::Drawn, at: P) -> bool {
+    // half of a square; a line right through it counts 1
+    const HALF: f64 = 20.0;
+    const DENSE: f64 = 5.0;
+    // and half of a larger one for the pieces
+    const WIDE: f64 = 60.0;
+    const PIECES: usize = 6;
+    let (mut long, mut pieces) = (0.0, 0);
+    for l in &d.lines {
+        let there = |p: &P| { let q = v.pixel(*p); (q[0] - at[0]).abs() < WIDE && (q[1] - at[1]).abs() < WIDE };
+        pieces += l.iter().any(there) as usize;
+        let Some(first) = l.first() else { continue };
+        let mut a = v.pixel(*first);
+        for q in &l[1..] {
+            let b = v.pixel(*q);
+            // the part of it inside the square
+            let (mut from, mut to) = (0.0f64, 1.0f64);
+            for k in 0..2 {
+                let (d, low, high) = (b[k] - a[k], at[k] - HALF - a[k], at[k] + HALF - a[k]);
+                if d == 0.0 {
+                    if low > 0.0 || high < 0.0 { to = -1.0 }
+                } else {
+                    let (s, t) = (low / d, high / d);
+                    (from, to) = (from.max(s.min(t)), to.min(s.max(t)));
+                }
+            }
+            if to > from {
+                long += (to - from) * (b[0] - a[0]).hypot(b[1] - a[1]);
+            }
+            a = b;
+        }
+    }
+    pieces >= PIECES || long / (2.0 * HALF) >= DENSE
 }
 
 /// The curve a click chooses: the topmost whose line is really there, else the nearest. Polar and parametric ones can't be chosen.
@@ -792,6 +835,39 @@ mod tests {
         wrong.retain(|w| !["trace 7 ", "trace 8 ", "trace 12 ", "circle 3 "].iter().any(|k| w.starts_with(k)));
         wrong.iter().for_each(|w| eprintln!("{w}"));
         assert!(wrong.is_empty());
+    }
+    /// Whether a press takes hold of a line or of the paper: as Desmos did, on lines and where there are lines everywhere
+    #[test]
+    fn lines_or_paper() {
+        // half the height of the paper, the formula, and the places with whether the paper moved
+        type Case<'a> = (f64, &'a str, [([f64; 2], bool); 2]);
+        let near = |on: bool, off: bool| [([-6.0, 0.0], on), ([-3.0, 3.0], off)];
+        let far = |h: f64| [([-0.64 * h, 0.38 * h], true), ([0.064 * h, -0.24 * h], true)];
+        let cases: [Case; 13] = [
+            (10.0, r"x^{2}+y^{2}<36", near(false, true)),
+            (10.0, r"x^{2}+y^{2}=36", near(false, true)),
+            (10.0, r"x^{2}+y^{2}<36\left\{x<3\right\}", near(false, true)),
+            (10.0, r"y=x+6", near(false, false)),
+            (10.0, r"y>x+6", near(false, false)),
+            (10.0, r"r=6", near(true, true)),
+            (10.0, r"y=x+\left[-60...60\right]\cdot0.2", near(false, false)),
+            (10.0, r"x^{2}+y^{2}=\left[1...60\right]", near(false, false)),
+            (10.0, r"y=9\sin\left(40x\right)", near(false, false)),
+            (10.0, r"\sin\left(9x\right)=\cos\left(9y\right)", near(true, true)),
+            (60.0, r"\gcd\left(x,y\right)=3", far(60.0)),
+            (40.0, r"\gcd\left(x,y\right)<2", far(40.0)),
+            (100000.0, r"\gcd\left(x,y\right)<2", far(100000.0)),
+        ];
+        for (h, latex, places) in cases {
+            for (at, moves) in places {
+                let state = json!({ "graph": { "viewport": { "xmin": -1.6 * h, "xmax": 1.6 * h, "ymin": -h, "ymax": h } }, "expressions": { "list": [{ "type": "expression", "id": "1", "color": "#c74440", "latex": latex }] } });
+                let mut g = Graph::load(&state, (1600.0, 1000.0)).unwrap();
+                let at = View::new(&g, 1.0).pixel(at);
+                let mut hand = Hand::default();
+                hand.press(&mut g, at, false);
+                assert_eq!(matches!(hand.held, Held::Paper(..)), moves, "{latex} at {at:?}");
+            }
+        }
     }
     /// Pictures that are chosen, moved and stretched: what is written then, the chosen item, the cursor, the view, the frames and the handles
     #[test]

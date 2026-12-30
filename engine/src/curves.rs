@@ -233,19 +233,36 @@ impl Graph {
             self.slowly.extend(slow.map(|s| (i, s)));
         }
         let mut task = self.to_trace(i, &mut vec![], 0.0);
-        if let Some(t) = &mut task {
-            self.answer(i, t, None, &mut vec![]);
-        }
+        // the mouse never waits for it: what isn't there in time isn't there
+        let until = Some(web_time::Instant::now() + std::time::Duration::from_millis(10));
+        let answered = task.as_mut().is_none_or(|t| self.answer(i, t, until, &mut vec![]) == Some(true));
         (self.viewport, self.size) = (whole.0, whole.1);
         self.kept.remove(&i);
         self.kept.extend(whole.2.map(|k| (i, k)));
         let slow = self.slowly.remove(&i);
         self.slowly.extend(whole.3.map(|s| (i, s)));
-        let mut task = task?;
-        task.go(None);
+        let mut task = task.filter(|_| answered)?;
+        if !task.go(until) {
+            // the next time it goes on from there
+            self.close = task.so_far().map(|k| (i, k, slow));
+            return None;
+        }
         let (drawn, kept) = task.done();
         self.close = kept.map(|k| (i, k, slow));
         Some(drawn)
+    }
+    /// The same for a quarter of the pixels each way: a sixteenth of the work, for a first look. And what was read for it.
+    pub fn coarsely(&mut self, i: usize) -> Option<(Task, Vec<u32>)> {
+        let whole = (self.size, self.kept.remove(&i), self.slowly.remove(&i));
+        let mut used = vec![];
+        self.size = (whole.0.0 / 4.0, whole.0.1 / 4.0);
+        let task = self.to_trace(i, &mut used, 0.0);
+        self.size = whole.0;
+        self.kept.remove(&i);
+        self.kept.extend(whole.1.map(|k| (i, k)));
+        self.slowly.remove(&i);
+        self.slowly.extend(whole.2.map(|s| (i, s)));
+        Some((task?, used))
     }
     /// the functions of a curve and what they give; None if there is nothing to draw
     fn functions(&mut self, c: &Curve) -> Option<Vec<(Rc<Code>, Ty)>> {
@@ -795,6 +812,10 @@ impl Task {
                 missing.is_empty()
             }
         }
+    }
+    /// the tiles that are there already
+    fn so_far(self) -> Option<Kept> {
+        match self { Task::Planes { kept, .. } => Some(kept), _ => None }
     }
     /// what came out
     pub fn done(self) -> (Arc<Vec<Drawn>>, Option<Kept>) {
