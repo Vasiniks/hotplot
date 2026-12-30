@@ -259,6 +259,8 @@ pub struct Scene {
     pub card: Option<wgpu::Device>,
     /// it draws areas itself
     pub programs: Option<Arc<Programs>>,
+    /// ... also where the processor's picture is there already and nothing has moved
+    pub card_first: bool,
     /// bytes that are left on it for areas of this picture
     room: u64,
     /// where the corners of pixels are for areas on the card, the last ones that were worked out
@@ -396,12 +398,13 @@ const CHECKS: f64 = 1.0;
 impl Scene {
     /// `pictures`: for each item the numbers of its pictures
     pub fn new(g: &Graph, (pictures, sizes): (Vec<[Option<usize>; 3]>, Vec<(u32, u32)>), scale: f64) -> Scene {
-        Scene { pictures, sizes, order: g.order(), words: Words::new(), known: vec![], dark: HashMap::new(), look: Look::of(&g.options), sheet: None, placed: HashMap::new(), fill: FillTessellator::new(), stroke: StrokeTessellator::new(), count: 0, scale, marks: Marks::default(), noted: vec![], exports: false, live: false, card: None, programs: None, room: 0, corners: None, checked: 0.0, moved: None, work: [0.0; 2], curves: HashMap::new(), exported: vec![] }
+        Scene { pictures, sizes, order: g.order(), words: Words::new(), known: vec![], dark: HashMap::new(), look: Look::of(&g.options), sheet: None, placed: HashMap::new(), fill: FillTessellator::new(), stroke: StrokeTessellator::new(), count: 0, scale, marks: Marks::default(), noted: vec![], exports: false, live: false, card: None, programs: None, card_first: false, room: 0, corners: None, checked: 0.0, moved: None, work: [0.0; 2], curves: HashMap::new(), exported: vec![] }
     }
 
     /// pictures for a window: they don't wait for curves, and the card draws areas itself
     pub fn for_window(&mut self, gpu: &crate::gpu::Gpu) {
         (self.live, self.card) = (true, Some(gpu.device.clone()));
+        self.card_first = crate::areas::FIRST.load(std::sync::atomic::Ordering::Relaxed);
         self.programs = crate::areas::ON.load(std::sync::atomic::Ordering::Relaxed).then(|| gpu.areas.programs.clone());
     }
     /// the graph has other items: letters that are ready are kept
@@ -946,8 +949,9 @@ impl Scene {
             // not quite right: until the processor's picture of this view is whole
             let rough = wrong[0] > shade::MOST_WRONG;
             let many = areas.len();
-            let look = if rough { self.style(g, i, many, false) } else { None };
-            if !(rough && item.is_whole(g, view, &look)) {
+            let look = if rough || !item.card.as_ref().is_some_and(|c| c.draws) { self.style(g, i, many, false) } else { None };
+            if !(rough && item.is_whole(g, view, &look) || !self.card_first && item.stays(g, view, &look)) {
+                let look = look.filter(|_| rough);
                 self.areas(g, i, view, sheet, areas);
                 item.on_card(g, i, *view, areas.clone(), left, rough, &self.card, look);
                 self.curves.insert(id, item);
@@ -956,6 +960,9 @@ impl Scene {
         }
         let drew = item.card.as_mut().is_some_and(|c| std::mem::take(&mut c.draws));
         let m = item.picture(g, i, *view, left, &self.card, |g, many| self.style(g, i, many, false));
+        if let Some(p) = self.programs.as_ref().filter(|_| item.takes_long() && item.card.as_ref().is_some_and(|c| c.waits)) {
+            p.hurry.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         if let (None, Some((areas, _)), true) = (&m, &on_card, g.busy.contains(&i)) {
             // the card's numbers aren't good enough anymore: only until there is something better
             self.areas(g, i, view, sheet, areas);

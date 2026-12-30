@@ -36,6 +36,8 @@ const ROW: usize = 1024;
 
 /// without them everything is worked out by the processor (`--areas processor`)
 pub static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// ... and with `--areas card` the card draws what it can from the beginning
+pub static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 type Made = OnceLock<Option<wgpu::RenderPipeline>>;
 /// of one formula: empty until it is ready, None if the card doesn't take it
@@ -71,6 +73,8 @@ pub struct Programs {
     layout: wgpu::PipelineLayout,
     common: OnceLock<Option<Common>>,
     begun: std::sync::atomic::AtomicBool,
+    /// something isn't there yet that only the card shows soon
+    pub hurry: std::sync::atomic::AtomicBool,
     known: Mutex<HashMap<String, Arc<Program>>>,
 }
 
@@ -93,7 +97,7 @@ impl Programs {
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&groups)], immediate_size: 0 });
-        Arc::new(Programs { device: device.clone(), format, finer, samples, budget: BUDGET[0].into(), groups, layout, common: OnceLock::new(), begun: false.into(), known: Mutex::default() })
+        Arc::new(Programs { device: device.clone(), format, finer, samples, budget: BUDGET[0].into(), groups, layout, common: OnceLock::new(), begun: false.into(), hurry: false.into(), known: Mutex::default() })
     }
     fn pipeline(&self, module: &wgpu::ShaderModule, entry: &str, format: wgpu::TextureFormat, over: bool, samples: u32) -> wgpu::RenderPipeline {
         self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -141,6 +145,7 @@ impl Programs {
         if !self.begun.swap(true, std::sync::atomic::Ordering::Relaxed) {
             self.make(|all| { let c = all.common(); move |all: &Programs, fine| { let _ = all.common.set(fine.then_some(c)); } });
         }
+        self.hurry.store(false, Ordering::Relaxed);
         let to = new.clone();
         self.make(move |all| {
             let p = all.pipeline(&all.module(&format!("{OWN}\n{FORMULA}\n{value}")), "formula", CELLS, false, 1);
@@ -166,8 +171,18 @@ impl Programs {
         };
         #[cfg(not(target_arch = "wasm32"))]
         crate::crew::later(move || pollster::block_on(asked()));
+        // A browser shows nothing while its driver reads a program. What the processor has soon is seen first.
         #[cfg(target_arch = "wasm32")]
-        wasm_bindgen_futures::spawn_local(asked());
+        {
+            let all = self.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                for _ in 0..15 {
+                    if all.hurry.load(Ordering::Relaxed) { break }
+                    crate::web::pause(4).await;
+                }
+                asked().await
+            });
+        }
     }
     /// how many corners there may be in a row: names of places on lines (area.wgsl) have 13 bits for each side
     pub fn widest(&self) -> u32 {
@@ -902,6 +917,7 @@ mod tests {
         let mut g = Graph::load(&json!({ "expressions": { "list": list }, "graph": { "viewport": { "xmin": home[0], "xmax": home[1], "ymin": home[2], "ymax": home[3] } } }), SIZE).unwrap();
         let mut scene = Scene::new(&g, (vec![[None; 3]; 3], vec![]), 1.0);
         scene.for_window(&gpu);
+        scene.card_first = true;
         let mut sheet = Sheet::default();
         scene.draw(&mut g, &mut sheet);
         while scene.behind() {
@@ -948,6 +964,34 @@ mod tests {
         assert!(most <= 1, "they differ by {most}");
     }
 
+    /// What the processor has at once stays until the paper moves: the card's dashes begin elsewhere, and that would be seen as a jump.
+    #[test]
+    fn a_quick_picture_stays() {
+        let Ok((gpu, adapter)) = pollster::block_on(Gpu::new(&wgpu::Instance::default(), None)) else { return };
+        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+            return;
+        }
+        const SIZE: (f64, f64) = (500.0, 300.0);
+        let mut g = Graph::load(&json!({ "expressions": { "list": [{ "type": "expression", "id": "1", "latex": "x^2+y^2<9", "color": "#c74440" }] } }), SIZE).unwrap();
+        let mut scene = Scene::new(&g, (vec![[None; 3]; 1], vec![]), 1.0);
+        scene.for_window(&gpu);
+        let mut sheet = Sheet::default();
+        let mut settled = |g: &mut Graph, scene: &mut Scene| {
+            scene.draw(g, &mut sheet);
+            while scene.behind() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                scene.draw(g, &mut sheet);
+            }
+            sheet.areas.len()
+        };
+        assert_eq!(settled(&mut g, &mut scene), 0, "it is the processor's");
+        assert_eq!(settled(&mut g, &mut scene), 0, "... and stays that");
+        let [left, right, bottom, top] = g.viewport;
+        g.see([left + 0.5, right + 0.5, bottom, top], SIZE);
+        assert_eq!(settled(&mut g, &mut scene), 1, "it moves: the card draws it");
+        assert_eq!(settled(&mut g, &mut scene), 1, "... and goes on when it stops");
+    }
+
     /// The card draws what the processor does, but for the pixels beside a border; and while a slider moves its program stays. Without a real
     /// card there is nothing to try.
     #[test]
@@ -967,6 +1011,7 @@ mod tests {
             let mut g = load();
             let mut on_card = Scene::new(&g, (vec![[None; 3]; 2], vec![]), 1.0);
             on_card.for_window(&gpu);
+            on_card.card_first = true;
             on_card.programs = Some(gpu.areas.programs.clone());
             let programs = |g: &Gpu| g.areas.programs.known.lock().unwrap().len();
             let mut first = None;

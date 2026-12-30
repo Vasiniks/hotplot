@@ -198,6 +198,19 @@ impl Item {
             self.picture(g, i, view, left, if rough { card } else { &None }, |_, _| look.clone());
         }
     }
+    /// The processor will take a while: it isn't worth waiting for.
+    #[cfg(target_arch = "wasm32")]
+    pub fn takes_long(&self) -> bool {
+        self.asking.as_ref().or(self.running.as_ref()).and_then(|j| Some(j.took * j.task.rest()?)).is_some_and(|ms| ms.is_nan() || ms > 15.0)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn takes_long(&self) -> bool {
+        self.busy()
+    }
+    /// The processor had its picture at once, and nothing has moved since: the card's would be the same, but its dashes begin elsewhere.
+    pub fn stays(&self, g: &mut Graph, view: &View, look: &Option<Style>) -> bool {
+        look.is_some() && !self.card.as_ref().is_some_and(|c| c.draws) && self.took.is_some_and(|t| t < 25.0) && self.is_whole(g, view, look)
+    }
     /// something is still being worked out
     pub fn busy(&self) -> bool {
         self.running.is_some() || self.back.is_some() || self.asking.is_some()

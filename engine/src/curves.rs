@@ -763,6 +763,10 @@ impl Task {
     pub fn reads(&self) -> &[u32] {
         match self { Task::Lines { ask: Some(a), .. } | Task::Planes { ask: Some(a), .. } => &a.reads, _ => &[] }
     }
+    /// how much there is still to do for what is done already, as far as that can be told
+    pub fn rest(&self) -> Option<f64> {
+        match self { Task::Planes { all, missing, .. } => Some(missing.len() as f64 / (all.len() - missing.len().min(all.len())) as f64), _ => None }
+    }
     /// how many elements there will be
     pub fn many(&self) -> usize {
         match self { Task::Ready(d) => d.len(), Task::Lines { many, .. } | Task::Planes { many, .. } => *many }

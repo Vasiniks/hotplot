@@ -43,7 +43,8 @@ fn command() -> Result<(), String> {
     }
     let areas = option("--areas");
     match areas.as_deref() {
-        None | Some("card") => {}
+        None => {}
+        Some("card") => crate::areas::FIRST.store(true, std::sync::atomic::Ordering::Relaxed),
         Some("processor") => crate::areas::ON.store(false, std::sync::atomic::Ordering::Relaxed),
         _ => return Err("--areas is card or processor".into()),
     }
