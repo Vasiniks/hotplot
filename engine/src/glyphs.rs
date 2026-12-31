@@ -286,6 +286,18 @@ pub fn trace_letter(face: Face, c: char, size: f32, tall: f32, x: f32, y: f32, b
         letter(f, g, |p| (x + p.x * s, y - p.y * s * tall), b);
     }
 }
+/// a letter with its foot at nothing, by its place in a font
+pub fn trace_own(font_: u8, g: GlyphId, size: f32, b: &mut PathBuilder) {
+    if let Some(f) = font(font_) {
+        let s = size / f.units_per_em().unwrap_or(1000.0);
+        letter(f, g, |p| (p.x * s, -p.y * s), b);
+    }
+}
+/// which font has it, if any
+pub fn which(face: Face, c: char) -> Option<(u8, GlyphId)> {
+    let (k, g, _) = find(face, c);
+    (g.0 != u16::MAX && font(k).is_some()).then_some((k, g))
+}
 /// The outlines of marks, `s` times as large. `level`: letters stand on whole pixels.
 pub fn trace(marks: &[Mark], s: f32, at: [f32; 2], level: bool, b: &mut PathBuilder) {
     for m in marks {

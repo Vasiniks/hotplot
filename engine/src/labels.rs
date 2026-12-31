@@ -83,6 +83,42 @@ pub fn size_of(text: &str, size: f64) -> [f64; 2] {
 }
 
 /// The picture of a label, and where its upper left corner lies from the whole pixel the label's own corner is in. `t.size`: in pixels of the graph.
+/// a letter of a level label: its font and its place there, its size, and where its foot stands (down: on a whole pixel)
+pub struct Letter { pub font: u8, pub glyph: ab_glyph::GlyphId, pub size: f32, pub at: [f32; 2] }
+/// The letters of a label, if it is level and nothing but letters, and not so large that keeping them would take much room.
+pub fn letters(t: &Text, scale: f64) -> Option<Vec<Letter>> {
+    if t.angle != 0.0 || t.size as f64 * scale > 64.0 {
+        return None;
+    }
+    // (as in `picture`)
+    let part = t.part.map(|p| p as f32 / 4.0);
+    let (mut out, mut top, mut fine) = (vec![], 0.0, true);
+    for l in lines(&t.text, t.size as f64) {
+        for (x, p) in l.parts {
+            let at = [(x * scale) as f32 + part[0], ((top + l.foot) * scale) as f32 + part[1]];
+            let mut add = |face, c, size: f32, x: f32, y: f32| if let Some((font, glyph)) = glyphs::which(face, c) { out.push(Letter { font, glyph, size, at: [x, (y - 0.01).round()] }) };
+            match p {
+                Part::Words(w) => {
+                    let size = (t.size as f64 * scale) as f32;
+                    glyphs::words(&w, size, |c, dx| add(Face::Plain, c, size, at[0] + dx, at[1]));
+                }
+                Part::Formula(row) => {
+                    let s = maths::span(&row, (t.size as f64 * FORMULA) as f32, &[]);
+                    let (by, y) = (scale as f32, at[1] - s.foot() * scale as f32);
+                    for m in s.marks([1.0; 4]) {
+                        match m.ink {
+                            glyphs::Ink::Letter { face, c, size, tall } if tall == 1.0 => add(face, c, size * by, at[0] + m.x * by, y + m.y * by),
+                            glyphs::Ink::Box { .. } | glyphs::Ink::Stretched { .. } | glyphs::Ink::Letter { .. } => fine = false,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        top += l.high;
+    }
+    fine.then_some(out)
+}
 pub fn picture(t: &Text, scale: f64) -> Option<(Picture, [f32; 2])> {
     let mut b = PathBuilder::new();
     let part = t.part.map(|p| p as f32 / 4.0);

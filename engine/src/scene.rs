@@ -1522,7 +1522,7 @@ impl Scene {
             let i = match self.known.iter().position(|k| matches!(&k.0, Known::Label(k) if *k == t)) {
                 Some(i) => i,
                 None => {
-                    let Some((p, corner)) = labels::picture(&t, scale) else { continue };
+                    let Some((p, corner)) = self.words.label(&t, scale) else { continue };
                     self.keep(sheet, Known::Label(t), p, corner)
                 }
             };
