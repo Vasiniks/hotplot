@@ -36,28 +36,56 @@ pub struct Vertex {
     pub color: [f32; 4],
 }
 
+/// A disc or a square, whole on the card: triangles for a hundred thousand of them would be sixty times as much.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Dot {
+    pub at: [f32; 2],
+    pub r: f32,
+    /// 1.0 or 0.0
+    pub round: f32,
+    pub color: [f32; 4],
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Paint {
     Plain,
+    /// from which of `Sheet::dots` up to which
+    Dots(u32, u32),
     Picture(usize),
     Words(usize),
     /// one of `Sheet::meshes`, between the triangles before and after it
     Mesh(usize),
     /// one of `Sheet::areas`
     Area(usize),
-    /// one of `Sheet::covers`: how much of each pixel it covers
+    /// one of `Sheet::covers`: how much of each pixel the lines on it cover
     Cover(usize),
 }
 
-/// A see-through line that may lie on itself: it is first drawn alone and solid, and then laid on the graph.
-#[derive(Clone, PartialEq)]
+/// See-through lines that may lie on themselves: they are first drawn solid beside each other, and then each is laid on the graph. All of them in
+/// one go: a graph can have hundreds, and a picture of its own for each would take the card far longer than the lines.
+#[derive(Clone, PartialEq, Default)]
 pub struct Cover {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
-    /// its upper left on the graph
-    pub corner: [f32; 2],
-    /// how large the picture for it is; it needs not all of that
+    /// up to which index, and outside of which box (left, top, width, height) nothing is drawn: for lines that go on where the graph ends
+    pub cuts: Vec<(u32, Option<[u32; 4]>)>,
     pub size: [u32; 2],
+    /// where the next line goes: beside the last one, or below the highest of its row
+    next: [u32; 3],
+}
+impl Cover {
+    fn place(&mut self, w: u32, h: u32) -> Option<[u32; 2]> {
+        let [mut x, mut y, mut high] = self.next;
+        if x + w > self.size[0] {
+            (x, y, high) = (0, y + high, 0);
+        }
+        if x + w > self.size[0] || y + h > self.size[1] {
+            return None;
+        }
+        self.next = [x + w + 1, y, high.max(h + 1)];
+        Some([x, y])
+    }
 }
 
 /// triangles that stay on the card for as long as they are drawn, in the pixels of the view they were made for
@@ -160,6 +188,7 @@ pub struct Sheet {
     pub meshes: Vec<(Arc<Mesh>, [f32; 4])>,
     pub areas: Vec<Arc<Area>>,
     pub covers: Vec<Cover>,
+    pub dots: Vec<Dot>,
     /// what the areas of an item look like, from the first of them on: only for labels that look for a free place
     pub forms: Vec<(usize, Arc<Vec<Drawn>>, Style, View)>,
     /// pixels of the screen for one of the graph's
@@ -202,6 +231,32 @@ impl Sheet {
         self.meshes.push((m, [by[0], by[1], (made.left - now.left) * now.unit, (now.top - made.top) * now.unit_y].map(|x| x as f32)));
         self.parts.push((Paint::Mesh(self.meshes.len() - 1), self.indices.len() as u32));
     }
+    fn dot(&mut self, d: Dot) {
+        self.dots.push(d);
+        let (n, to) = (self.dots.len() as u32, self.indices.len() as u32);
+        match self.parts.last_mut() {
+            Some((Paint::Dots(_, end), t)) if *t == to => *end = n,
+            _ => self.parts.push((Paint::Dots(n - 1, n), to)),
+        }
+    }
+    /// those of some dots that touch a box, as triangles
+    pub fn dots_there(&self, (from, to): (u32, u32), [l, t, r, b]: [f32; 4]) -> Sheet {
+        let mut s = Sheet::default();
+        for d in &self.dots[from as usize..to as usize] {
+            let ([x, y], a) = (d.at, d.r + 1.0);
+            if x + a < l || x - a > r || y + a < t || y - a > b {
+                continue;
+            }
+            if d.round == 1.0 {
+                stroke(&[vec![d.at]], false, true, d.r * 2.0, &mut s, d.color);
+            } else {
+                let n = s.vertices.len() as u32;
+                s.vertices.extend([(-d.r, -d.r), (d.r, -d.r), (d.r, d.r), (-d.r, d.r)].map(|q| plain([x + q.0, y + q.1], d.color)));
+                s.indices.extend([0, 1, 2, 0, 2, 3].map(|k| n + k));
+            }
+        }
+        s
+    }
     fn end(&mut self, paint: Paint) {
         let to = self.indices.len() as u32;
         match self.parts.last_mut() {
@@ -211,7 +266,7 @@ impl Sheet {
         }
     }
     pub fn same(&self, o: &Sheet) -> bool {
-        self.vertices == o.vertices && self.indices == o.indices && self.parts == o.parts && self.meshes.len() == o.meshes.len() && self.meshes.iter().zip(&o.meshes).all(|(a, b)| a.0.id == b.0.id && a.1 == b.1) && self.areas.len() == o.areas.len() && self.areas.iter().zip(&o.areas).all(|(a, b)| a.same(b)) && self.covers == o.covers && self.scale == o.scale && self.paper == o.paper && self.inverted == o.inverted
+        self.vertices == o.vertices && self.indices == o.indices && self.parts == o.parts && self.meshes.len() == o.meshes.len() && self.meshes.iter().zip(&o.meshes).all(|(a, b)| a.0.id == b.0.id && a.1 == b.1) && self.areas.len() == o.areas.len() && self.areas.iter().zip(&o.areas).all(|(a, b)| a.same(b)) && self.covers == o.covers && self.dots == o.dots && self.scale == o.scale && self.paper == o.paper && self.inverted == o.inverted
     }
 }
 
@@ -419,6 +474,7 @@ impl Scene {
         sheet.meshes.clear();
         sheet.areas.clear();
         sheet.covers.clear();
+        sheet.dots.clear();
         sheet.forms.clear();
         sheet.scale = self.scale;
         self.room = crate::areas::ROOM;
@@ -699,18 +755,39 @@ impl Scene {
         if own.indices.is_empty() {
             return;
         }
-        // not another picture whenever it grows by a pixel
-        let size = [right - left, bottom - top].map(|s| (s as u32).next_multiple_of(256));
+        let size = [v.width, v.height].map(|s| (s.ceil() as u32).next_multiple_of(256));
+        let (w, h) = ((right - left) as u32, (bottom - top) as u32);
+        let place = sheet.covers.last_mut().and_then(|c| c.place(w, h));
+        let at = place.unwrap_or_else(|| {
+            sheet.covers.push(Cover { size, ..Default::default() });
+            sheet.covers.last_mut().unwrap().place(w, h).unwrap_or_default()
+        });
+        let c = sheet.covers.last_mut().unwrap();
+        let (dx, dy, first) = (at[0] as f32 - left, at[1] as f32 - top, c.vertices.len() as u32);
+        c.vertices.extend(own.vertices.iter().map(|v| Vertex { at: [v.at[0] + dx, v.at[1] + dy], ..*v }));
+        c.indices.extend(own.indices.iter().map(|i| i + first));
+        let inside = (0..2).all(|k| low[k] - more >= 0.0 && high[k] + more <= [v.width, v.height][k] as f32);
+        let (to, cut) = (c.indices.len() as u32, (!inside).then_some([at[0], at[1], w, h]));
+        match c.cuts.last_mut() {
+            Some(l) if l.1.is_none() && cut.is_none() => l.0 = to,
+            _ => c.cuts.push((to, cut)),
+        }
         let from = sheet.vertices.len() as u32;
         for (x, y) in [(left, top), (right, top), (right, bottom), (left, bottom)] {
-            sheet.vertices.push(Vertex { at: [x, y], uv: [(x - left) / size[0] as f32, (y - top) / size[1] as f32], size: [0.0; 3], color });
+            sheet.vertices.push(Vertex { at: [x, y], uv: [(x + dx) / size[0] as f32, (y + dy) / size[1] as f32], size: [0.0; 3], color });
         }
         sheet.indices.extend([0, 1, 2, 0, 2, 3].map(|k| from + k));
-        sheet.covers.push(Cover { vertices: own.vertices, indices: own.indices, corner: [left, top], size });
         sheet.end(Paint::Cover(sheet.covers.len() - 1));
     }
     /// a line that ends round, solid or not
     fn drawn(&mut self, pieces: &[Vec<[f32; 2]>], v: &View, width: f32, sheet: &mut Sheet, color: [f32; 4]) {
+        // a straight line needs its two ends only, however many places of it were asked for
+        let few: Vec<Vec<[f32; 2]>>;
+        let mut pieces = pieces;
+        if pieces.iter().any(|p| p.len() > 2) {
+            few = pieces.iter().map(|p| { let mut p = p.clone(); fewer(&mut p, 0.02); p }).collect();
+            pieces = &few;
+        }
         if color[3] < 0.999 && pieces.iter().map(|p| p.len()).max() > Some(2) {
             self.see_through(pieces, v, width, sheet, color);
         } else {
@@ -814,7 +891,9 @@ impl Scene {
         for (k, p) in all {
             let k = *k as usize;
             let (r, c) = ((size.at(k) * self.look.dots() * self.scale / 2.0) as f32, faint(color(k), opacity.at(k)));
-            if !(r > 0.0) {
+            // (three times as large in the hand, and a little more)
+            let ([x, y], far) = (v.at(p[0], p[1]), r * 4.5 + 2.0);
+            if !(r > 0.0) || x < -far || y < -far || x > v.width as f32 + far || y > v.height as f32 + far {
                 continue;
             }
             if holds {
@@ -1211,7 +1290,11 @@ impl Scene {
     }
 
     fn disc(&mut self, at: [f32; 2], r: f32, sheet: &mut Sheet, c: [f32; 4]) {
-        self.stroke(&[vec![at]], false, true, r * 2.0, sheet, c);
+        if r > 0.0 && c[3] > 0.0 && at[0].is_finite() && at[1].is_finite() {
+            // thinner than a pixel is fainter instead
+            let (r, color) = if r < 0.5 { (0.5, c.map(|c| c * r * 2.0)) } else { (r, c) };
+            sheet.dot(Dot { at, r, round: 1.0, color });
+        }
     }
     fn dot(&mut self, style: &str, [x, y]: [f32; 2], r: f32, sheet: &mut Sheet, c: [f32; 4]) {
         let around = |r: f32| -> Vec<[f32; 2]> {
@@ -1225,7 +1308,7 @@ impl Scene {
                 self.disc([x, y], r / 2.0, sheet, [p[0] * c[3], p[1] * c[3], p[2] * c[3], c[3]]);
                 self.stroke(&[around(r * 0.75)], true, false, r / 2.0, sheet, c);
             }
-            "SQUARE" => self.shape(&turn(&[(-1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (1.0, -1.0)]), sheet, c),
+            "SQUARE" => if r > 0.0 && c[3] > 0.0 { sheet.dot(Dot { at: [x, y], r, round: 0.0, color: c }) },
             "DIAMOND" => self.shape(&turn(&[(0.0, -1.2), (-1.2, 0.0), (0.0, 1.2), (1.2, 0.0)]), sheet, c),
             "TRIANGLE" => self.shape(&turn(&[(0.0, -1.4), (-1.2124356, 0.7), (1.2124356, 0.7)]), sheet, c),
             "CROSS" | "PLUS" => {
@@ -1809,11 +1892,33 @@ mod tests {
             scene.draw(&mut g, &mut sheet);
             assert_eq!(sheet.covers.len(), covers, "{width}");
             let c = sheet.covers.first();
-            assert!(c.is_none_or(|c| c.vertices.iter().all(|v| v.color == [1.0; 4]) && c.size == [256; 2]), "{width}");
+            assert!(c.is_none_or(|c| c.vertices.iter().all(|v| v.color == [1.0; 4]) && c.cuts.len() == 1), "{width}");
             let mut again = Sheet::default();
             scene.draw(&mut g, &mut again);
             assert!(sheet.same(&again), "{width}");
         }
+    }
+    /// hundreds of them share one picture and are laid on the graph together; those that reach over the edge are cut there
+    #[test]
+    fn see_through_lines_share_a_picture() {
+        let list = json!([{ "type": "expression", "id": "1", "latex": "(a+t/2,b+t^2/9)\\operatorname{for}a=[-9...9],b=[-5...4]", "color": "#c74440", "lineOpacity": "0.9" }]);
+        let mut g = Graph::load(&json!({ "expressions": { "list": list }, "graph": { "viewport": { "xmin": -10, "xmax": 10, "ymin": -5, "ymax": 5 } } }), (1000.0, 500.0)).unwrap();
+        let (mut scene, mut sheet) = (Scene::new(&g, (vec![[None; 3]; 1], vec![]), 1.0), Sheet::default());
+        scene.draw(&mut g, &mut sheet);
+        assert_eq!(sheet.covers.len(), 1);
+        assert_eq!(sheet.parts.iter().filter(|p| matches!(p.0, Paint::Cover(_))).count(), 1);
+        let c = &sheet.covers[0];
+        assert!(c.cuts.iter().any(|c| c.1.is_some()) && c.cuts.iter().any(|c| c.1.is_none()));
+        // no two in one place
+        let mut full = Cover { size: [256, 256], ..Default::default() };
+        let mut seen: Vec<[u32; 4]> = vec![];
+        for k in 0.. {
+            let (w, h) = (20 + k * 7 % 90, 10 + k * 13 % 60);
+            let Some([x, y]) = full.place(w, h) else { break };
+            assert!(x + w <= 256 && y + h <= 256 && seen.iter().all(|s| x >= s[0] + s[2] || s[0] >= x + w || y >= s[1] + s[3] || s[1] >= y + h), "{k}");
+            seen.push([x, y, w, h]);
+        }
+        assert!(seen.len() > 10);
     }
     /// the grid switched off and on, a step, a label: the paper is another one though nobody moved it
     #[test]
@@ -1972,7 +2077,7 @@ mod tests {
         let long: f64 = all[0].lines.iter().flat_map(|l| l.windows(2)).map(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]) * 50.0).sum();
         // 127 lines up and 76 across, and what is just out of sight
         assert!((140_000.0..200_000.0).contains(&long), "{long} pixels long");
-        let border = sheet.vertices.len() - all[0].area.len() * 3;
+        let border = sheet.vertices.iter().filter(|v| v.size[1] == 1e6).count();
         assert!((border as f64) < long * 6.0, "{border} corners for a border of {long:.0} pixels");
         // straight: no place is off its line by more than a tenth of a pixel, but beside the corners
         let step = std::f64::consts::PI / 20.0;

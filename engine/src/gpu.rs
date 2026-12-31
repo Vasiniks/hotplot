@@ -2,7 +2,7 @@
 use crate::glyphs::SIDE;
 use crate::panel::Side;
 use crate::pictures::Picture;
-use crate::scene::{Cover, Paint, Sheet, Vertex};
+use crate::scene::{Cover, Dot, Paint, Sheet, Vertex};
 use wgpu::util::DeviceExt;
 
 /// as many places in each pixel are looked at for the edges of shapes
@@ -20,6 +20,9 @@ pub struct Gpu {
     pipeline: wgpu::RenderPipeline,
     /// for see-through lines, into a picture of their own
     alone: wgpu::RenderPipeline,
+    /// for discs and squares, and room for them
+    round: wgpu::RenderPipeline,
+    dots: wgpu::Buffer,
     covers: Vec<Covered>,
     layout: wgpu::BindGroupLayout,
     how: wgpu::Sampler,
@@ -54,12 +57,13 @@ pub struct Gpu {
     smooth: Option<(u32, u32, wgpu::TextureView)>,
 }
 
-/// a see-through line on the card
+/// see-through lines on the card
 struct Covered {
     of: Cover,
     view: wgpu::TextureView,
     group: wgpu::BindGroup,
     screen: (wgpu::Buffer, wgpu::BindGroup),
+    rooms: (wgpu::Buffer, wgpu::Buffer),
 }
 
 /// How long the card itself took for a picture. A page only hears of that some milliseconds later, however little it was.
@@ -122,7 +126,7 @@ impl Clock {
 }
 
 impl Gpu {
-    /// draws the see-through lines that are new, each by itself
+    /// draws the pictures of see-through lines that are new
     fn cover(&mut self, e: &mut wgpu::CommandEncoder, all: &[Cover]) {
         self.covers.truncate(all.len());
         for (i, c) in all.iter().enumerate() {
@@ -143,13 +147,29 @@ impl Gpu {
                 });
                 let view = t.create_view(&Default::default());
                 let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.how) }] });
-                let new = Covered { of: c.clone(), view, group, screen: screen(&self.device, &self.screen_layout) };
+                let screen = screen(&self.device, &self.screen_layout);
+                self.queue.write_buffer(&screen.0, 0, bytemuck::cast_slice(&[c.size[0] as f32, c.size[1] as f32, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0]));
+                let rooms = (room(&self.device, 1 << 16, wgpu::BufferUsages::VERTEX), room(&self.device, 1 << 14, wgpu::BufferUsages::INDEX));
+                let new = Covered { of: Cover::default(), view, group, screen, rooms };
                 if i < self.covers.len() { self.covers[i] = new } else { self.covers.push(new) }
+            }
+            let most = self.device.limits().max_buffer_size.min(LARGEST);
+            let fits = size_of_val(&c.vertices[..]) as u64 <= most && size_of_val(&c.indices[..]) as u64 <= most;
+            if !fits {
+                self.too_much();
             }
             let o = &mut self.covers[i];
             o.of.clone_from(c);
-            self.queue.write_buffer(&o.screen.0, 0, bytemuck::cast_slice(&[c.size[0] as f32, c.size[1] as f32, 0.0, 0.0, 1.0, 1.0, -c.corner[0], -c.corner[1]]));
-            let rooms = Rooms::new(&self.device, &c.vertices, &c.indices);
+            let (v, n): (&[u8], &[u8]) = (bytemuck::cast_slice(&c.vertices), bytemuck::cast_slice(&c.indices));
+            // room for twice as much, so that it isn't made anew all the time
+            for (b, bytes, usage) in [(&mut o.rooms.0, v, wgpu::BufferUsages::VERTEX), (&mut o.rooms.1, n, wgpu::BufferUsages::INDEX)] {
+                if fits && bytes.len() as u64 > b.size() {
+                    *b = room(&self.device, (bytes.len() as u64 * 2).min(most) as usize, usage);
+                }
+                if fits {
+                    self.queue.write_buffer(b, 0, bytes);
+                }
+            }
             let mut pass = e.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -163,10 +183,14 @@ impl Gpu {
             pass.set_pipeline(&self.alone);
             pass.set_bind_group(0, &o.screen.1, &[]);
             pass.set_bind_group(1, &self.white, &[]);
-            for r in &rooms.all {
-                pass.set_vertex_buffer(0, r.0.slice(..));
-                pass.set_index_buffer(r.1.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..r.2, 0, 0..1);
+            pass.set_vertex_buffer(0, o.rooms.0.slice(..));
+            pass.set_index_buffer(o.rooms.1.slice(..), wgpu::IndexFormat::Uint32);
+            let mut from = 0;
+            for &(to, cut) in c.cuts.iter().filter(|_| fits) {
+                let [x, y, w, h] = cut.unwrap_or([0, 0, c.size[0], c.size[1]]);
+                pass.set_scissor_rect(x, y, w, h);
+                pass.draw_indexed(from..to, 0, 0..1);
+                from = to;
             }
         }
     }
@@ -228,6 +252,31 @@ impl Gpu {
         });
         let pipeline = make(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING, SAMPLES);
         let alone = make(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING, 1);
+        let round = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: Some(&groups),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("around"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<Dot>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("disc"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
+            multiview_mask: None,
+            cache: None,
+        });
         let how = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let screens = [(); 2].map(|_| screen(&device, &screen_layout));
         let rooms = vec![(room(&device, 1 << 20, wgpu::BufferUsages::VERTEX), room(&device, 1 << 18, wgpu::BufferUsages::INDEX))];
@@ -252,7 +301,7 @@ impl Gpu {
             trip: f64::INFINITY,
             white: Gpu::texture(&device, &queue, &layout, &how, &Picture { width: 1, height: 1, pixels: vec![255; 4] }, false),
             name: format!("{} ({})", info.name, info.backend),
-            format, device, queue, pipeline, alone, covers: vec![], layout, how, screens, rooms, meshes: Default::default(), screen_layout, areas, told: false, side: None, pictures: vec![], words: vec![], smooth: None,
+            dots: room(&device, 1 << 16, wgpu::BufferUsages::VERTEX), round, format, device, queue, pipeline, alone, covers: vec![], layout, how, screens, rooms, meshes: Default::default(), screen_layout, areas, told: false, side: None, pictures: vec![], words: vec![], smooth: None,
         };
         g.device.on_uncaptured_error(std::sync::Arc::new(|e| crate::give_up(&format!("the graphics card: {e}"))));
         g.words.clear();
@@ -386,6 +435,17 @@ impl Gpu {
             self.queue.write_buffer(&self.rooms[k].1, 0, i);
         }
         self.rooms.truncate(loads.len().max(1));
+        let most = self.device.limits().max_buffer_size.min(LARGEST) as usize / size_of::<Dot>();
+        if sheet.dots.len() > most {
+            self.too_much();
+        }
+        let dots: &[u8] = bytemuck::cast_slice(&sheet.dots[..sheet.dots.len().min(most)]);
+        if dots.len() as u64 > self.dots.size() {
+            self.dots = room(&self.device, (dots.len() * 2).min(most * size_of::<Dot>()), wgpu::BufferUsages::VERTEX);
+        }
+        if !dots.is_empty() {
+            self.queue.write_buffer(&self.dots, 0, dots);
+        }
         if self.smooth.as_ref().is_none_or(|s| (s.0, s.1) != (width, height)) {
             let t = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
@@ -467,6 +527,18 @@ impl Gpu {
                     run += 1;
                     pass.set_pipeline(&self.pipeline);
                     pass.set_bind_group(0, &self.screens[0].1, &[]);
+                    continue;
+                }
+                Paint::Dots(a, b) => {
+                    let (a, b) = (a.min(most as u32), b.min(most as u32));
+                    if a < b {
+                        pass.set_pipeline(&self.round);
+                        pass.set_bind_group(1, &self.white, &[]);
+                        pass.set_vertex_buffer(0, self.dots.slice(a as u64 * size_of::<Dot>() as u64..));
+                        pass.draw(0..6, 0..b - a);
+                        pass.set_pipeline(&self.pipeline);
+                        k = usize::MAX;
+                    }
                     continue;
                 }
                 Paint::Plain => &self.white,

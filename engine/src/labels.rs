@@ -275,7 +275,7 @@ impl Inked {
         let mut full = vec![0f32; w * h];
         let mut from = 0;
         for &(paint, to) in &sheet.parts {
-            let (moved, made);
+            let (moved, made, dots);
             let (vertices, indices) = match paint {
                 Paint::Area(k) => {
                     // for the first of an item all of it
@@ -292,6 +292,11 @@ impl Inked {
                     made = crate::scene::Mesh::new(&all, style, view, 0.0);
                     (&made.vertices, &made.indices[..])
                 }
+                Paint::Dots(a, b) => {
+                    let [l, t, r, b2] = [left, top, left + w, top + h].map(|x| (x as f64 * scale) as f32);
+                    dots = sheet.dots_there((a, b), [l, t, r, b2]);
+                    (&dots.vertices, &dots.indices[..])
+                }
                 Paint::Mesh(k) => {
                     let (m, [x, y, right, down]) = &sheet.meshes[k];
                     moved = m.vertices.iter().map(|v| crate::scene::Vertex { at: [v.at[0] * x + right, v.at[1] * y + down], ..*v }).collect::<Vec<_>>();
@@ -299,7 +304,7 @@ impl Inked {
                 }
                 _ => (&sheet.vertices, &sheet.indices[from as usize..to as usize]),
             };
-            let (solid, covers) = match paint { Paint::Plain | Paint::Mesh(_) | Paint::Area(_) => (false, 1.0), Paint::Picture(_) => (true, 1.0), Paint::Cover(_) => { from = to; continue } Paint::Words(i) => match words(i) { Some(part) => (true, part), None => { from = to; continue } } };
+            let (solid, covers) = match paint { Paint::Plain | Paint::Dots(..) | Paint::Mesh(_) | Paint::Area(_) => (false, 1.0), Paint::Picture(_) => (true, 1.0), Paint::Cover(_) => { from = to; continue } Paint::Words(i) => match words(i) { Some(part) => (true, part), None => { from = to; continue } } };
             for t in indices.chunks_exact(3) {
                 let v = [0, 1, 2].map(|k| &vertices[t[k] as usize]);
                 let p = v.map(|v| [v.at[0] / scale as f32 - left as f32, v.at[1] / scale as f32 - top as f32]);
