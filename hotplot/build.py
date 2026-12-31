@@ -12,13 +12,13 @@ import sys
 import threading
 from pathlib import Path
 
-from .signs import LETTER, for_desmos, write_greek
+from .signs import LETTER, OBJECT, for_desmos, write_greek
 from . import settings, syntax
 from .check import both_ways, check, overwritten, rings, slow
 from .formula import normal, read, show
 from .fragile import FRAGILE
 from .functions import about
-from .graphs import FORMULAS, MOVES, Kinds, save, spots
+from .graphs import CONSTRUCTION, FORMULAS, GEOMETRY, MOVES, SPACE, SURFACE, Kinds, letters, product, save, spots, tint
 from .groups import apart, doings, joined
 from .names import Locals, desmos
 from .parts import NAMED, put_in_place
@@ -85,7 +85,7 @@ def unseen(decls, names):
     return out + [f"{d['file']}:{d['line']}: instead of `draw`, write `show: yes` under the name (Tidy up does it)" for d in decls if d.get("old")][:1]
 
 
-def lost(decls):
+def lost(decls, space=False):
     """what compiles, but can't be meant: a formula with x or y in it is a curve and no value, and yes is no place in a list"""
     out = [told(d, f"{n or 'a yes/no value'} stands in list[ ] as a place, 1 or 0. To pick those that are yes, write list[{n or '...'} == 1]") for d in decls for n in d.get("yesPlaces", ())]
     out += [told(d, m) for d, m, wrong in matrices(decls) if wrong]
@@ -93,7 +93,7 @@ def lost(decls):
     for d in decls:
         if d["kind"] != "define" or not named(d) or d.get("params") is not None or not isinstance(d.get("body"), tuple) or d["body"][0] == "latex":
             continue
-        free = [n for n in ("x", "y", "r") if n in set(names_in(d["body"])) - bound(d["body"]) and not (n == "r" and n in known)]
+        free = [n for n in ("x", "y", "z", "r")[:4 if space else 2] + ("r",) * (not space) if n in set(names_in(d["body"])) - bound(d["body"]) and not (n == "r" and n in known)]
         if free:
             n, own = free[0], d.get("own") or d["name"]
             out.append(told(d, f"{own} has no value: nothing defines r" if n == "r" else f"{own} has no value of its own: with {n} in it, it is a curve. For a curve write y = ... without a name, for a function fcn {own}({n}) = ..."))
@@ -164,15 +164,25 @@ def unbound(x):
 INSTEAD = {"circle": "write (x - 1)^2 + (y - 2)^2 = 9", "triangle": "write polygon(P, Q, R)", **dict.fromkeys(("segment", "line", "vector"), "write \"side\": [P, Q] with `lines: yes` under it")}
 
 
-def geometry(decls):
-    """notes: functions of Desmos's geometry tool, which its graphing calculator refuses"""
-    those, out = {n for n, card in about().items() if card.get("geometry")}, []
+NOT_IN_SPACE = set("""line ray circle arc polygon glider parallel perpendicular anglebisector angle directedangle angles directedangles supplement coterminal intersection
+strictintersection translate rotate dilate reflect histogram dotplot boxplot""".split())       # tried in Desmos 3D, which refuses them
+ONLY_IN_SPACE = {"sphere", "triangle"}
+
+
+def geometry(decls, of=None):
+    """notes: functions of Desmos's geometry tool, which its graphing calculator refuses. of: the product"""
+    those, out = NOT_IN_SPACE if of == SPACE else ONLY_IN_SPACE if of == GEOMETRY else {n for n, card in about().items() if card.get("geometry")}, []
+
+    def why(n):
+        if of == SPACE:
+            return f"Desmos 3D has no {n}" + (": write triangle(P, Q, R)" if n == "polygon" else "")
+        return f"{n} works only in Desmos 3D" if n in ONLY_IN_SPACE else f"{n} works only in Desmos's geometry tool, the graphing calculator refuses it"
 
     def used(x):
         return ([x[1][1:]] if x[0] == "call" and x[1][1:] in those and x[1][0] == "\\" else []) + [n for y in children(x) for n in used(y)]
     for d in decls:
         if isinstance(d.get("body"), tuple) and (found := used(d["body"])):
-            out.append(told(d, f"{found[0]} works only in Desmos's geometry tool, the graphing calculator refuses it" + (f": {INSTEAD[found[0]]}" if found[0] in INSTEAD else "")))
+            out.append(told(d, why(found[0]) + (f": {INSTEAD[found[0]]}" if not of and found[0] in INSTEAD else "")))
     return once(out)
 
 
@@ -295,6 +305,9 @@ def load(project):
         loops = sorted({(d["file"], n) for d in items for n in d.get("loops", ())})
         words = sorted({(d["file"], n, w) for d in items for n, w in d.get("words", ())})
         given_back(items)
+        built = [d for d in items if d.get("built")]
+        if len(built) > 1:
+            raise Refused(f"{built[1]['file']}:{built[1]['line']}: a second construction (Desmos has one; the first: {built[0]['file']}:{built[0]['line']})")
         items, parts = put_in_place(items)
         parts.loops, parts.words = loops, words
         walk([y for d in items for y in apart(d)], None)
@@ -354,6 +367,10 @@ def load(project):
         if wrong:
             raise Refused(f"{settings.FILE}:{wrong[0]}: {wrong[1]}")
         rest = settings.put(rest, told)
+    if product(rest) == SPACE:
+        syntax.surfaces(decls, SURFACE)
+    if built and product(rest) != GEOMETRY:
+        raise Refused(f"{built[0]['file']}:{built[0]['line']}: a construction is for Desmos Geometry: write `product: \"{GEOMETRY}\"` in {settings.FILE} (a folder with this name: folder \"construction\")")
     return decls, tickers[0] if tickers else None, rest, parts
 
 
@@ -363,21 +380,47 @@ class Builder:
     def __init__(self, project, decls, memory, rest=None):
         self.project, self.memory, self.decls = project, memory, decls
         self.complex = is_complex(rest)
-        self.free = FREE | {"i"} if self.complex else FREE
+        self.space = product(rest) == SPACE
+        self.free = FREE | ({"i"} if self.complex else set()) | letters(rest, [d["name"] for d in decls if named(d)])
         self.was = {x["key"]: x for x in memory["items"] if "key" in x}
-        self.names, self.locals = {}, {}
+        self.names, self.locals, self.tints = {}, {}, None
         for d in decls:
             for n in [d["name"]] if named(d) else d.get("defines", ()):
                 self.names[n] = memory["names"].get(n) or desmos(n)
+        self.number_objects()
         self.fns = {self.names[d["name"]] for d in decls if d.get("params") is not None}
         self.count, self.ids = {}, {}
-        self.local = Locals({*self.names.values(), *(self.free - FREE), *(old for own in memory["locals"].values() for old in own.values())})
+        self.local = Locals({*self.names.values(), *({"i"} & self.free), *(old for own in memory["locals"].values() for old in own.values())})
+
+    def number_objects(self):
+        r"""the objects of a construction are \token{1}, \token{2} ... for Desmos: the number they had, or the one their name ends with (point12), or the first that is free"""
+        objects = [n for d in self.decls if d.get("object") for n in ([d["name"]] if named(d) else d.get("defines", ()))]
+        others = {n: g for n, g in self.names.items() if n not in objects}
+        for n, g in others.items():
+            if g[0] == OBJECT:                                # it was one, and stands outside now
+                self.names[n] = desmos(n)
+        taken = {self.names[n] for n in objects if self.names[n][0] == OBJECT}
+        new = [n for n in objects if self.names[n][0] != OBJECT]
+        for n in new:
+            m = re.search(r"[1-9][0-9]*$", n)
+            g = f"{OBJECT}_{{{m.group()}}}" if m else None
+            self.names[n] = None if g in taken else g
+            taken.add(g)
+        k = 1
+        for n in new:
+            if self.names[n] is None:
+                while f"{OBJECT}_{{{k}}}" in taken:
+                    k += 1
+                self.names[n] = f"{OBJECT}_{{{k}}}"
+                taken.add(self.names[n])
 
     def key(self, d):
         """what memory.json knows a declaration by"""
         k, name = d["kind"], d.get("name")
         if named(d):
             return name
+        if d.get("built"):
+            return "folder:" + CONSTRUCTION
         if name is None:                                      # a note, a drawing without a title: by what it says
             name = "#" + hashlib.sha1((d["text"] if k == "note" else repr(d["body"])).encode()).hexdigest()[:12]
         base = f"{k}:{name}"
@@ -389,6 +432,8 @@ class Builder:
             return self.was[key]["id"]
         if key in self.ids:
             return self.ids[key]
+        if key == "folder:" + CONSTRUCTION:
+            return CONSTRUCTION
         base = i = "src-" + re.sub(r"[^A-Za-z0-9]+", "-", key).strip("-")
         k = 2
         while i in self.ids.values():
@@ -454,7 +499,9 @@ class Builder:
         at = f"{d.get('file')}:{d.get('line')}"
         fields = dict(d.get("fields") or {})
         e = {"id": self.id(key)}
-        if k == "folder":
+        if d.get("built"):
+            e.update(type="folder", title=d["name"], secret=True)
+        elif k == "folder":
             e.update(type="folder", title=d["name"])
             if fields.get("open", ("json", False)) == ("json", False):
                 e["collapsed"] = True
@@ -528,6 +575,8 @@ class Builder:
                 raise Refused(f"{at}: Desmos has no formula for '{x}' (put the value in quotes, or yes / no)")
         for x, v in w.get("also", {}).items():
             e.setdefault(x, v)
+        if d.get("object") and k == "define" and not {"color", "colorLatex"} & set(e) and (not w or "color" in w["order"].split(",")):
+            e["color"] = self.tint(d["name"])
         for x, v in self.memory["spelling"].get(key, {}).items():        # its old spelling, while it says the same
             a, _, b = x.partition(".")
             at_, b = (e.get(a), b) if b else (e, a)
@@ -538,6 +587,12 @@ class Builder:
             return {x: e[x] for x in order}
         first = ("type", "id", "folderId", "title", "color", "latex", "name", "text", "image_url")
         return {x: e[x] for x in [y for y in first if y in e] + [y for y in e if y not in first]}
+
+    def tint(self, name):
+        if not self.tints:
+            own = {d["name"]: d for d in self.decls if d["kind"] == "define"}
+            self.tints = {n: d["body"] for n, d in own.items()}, {n: d.get("params") for n, d in own.items()}
+        return tint(name, *self.tints)
 
     def same(self, old, new, field):
         if field == "label":
@@ -585,7 +640,8 @@ class Builder:
             put(k, home[items[k]["id"]])
         for x in self.memory["items"]:
             if "raw" in x:
-                out.append(x["raw"])
+                if x["raw"]["id"] != CONSTRUCTION or "folder:" + CONSTRUCTION not in items:       # an empty one stands in no source
+                    out.append(x["raw"])
                 continue
             if x["key"] in items:
                 put(x["key"], x.get("in"))
@@ -628,7 +684,7 @@ class Builder:
     def type_words(self):
         """[(declaration, the word for what it is: "point", "list", "fcn" ... or None)] of every definition. "var": an action writes to it, and nothing in front of it says so"""
         types, out = self.types(), []
-        kinds = Kinds({d["name"]: d["body"] for d in self.decls if d["kind"] in ("define", "action") and d["name"] in types}, {})
+        kinds = Kinds({d["name"]: d["body"] for d in self.decls if d["kind"] in ("define", "action") and d["name"] in types}, {}, self.space)
         for d in self.decls:
             is_, many, params = types.get(d.get("name"), (None, False, None)) if d["kind"] in ("define", "action") and named(d) else (None, False, None)
             if is_ not in (None, "action") and params is None and kinds.unsure(d["body"]):
@@ -659,7 +715,7 @@ class Builder:
 
     def missing_types(self):
         """for check --strict: every definition says its type, in the words of today, and a loop is written in one way"""
-        return [f"{f}:{n}: write a loop with =, `for k = list`, not `for k in list` (`in` asks: 3 in list)" for f, n in self.loops] + [f"{f}:{n}: " + (syntax.OLD_SIGNS.get(w) or f"write {syntax.TODAY[w]}, not {w}") for f, n, w in self.old_words] + [told(d, f"{d.get('own') or d['name']} doesn't say its type: write {w} {d.get('own') or d['name']}") for d, w in self.untyped()] + [told(d, f"an action changes {d.get('own') or d['name']}: write var {d.get('own') or d['name']}, not {d['typeWord']}") for d in self.changed()] + lost(self.decls)
+        return [f"{f}:{n}: write a loop with =, `for k = list`, not `for k in list` (`in` asks: 3 in list)" for f, n in self.loops] + [f"{f}:{n}: " + (syntax.OLD_SIGNS.get(w) or f"write {syntax.TODAY[w]}, not {w}") for f, n, w in self.old_words] + [told(d, f"{d.get('own') or d['name']} doesn't say its type: write {w} {d.get('own') or d['name']}") for d, w in self.untyped()] + [told(d, f"an action changes {d.get('own') or d['name']}: write var {d.get('own') or d['name']}, not {d['typeWord']}") for d in self.changed()] + lost(self.decls, self.space)
 
     def wrong_types(self):
         """point P = 3 is a mistake: a type that is written must be right"""
@@ -670,7 +726,7 @@ class Builder:
             if said and right not in (None, "var", said):
                 out.append(told(d, f"{d.get('own') or d['name']} is called {a(said)}, but it is {'a function: write fcn' if right == 'fcn' else f'{a(right)}: write {right}'}"))
         words = {d["name"]: d for d in self.decls if d.get("typeWord") not in (None, "action") and d["kind"] == "define"}
-        kinds = Kinds({d["name"]: d["body"] for d in self.decls if d["kind"] == "define"}, {d["name"]: d.get("params") for d in self.decls if d["kind"] == "define"})
+        kinds = Kinds({d["name"]: d["body"] for d in self.decls if d["kind"] == "define"}, {d["name"]: d.get("params") for d in self.decls if d["kind"] == "define"}, self.space)
         for d in self.decls if words else ():                 # number a = 1, and an action writes a list to it
             for x in doings(d):
                 for n, v, own in writes(x):
@@ -686,7 +742,7 @@ class Builder:
     def types(self):
         """{name: [what it is or gives (graphs.Kinds), is it a list, parameters or None]} of every definition"""
         own = [d for d in self.decls if d["kind"] in ("define", "action") and named(d) and isinstance(d.get("body"), tuple)]
-        kinds = Kinds({d["name"]: d["body"] for d in own}, {d["name"]: d.get("params") for d in own})
+        kinds = Kinds({d["name"]: d["body"] for d in own}, {d["name"]: d.get("params") for d in own}, self.space)
         out = {}
         for d in own:
             params = dict.fromkeys(d.get("params") or (), False)
@@ -834,7 +890,7 @@ def compile_(project, memory=None):
         for d in every:
             one_with(d)
     b.slow = [] if bad else slow(every)
-    b.notes = [] if bad else overwritten(every) + unseen(b.decls, b.names) + lost(b.decls) + once([told(d, m) for d, m, wrong in matrices(b.decls) if not wrong]) + geometry(b.decls) + called_curves(b.decls) + once(
+    b.notes = [] if bad else overwritten(every) + unseen(b.decls, b.names) + lost(b.decls, b.space) + once([told(d, m) for d, m, wrong in matrices(b.decls) if not wrong]) + geometry(b.decls, product(rest)) + called_curves(b.decls) + once(
         told(d, f"{d.get('own') or d.get('name') or 'this'} sets {n} in two `if`s after each other. If both hold at once, Desmos refuses the whole action and says nothing: `else if` makes sure that only one does")
         for d, n in both)
     b.notes += [] if bad else parts.notes()

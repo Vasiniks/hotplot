@@ -16,7 +16,9 @@ The zip is the one GitHub built and tested: `gh run download -n hotplot-extensio
 > - A light look that fits Desmos, and a dark one
 > - Eight example programs and a manual
 >
-> For games and other large graphs there is a second button, Engine. It runs the same graph in a separate engine, and hands it back to Desmos when you press it again. There you can also save the graph as a video or GIF, and see what makes it slow. It doesn't do 3D or simulations.
+> For games and other large graphs there is a second button, Engine. It runs the same graph in a separate engine, and hands it back to Desmos when you press it again. There you can also save the graph as a video or GIF, and see what makes it slow. It is for the graphing calculator only, and doesn't do simulations.
+>
+> The editor also works in Desmos Geometry and Desmos 3D.
 >
 > Works beside DesModder.
 >
@@ -41,7 +43,7 @@ The zip is the one GitHub built and tested: `gh run download -n hotplot-extensio
 ## Privacy
 
 **Single purpose**
-> Lets people write and run graphs of the Desmos graphing calculator as code.
+> Lets people write and run Desmos graphs as code.
 
 **storage**
 > Keeps the user's programs and the settings of the editor in the browser.
@@ -49,8 +51,8 @@ The zip is the one GitHub built and tested: `gh run download -n hotplot-extensio
 **unlimitedStorage**
 > A program can contain pictures, and with those it can be larger than the usual limit.
 
-**Access to www.desmos.com/calculator** (content scripts)
-> The editor is shown on this page, and reads and changes the graph that is open there. It runs on no other page.
+**Access to www.desmos.com/calculator, /geometry and /3d** (content scripts)
+> The editor is shown on these pages, and reads and changes the graph that is open there. It runs on no other page.
 
 **Remote code**: No. The compiler and the engine are WebAssembly files inside the package.
 

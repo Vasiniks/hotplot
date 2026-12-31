@@ -120,7 +120,8 @@ circle | circle(center, radius) | A circle. In the graphing calculator write its
 arc | arc(P, Q, R) | The arc of a circle through three points. | 
 angle | angle(P, Q, R) | The angle at Q. | 
 directedangle | directedangle(P, Q, R) | The angle at Q with its direction. | 
-triangle | triangle(P, Q, R) | A triangle. In the graphing calculator use polygon. | 
+triangle | triangle(P, Q, R) | A triangle in space. In the graphing calculator use polygon. | 
+sphere | sphere(center, radius) | A ball around a point in space. | 
 center | center(circle) | The middle of a circle. | 
 radius | radius(circle) | The radius of a circle. | 
 area | area(shape) | The area of a polygon or circle. | 
@@ -197,6 +198,9 @@ pointSize | pointSize: 9 | How large the points are, in pixels.
 pointOpacity | pointOpacity: 0.5 | How solid the points are: 0 not seen, 1 solid.
 parametricDomain | parametricDomain: 0 to 2 * pi | From where to where t goes in a curve like (cos(t), sin(t)). Without it from 0 to 1.
 polarDomain | polarDomain: 0 to 6 * pi | From where to where theta goes in a curve like r = theta.
+parametricDomain3Du | parametricDomain3Du: -1 to 1 | From where to where u goes in a surface like (u, v, u * v) (Desmos 3D).
+parametricDomain3Dv | parametricDomain3Dv: -1 to 1 | From where to where v goes in a surface like (u, v, u * v) (Desmos 3D).
+parametricDomain3Dphi | parametricDomain3Dphi: 0 to pi | From where to where φ goes in a surface like ρ = φ (Desmos 3D).
 clickDescription | clickDescription: "throws the ball" | What a screen reader says of something that can be clicked.
 dragMode | dragMode: "XY" | How it can be dragged: "NONE", "X", "Y", "XY" or "AUTO". A point with a click is not dragged: Desmos would ignore the click.
 """
@@ -227,7 +231,7 @@ As in mathematics: `csc` `sec` `cot` `arccsc` `arcsec` `arccot`, `sinh` `cosh` `
 
 ## Only in Desmos's geometry tool
 
-The graphing calculator refuses these, so don't use them: """
+The graphing calculator refuses these ([geometry.md](geometry.md)): """
 HIDDEN = """
 
 ## Hidden functions
@@ -254,7 +258,7 @@ def page():
             out.append(f"- {forms}: {c['text']}{example}\n")
     refused = [n for n, c in cards.items() if c.get("geometry")]
     values = lambda a, b: f"{a}" if a == b else f"{a} or more" if b is None else f"{a} to {b}"  # noqa: E731
-    return "".join([*out, MORE, " ".join(f"`{n}`" for n in refused), ".", HIDDEN, *(f"| `{n}` | {values(a, b)} | {s} |\n" for n, (a, b, s) in FRAGILE.items())])
+    return "".join([*out, MORE, " ".join(f"`{n}`" for n in refused if n not in ("sphere", "triangle")), ".\n\nOnly in Desmos 3D ([space.md](space.md)): `sphere` `triangle`, and `segment` `vector` there, too.", HIDDEN, *(f"| `{n}` | {values(a, b)} | {s} |\n" for n, (a, b, s) in FRAGILE.items())])
 
 
 def rows(text):

@@ -1,6 +1,7 @@
 // The Desmos calculator of the page.
 import type { Graph } from '../shared/graph.ts';
-import { byId, equal, merged, own, SETTING } from '../shared/graph.ts';
+import { byId, CONSTRUCTION, equal, merged, own, SETTING } from '../shared/graph.ts';
+import { productOf, SPACE } from '../shared/settings.ts';
 import type { Shown } from '../shared/protocol.ts';
 import { digits, listed } from '../shared/show.ts';
 
@@ -34,7 +35,10 @@ export class Desmos {
   private helpers = new Map<string, Helper[]>();
   private readonly calc: Calculator;
 
-  constructor(calc: Calculator) { this.calc = calc; }
+  /** null: the graphing calculator */
+  readonly product: string | null;
+
+  constructor(calc: Calculator) { this.calc = calc; this.product = productOf(calc.getState()); }
 
   /** Desmos can throw its calculator away and make another: the old one knows no graph any more */
   alive() { return window.Calc === this.calc && !!this.calc.graphpaperBounds; }
@@ -51,6 +55,24 @@ export class Desmos {
     }
   }
 
+  /** Desmos 3D doesn't say when it is turned, and its state knows of it only a second after the mouse was let go: after everything that could have turned it, that is looked at for three */
+  onTurn(home: HTMLElement, f: () => void, signal: AbortSignal) {
+    if (this.product !== SPACE) return;
+    let last = this.turn(), due = 0;
+    const look = (left: number) => {
+      clearTimeout(due);
+      due = window.setTimeout(() => {
+        if (signal.aborted || !this.alive()) return;
+        const now = this.turn();
+        if (now !== last) { last = now; f(); }
+        if (left) look(left - 1);
+      }, 250);
+    };
+    for (const t of ['pointerup', 'wheel', 'keyup', 'click']) home.addEventListener(t, () => look(12), { capture: true, passive: true, signal });
+    signal.addEventListener('abort', () => clearTimeout(due));
+  }
+  private turn() { return JSON.stringify(this.state().graph.worldRotation3D ?? null); }
+
   onSelect(f: (id: string) => void) { this.calc.observe('selectedExpressionId', () => { const id = this.selected(); if (id) f(id); }); }
 
   /** puts the changed items of the program into the running graph */
@@ -65,11 +87,12 @@ export class Desmos {
 
   /** a few formulas or colours: without loading the whole graph again */
   private applyFew(running: Graph, program: Graph, changed: string[]) {
-    const now = byId(own(running)), want = byId(program);
-    if (changed.length > 20 || changed.some(c => c === 'ticker' || c.startsWith(SETTING)) || !equal([...now.keys()], [...want.keys()])) return false;
+    const now = byId(own(running)), want = byId(program), ids = (all: Map<string, unknown>) => [...all.keys()].filter(id => id !== CONSTRUCTION);
+    if (changed.length > 20 || changed.some(c => c === 'ticker' || c.startsWith(SETTING)) || !equal(ids(now), ids(want))) return false;
     const few: object[] = [];
     for (const id of changed) {
-      const a = now.get(id)!, b = want.get(id)!;
+      const a = now.get(id), b = want.get(id);
+      if (!a || !b) return false;
       if (a.type !== 'expression' || b.type !== 'expression') return false;
       const differ = Object.keys({ ...a, ...b }).filter(k => !equal(a[k], b[k]) && !(k === 'color' && !(k in b)));
       if (!differ.every(k => DIRECT.has(k) && k in b)) return false;
@@ -105,16 +128,17 @@ export class Desmos {
 
   /** Desmos tells no value for points: two helpers read their coordinates */
   private point(id: string, latex: string) {
-    const name = latex.match(/^([A-Za-z](?:_\{\w+\})?|\\[A-Za-z]+(?:_\{\w+\})?)=/)?.[1];
+    const name = latex.match(/^([A-Za-z](?:_\{\w+\})?|\\[A-Za-z]+(?:_\{\w+\})?|\\token\{\d+\})=/)?.[1];
     if (!name || latex.includes('\\to')) return '';
     let own = this.helpers.get(id);
     if (!own) {
       if (this.helpers.size >= 40) return '';
-      this.helpers.set(id, own = ['x', 'y'].map(c => this.calc.HelperExpression({ latex: `${name}.${c}` })));
+      this.helpers.set(id, own = (this.product === SPACE ? ['x', 'y', 'z'] : ['x', 'y']).map(c => this.calc.HelperExpression({ latex: `${name}.${c}` })));
     }
-    const [x, y] = own as [Helper, Helper];
+    const [x, y, z] = own as [Helper, Helper, Helper?];
     if (x.listValue && y.listValue) return `${x.listValue.length} points`;
-    return Number.isFinite(x.numericValue) && Number.isFinite(y.numericValue) ? `(${digits(x.numericValue)}, ${digits(y.numericValue)})` : '';
+    const all = [x, y, ...(z && Number.isFinite(z.numericValue) ? [z] : [])].map(h => h.numericValue);      // a point of the plane has no z
+    return all.every(Number.isFinite) ? `(${all.map(digits).join(', ')})` : '';
   }
 
   run(latex: string) { this.calc.controller.dispatch({ type: 'action-single-step', latex }); }
@@ -133,6 +157,7 @@ export class Desmos {
 
   /** the paper gets another size, and shows the same part of the plane */
   keeping(change: () => void) {
+    if (this.product === SPACE) { change(); return this.calc.resize(); }      // a box is seen whole in every window
     const { left, right, bottom, top } = this.calc.graphpaperBounds.mathCoordinates;
     change();
     this.calc.resize();

@@ -16,7 +16,7 @@
 //! for, or one whose normal form would say anything else than the formula, is kept as it is, with its names marked.
 use crate::python::is_space;
 use crate::room;
-use crate::signs::{is_letter, read_greek};
+use crate::signs::{is_in_graph, read_greek, read_objects};
 use crate::tree::{Binds, Held, Names, Node, Piece, Sign, Str, Tree, builtin, grouped, name, num, op, own_theta, word};
 use Node::*;
 use std::borrow::Cow;
@@ -85,7 +85,7 @@ pub fn scan(text: &str, at: usize) -> Option<(Kind, usize)> {
         }
         '.' if rest.starts_with("...") => (Kind::Dots, 3),
         '.' if digits(1) > 0 => (Kind::Num, 1 + digits(1)),
-        c if is_letter(c) => {
+        c if is_in_graph(c) => {
             let start = c.len_utf8();
             let inside = if rest[start..].starts_with("_{") { run(start + 2, u8::is_ascii_alphanumeric) } else { 0 };
             if inside > 0 && b.get(start + 2 + inside) == Some(&b'}') {
@@ -1004,7 +1004,7 @@ fn put_sum(f: &str, xs: &[Tree], out: &mut String) -> bool {
 
 /// a name at the start of a text: how long it is
 fn name_at(text: &str) -> Option<usize> {
-    let first = text.chars().next().filter(|&c| is_letter(c))?;
+    let first = text.chars().next().filter(|&c| is_in_graph(c))?;
     let start = first.len_utf8();
     let inside = text[start..].strip_prefix("_{").map_or(0, |s| s.bytes().take_while(u8::is_ascii_alphanumeric).count());
     Some(if inside > 0 && text[start + 2 + inside..].starts_with('}') { start + 3 + inside } else { start })
@@ -1144,6 +1144,7 @@ fn same_bones(new: &str, old: &str) -> Option<bool> {
 
 /// a formula kept as it is, with the names in it marked
 pub fn raw(text: &str) -> Tree {
+    let text = &*read_objects(text);
     let (mut pieces, mut plain, mut at) = (vec![], 0, 0);
     while at < text.len() {
         let found = scan(text, at);

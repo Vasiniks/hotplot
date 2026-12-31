@@ -1,7 +1,8 @@
 //! The files of a project -> every declaration of its source, in order, with what a name means settled.
 use crate::build::Refused;
-use crate::declaration::{Decl, Field, Kind, Var};
+use crate::declaration::{Decl, Field, Kind, Place, Var};
 use crate::fragile::is_fragile;
+use crate::graphs::{Product, SURFACE, product};
 use crate::groups::{apart, joined_path};
 use crate::json::Object;
 use crate::parts::{Parts, all_of, put_in_place};
@@ -9,7 +10,7 @@ use crate::project::Project;
 use crate::room;
 use crate::settings;
 use crate::syntax::{COLORS, OWN, colored, read, yields};
-use crate::tree::{Held, Names, Node, Str, Tree, any, bound_in, grouped, is_action, name, op, over, transposed, with_bound};
+use crate::tree::{Held, Names, Node, Sign, Str, Tree, any, bound_in, compare, grouped, is_action, name, op, over, transposed, with_bound};
 use Node::*;
 use serde_json::json;
 
@@ -33,6 +34,10 @@ pub fn load(project: &Project) -> Result<Source, Refused> {
     words.dedup();
     let defined = given_names(&items);
     given_back(&mut items, &defined);
+    let built: Vec<Place> = items.iter().filter(|d| d.is_construction()).map(|d| d.at.clone()).collect();
+    if let [first, second, ..] = &built[..] {
+        return Err(Refused(format!("{second}: a second construction (Desmos has one; the first: {first})")));
+    }
     let (items, mut parts) = put_in_place(items).map_err(Refused::from)?;
     (parts.loops, parts.words) = (loops, words);
     let (mut decls, mut ticker) = (vec![], None);
@@ -48,7 +53,25 @@ pub fn load(project: &Project) -> Result<Source, Refused> {
         let told = settings::read(&text).map_err(|(line, what)| Refused(format!("{}:{line}: {what}", settings::FILE)))?;
         settings::put(&mut rest, told);
     }
+    let of = product(&rest);
+    if of == Some(Product::Space) {
+        decls.iter_mut().for_each(surface);
+    }
+    if let (Some(at), true) = (built.first(), of != Some(Product::Geometry)) {
+        let (word, file) = (settings::GEOMETRY, settings::FILE);
+        return Err(Refused(format!("{at}: a construction is for Desmos Geometry: write `product: \"{word}\"` in {file} (a folder with this name: folder \"construction\")")));
+    }
     Ok(Source { decls, ticker, rest, parts })
+}
+
+/// z = x * y: in a graph in space that is a surface, and no definition of z
+fn surface(d: &mut Decl) {
+    let is_enum = d.group.as_ref().is_some_and(|(kind, ..)| *kind == Kind::Enum);
+    if d.is(Kind::Define) && SURFACE.contains(&&**d.name()) && d.bare && !d.has_params() && !is_enum {
+        let left = name(d.name().clone());
+        d.body = d.body.take().map(|x| compare(left, Sign::Equal, x));
+        (d.kind, d.name, d.surface, d.bare, d.var) = (Kind::Draw, None, true, false, Var::No);
+    }
 }
 
 /// the declarations of a file and those it includes

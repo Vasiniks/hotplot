@@ -20,7 +20,7 @@ names.txt (only needed to give a graph that is taken over better names than it h
 import re
 from pathlib import Path
 
-from .signs import LETTER
+from .signs import LETTER, OBJECT
 from .syntax import FRAGILE, RESERVED
 
 SYMBOL = rf"[{LETTER}]_\{{[A-Za-z0-9]+\}}"
@@ -56,8 +56,10 @@ class Locals:
         return self.given[key]
 
 
-def guess(old):
+def guess(old, what=None):
     """a source name for a graph name nobody has named: R_{oundMoney} -> roundMoney, J_{Owned} -> jOwned"""
+    if old[0] == OBJECT:                                      # \\token{12}, a point: point12
+        return (what or "object") + old[3:-1]
     name = old[0].lower() + old[3:-1] if len(old) > 1 else old
     return name + "Value" if name in RESERVED or name in FRAGILE else name
 

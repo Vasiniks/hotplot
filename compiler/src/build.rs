@@ -8,7 +8,7 @@ use crate::declaration::{Decl, Field, Kind};
 use crate::formula::{self, normal, read};
 use crate::functions::of_geometry;
 use crate::fragile::is_fragile;
-use crate::graphs::{FORMULAS, Kinds, MOVES, What, is_truthy, items, items_mut, labels, spots, text_of};
+use crate::graphs::{CONSTRUCTION, FORMULAS, Kinds, MOVES, Params, Product, Trees, What, is_truthy, items, items_mut, labels, letters, product, spots, text_of, tint};
 use crate::groups::joined;
 use crate::json::{Object, equal};
 use crate::load::load;
@@ -19,7 +19,7 @@ use crate::python::close_matches;
 use crate::rename::rename;
 use crate::room;
 use crate::short::expand_all;
-use crate::signs::{for_desmos, write_greek};
+use crate::signs::{OBJECT, for_desmos, write_greek};
 use crate::steps::{Cannot, Defs, late, merged, nested};
 use crate::syntax::{self, Mistake, RANGES, show, write_one};
 use crate::texts::{from_braces, in_braces, in_note};
@@ -89,6 +89,11 @@ pub fn is_complex(state: &Object) -> bool {
 pub struct Builder {
     pub memory: Memory,
     pub complex: bool,
+    pub product: Option<Product>,
+    /// letters that mean something in this product only, like z in space
+    letters: Vec<&'static str>,
+    /// the definitions, when there is a construction: what its objects are decides about their colors
+    tints: Option<(Trees, Params)>,
     /// {what a declaration is known by: its item in memory.json}
     pub was: HashMap<Str, Object>,
     /// {source name: graph name}
@@ -106,7 +111,54 @@ pub struct Builder {
     old_folders: HashSet<Str>,
 }
 
+/// the objects of a construction are \token{1}, \token{2} ... for Desmos: the number they had, or the one their name ends with (point12), or the first that is free
+fn number_objects(decls: &[Decl], names: &mut IndexMap<Str, Str>) {
+    let defined = |d: &Decl| if d.is_named() { vec![d.name().clone()] } else { d.defines.clone() };
+    let objects: Vec<Str> = decls.iter().filter(|d| d.object).flat_map(defined).collect();
+    let is_one = |g: &str| g.starts_with(OBJECT);
+    for (n, g) in names.iter_mut().filter(|(n, g)| is_one(g) && !objects.contains(n)) {
+        *g = desmos(n); // it was one, and stands outside now
+    }
+    let numbered = |k: &str| Str::from(format!("{OBJECT}_{{{k}}}"));
+    let (old, new): (Vec<Str>, Vec<Str>) = objects.into_iter().partition(|n| is_one(&names[n]));
+    let mut taken: HashSet<Str> = old.iter().map(|n| names[n].clone()).collect();
+    let mut later = vec![];
+    for n in new {
+        let digits = n[n.trim_end_matches(|c: char| c.is_ascii_digit()).len()..].trim_start_matches('0');
+        let own = numbered(digits);
+        if digits.is_empty() || !taken.insert(own.clone()) { later.push(n) } else { drop(names.insert(n, own)) }
+    }
+    let mut k = 1;
+    for n in later {
+        while !taken.insert(numbered(&k.to_string())) {
+            k += 1;
+        }
+        names.insert(n, numbered(&k.to_string()));
+    }
+}
+
 impl Builder {
+    pub fn space(&self) -> bool {
+        self.product == Some(Product::Space)
+    }
+
+    pub fn letters(&self) -> &[&'static str] {
+        &self.letters
+    }
+
+    /// a letter that means something by itself in this graph
+    pub fn is_free(&self, n: &str) -> bool {
+        is_free(n) || self.complex && n == "i" || self.letters.contains(&n)
+    }
+
+    fn know_objects(&mut self, decls: &[Decl]) {
+        if decls.iter().any(|d| d.object) {
+            let own = || decls.iter().filter(|d| d.is(Kind::Define));
+            let trees = own().filter_map(|d| Some((d.name().clone(), d.body.clone()?))).collect();
+            self.tints = Some((trees, own().filter(|d| d.has_params()).map(|d| (d.name().clone(), d.params().to_vec())).collect()));
+        }
+    }
+
     /// rest: what graph.json says
     pub fn new(decls: &[Decl], memory: Memory, rest: &Object) -> Self {
         let complex = is_complex(rest);
@@ -117,6 +169,7 @@ impl Builder {
                 names.insert(n.clone(), memory.names.get(n).cloned().unwrap_or_else(|| desmos(n)));
             }
         }
+        number_objects(decls, &mut names);
         let taken = names.values().chain(memory.locals.values().flat_map(|own| own.values())).cloned().chain(complex.then(|| "i".into())).collect();
         let is_folder = |x: &&Object| key_of(x).is_some_and(|key| key.starts_with("folder:"));
         Builder {
@@ -128,6 +181,9 @@ impl Builder {
             count: HashMap::new(),
             ids: HashMap::new(),
             given_ids: HashSet::new(),
+            letters: letters(rest, |n| decls.iter().any(|d| d.is_named() && &**d.name() == n)),
+            product: product(rest),
+            tints: None,
             names,
             memory,
             complex,
@@ -138,6 +194,9 @@ impl Builder {
     pub fn key(&mut self, d: &Decl) -> Str {
         if d.is_named() {
             return d.name().clone();
+        }
+        if d.is_construction() {
+            return format!("folder:{CONSTRUCTION}").into();
         }
         let name = d.name.as_ref().map(|name| name.to_string()).unwrap_or_else(|| {
             // a note, a drawing without a title: by what it says
@@ -157,6 +216,9 @@ impl Builder {
         if let Some(id) = self.ids.get(key) {
             return id.clone();
         }
+        if key.strip_prefix("folder:") == Some(CONSTRUCTION) {
+            return CONSTRUCTION.into();
+        }
         let words: Vec<&str> = key.split(|c: char| !c.is_ascii_alphanumeric()).filter(|s| !s.is_empty()).collect();
         let base = format!("src-{}", words.join("-"));
         let (mut id, mut k) = (Str::from(&*base), 2);
@@ -175,7 +237,7 @@ impl Builder {
             if let Some(name) = self.names.get(n) {
                 return name.clone();
             }
-            if is_free(n) || self.complex && &**n == "i" {
+            if self.is_free(n) {
                 return n.clone();
             }
         }
@@ -221,6 +283,7 @@ impl Builder {
         let put = |e: &mut Object, field: &str, v: Value| _ = e.insert(field.into(), v);
         put(&mut e, "id", (&*self.id(key)).into());
         match d.kind {
+            Kind::Folder if d.is_construction() => e.extend([("type", Value::from("folder")), ("title", (&**d.name()).into()), ("secret", true.into())].map(|(k, v)| (k.to_string(), v))),
             Kind::Folder => {
                 put(&mut e, "type", "folder".into());
                 put(&mut e, "title", (&**d.name()).into());
@@ -335,6 +398,10 @@ impl Builder {
         for (x, v) in was_there("also").and_then(Value::as_object).into_iter().flatten() {
             e.entry(x.clone()).or_insert_with(|| v.clone());
         }
+        let colored = e.contains_key("color") || e.contains_key("colorLatex");
+        if d.object && d.is(Kind::Define) && !colored && (was.is_none() || order_of(was.as_ref()).contains(&"color")) {
+            put(&mut e, "color", self.tint(d.name()).into());
+        }
         for (x, old) in self.memory.spelling.get(key).into_iter().flatten() {
             // its old spelling, while it says the same
             let (inside, field) = x.split_once('.').filter(|(_, b)| !b.is_empty()).map_or((None, &**x), |(a, b)| (Some(a), b));
@@ -351,6 +418,11 @@ impl Builder {
         let order = order_of(was.as_ref());
         let usual = ["type", "id", "folderId", "title", "color", "latex", "name", "text", "image_url"];
         Ok(if same_keys(&order, &e) { with_order(e, &order) } else { with_order(e, &usual) })
+    }
+
+    /// the color of an object that says nothing about it
+    fn tint(&self, name: &Str) -> &'static str {
+        self.tints.as_ref().map_or("", |(trees, params)| tint(name, trees, params))
     }
 
     /// how a slider moves, as Desmos has it; None: as it is in the beginning
@@ -402,6 +474,7 @@ impl Builder {
         self.count.clear();
         self.ids.clear();
         self.given_ids.clear();
+        self.know_objects(decls);
         for at in 0..decls.len() {
             let key = self.key(&decls[at]);
             let e = self.item(project, &decls[at], &key)?;
@@ -434,7 +507,9 @@ impl Builder {
         }
         for x in &self.memory.items {
             if let Some(Value::Object(raw)) = x.get("raw") {
-                out.push(raw.clone());
+                if text_of(raw, "id") != CONSTRUCTION || !made.contains_key(&*format!("folder:{CONSTRUCTION}")) {
+                    out.push(raw.clone()); // an empty construction stands in no source
+                }
                 continue;
             }
             let key = Str::from(text_of(x, "key"));
@@ -590,9 +665,9 @@ fn compiled(project: &Project, memory: Memory) -> Result<Compiled> {
     let slow = slow(&every);
     let mut notes = overwritten(&every);
     notes.extend(unseen(&every[..many], &b.names));
-    notes.extend(lost(&every[..many]));
+    notes.extend(lost(&every[..many], b.space()));
     notes.extend(once(matrices(&every[..many]).into_iter().filter(|(_, refused)| !refused).map(|(said, _)| said)));
-    notes.extend(geometry(&every[..many]));
+    notes.extend(geometry(&every[..many], b.product));
     notes.extend(called_curves(&every[..many]));
     notes.extend(written_twice(&every, both));
     notes.extend(source.parts.notes());
@@ -694,7 +769,7 @@ fn unseen(decls: &[Decl], names: &IndexMap<Str, Str>) -> Vec<String> {
 }
 
 /// notes: what compiles, but can't be meant. A formula with x or y in it is a curve and no value, and yes is no place in a list
-pub fn lost(decls: &[Decl]) -> Vec<String> {
+pub fn lost(decls: &[Decl], space: bool) -> Vec<String> {
     let mut out = vec![];
     for d in decls {
         for n in &d.yes_places {
@@ -709,7 +784,7 @@ pub fn lost(decls: &[Decl]) -> Vec<String> {
         let read = names_in(x);
         let is_lost = |n: &&&str| read.iter().any(|m| **m == ***n) && !bound_in(x).iter().any(|(_, m)| **m == ***n) && !(**n == "r" && r_is_known);
         let own = d.own_name();
-        match ["x", "y", "r"].iter().find(is_lost) {
+        match (if space { ["x", "y", "z"] } else { ["x", "y", "r"] }).iter().find(is_lost) {
             None => {}
             Some(&"r") => out.push(d.told(&format!("{own} has no value: nothing defines r"))),
             Some(n) => out.push(d.told(&format!(
@@ -729,7 +804,7 @@ const BY_HAND: usize = 9;
 fn matrices(decls: &[Decl]) -> Vec<(String, bool)> {
     let bodies = || decls.iter().filter(|d| d.is_named()).filter_map(|d| Some((d.name().clone(), d.body.clone()?)));
     let params = decls.iter().filter(|d| d.is_named() && d.has_params()).map(|d| (d.name().clone(), d.params().to_vec())).collect();
-    let (mut kinds, mut out) = (Kinds::new(bodies().collect(), params), vec![]);
+    let (mut kinds, mut out) = (Kinds::new(bodies().collect(), params, false), vec![]);
     for d in decls {
         let own = d.params().iter().cloned().collect();
         for x in d.formulas() {
@@ -830,9 +905,20 @@ fn called_curves(decls: &[Decl]) -> Vec<String> {
     once(out)
 }
 
+/// tried in Desmos 3D, which refuses them
+#[rustfmt::skip]
+const NOT_IN_SPACE: [&str; 24] = ["line", "ray", "circle", "arc", "polygon", "glider", "parallel", "perpendicular", "anglebisector", "angle", "directedangle", "angles",
+    "directedangles", "supplement", "coterminal", "intersection", "strictintersection", "translate", "rotate", "dilate", "reflect", "histogram", "dotplot",
+    "boxplot"];
+const ONLY_IN_SPACE: [&str; 2] = ["sphere", "triangle"];
+
 /// notes: functions of Desmos's geometry tool, which its graphing calculator refuses
-fn geometry(decls: &[Decl]) -> Vec<String> {
-    let those = of_geometry();
+fn geometry(decls: &[Decl], of: Option<Product>) -> Vec<String> {
+    let those: Vec<&str> = match of {
+        Some(Product::Space) => NOT_IN_SPACE.to_vec(),
+        Some(Product::Geometry) => ONLY_IN_SPACE.to_vec(),
+        None => of_geometry().into_iter().collect(),
+    };
     let mut out = vec![];
     for d in decls {
         let mut found: Option<Str> = None;
@@ -840,20 +926,26 @@ fn geometry(decls: &[Decl]) -> Vec<String> {
             each(x, |y| {
                 if let Builtin(f, ..) = &**y
                     && found.is_none()
-                    && those.contains(&f[..])
+                    && those.contains(&&f[..])
                 {
                     found = Some(f.clone());
                 }
             });
         }
         let Some(f) = found else { continue };
-        let instead = match &*f {
+        if of == Some(Product::Space) {
+            let more = if &*f == "polygon" { ": write triangle(P, Q, R)" } else { "" };
+            out.push(d.told(&format!("Desmos 3D has no {f}{more}")));
+            continue;
+        }
+        let place = if ONLY_IN_SPACE.contains(&&*f) { "Desmos 3D" } else { "Desmos's geometry tool, the graphing calculator refuses it" };
+        let instead = if of.is_some() { "" } else { match &*f {
             "circle" => ": write (x - 1)^2 + (y - 2)^2 = 9",
             "triangle" => ": write polygon(P, Q, R)",
             "segment" | "line" | "vector" => ": write \"side\": [P, Q] with `lines: yes` under it",
             _ => "",
-        };
-        out.push(d.told(&format!("{f} works only in Desmos's geometry tool, the graphing calculator refuses it{instead}")));
+        } };
+        out.push(d.told(&format!("{f} works only in {place}{instead}")));
     }
     once(out)
 }

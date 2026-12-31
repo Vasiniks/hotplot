@@ -4,18 +4,18 @@
 //! program is compiled again. If that doesn't give the graph that was asked for, the change is taken back and told instead.
 use crate::build::{Compiled, Refused, compile, roomy};
 use crate::declaration::{Decl, Kind};
-use crate::formula::{Kind as Token, scan, split_define, with_braces};
-use crate::graphs::{is_truthy, items, items_mut, normal_state, say_ends, text_of};
+use crate::formula::{Kind as Token, read, scan, split_define, with_braces};
+use crate::graphs::{CONSTRUCTION, Makes, Params, Trees, is_truthy, items, items_mut, normal_state, object_of, say_ends, text_of};
 use crate::importer::Taker;
 use crate::json::{self, Object};
 use crate::fragile::is_fragile;
-use crate::names::desmos;
+use crate::names::{desmos, guess_object};
 use crate::project::{Project, Texts};
 use crate::python::strip;
 use crate::shorten::shorten_all;
-use crate::signs::{is_formula, read_greek, write_greek};
+use crate::signs::{OBJECT, is_formula, read_greek, write_greek};
 use crate::syntax::{Line, Mistake, is_reserved, is_syntax, lines_and_groups, lines_of, rows_in_texts, write_one};
-use crate::tree::Str;
+use crate::tree::{Names, Str};
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -285,10 +285,26 @@ fn declarations(taker: &mut Taker) -> Result<HashMap<Str, Decl>, Refused> {
 fn exact_names(state: &Object, names: &HashMap<Str, Str>) -> HashMap<Str, Str> {
     let mut out = names.clone();
     let mut taken: HashSet<Str> = names.values().cloned().collect();
+    let (mut objects, mut params) = (Trees::new(), Params::new());
+    for d in items(state).iter().filter_map(Value::as_object).map(|e| split_define(text_of(e, "latex"))) {
+        if let Some(n) = d.name.filter(|n| n.starts_with(OBJECT)) {
+            params.extend(d.params.map(|own| (n.clone(), own)));
+            objects.insert(n, read(&d.body, &Names::new()));
+        }
+    }
     for e in items(state).iter().filter_map(Value::as_object) {
         let Some(n) = split_define(text_of(e, "latex")).name.filter(|n| !out.contains_key(n)) else { continue };
-        let own = Str::from(n.replace("_{", "").replace('}', ""));
-        if desmos(&own) == n && !is_reserved(&own) && !is_fragile(&own) && taken.insert(own.clone()) {
+        let mut own = Str::from(n.replace("_{", "").replace('}', ""));
+        let object = objects.get(&n);
+        if let Some(x) = object {
+            let what = match object_of(x, &objects, &params, &[]) {
+                _ if params.contains_key(&n) => "move",
+                Some(Makes::Is(what)) => what,
+                _ => "object",
+            };
+            own = guess_object(&n, what).into(); // a new object: point12
+        }
+        if (object.is_some() || desmos(&own) == n) && !is_reserved(&own) && !is_fragile(&own) && taken.insert(own.clone()) {
             out.insert(n, own);
         }
     }
@@ -355,7 +371,8 @@ impl<'a> Back<'a> {
     }
 
     fn work(&mut self) {
-        let changes: Vec<(Str, Option<bool>)> = self.now.iter().filter_map(|(id, e)| {
+        // the folder of a construction stands in the code when there is something in it
+        let changes: Vec<(Str, Option<bool>)> = self.now.iter().filter(|(id, _)| ***id != *CONSTRUCTION).filter_map(|(id, e)| {
             let Some(was) = self.was.get(id) else { return Some((id.clone(), None)) };
             let changed = e.keys().chain(was.keys()).filter(|k| differs(e, was, k)).collect::<IndexSet<_>>();
             // Some(true): it only moved to another folder
@@ -368,18 +385,53 @@ impl<'a> Back<'a> {
                 Some(true) => self.left.push(json!({"id": &*id, "why": "it moved to another folder; the code keeps its own order"})),
             }
         }
-        let gone: Vec<Str> = self.was.keys().filter(|id| !self.now.contains_key(*id)).cloned().collect();
-        for id in gone {
-            self.attempt(&id, |back, id| {
-                let (file, line) = back.place(id)?;
-                let new = back.cut(&file, line)?;
-                Ok(vec![Box::new(|| new)])
-            });
+        let mut late = self.objects_left();
+        while !late.is_empty() {
+            // an object can come when what it needs stands there: that may be further down
+            self.left.retain(|x| !late.iter().any(|id| x["id"] == **id));
+            for id in &late {
+                self.attempt(id, Back::add);
+            }
+            let tried = late.len();
+            late = self.objects_left();
+            if late.len() == tried {
+                break;
+            }
+        }
+        let mut gone: Vec<Str> = self.was.keys().filter(|id| !self.now.contains_key(*id) && ***id != *CONSTRUCTION).cloned().collect();
+        let before = self.left.len();
+        while !gone.is_empty() {
+            // a point can go when what needs it has gone
+            for id in &gone {
+                self.attempt(id, |back, id| {
+                    let (file, mut line) = back.place(id)?;
+                    if text_of(&back.was[id], "folderId") == CONSTRUCTION
+                        && let Some((_, heading)) = back.source.at.get(CONSTRUCTION).filter(|(there, _)| *there == file)
+                        && back.is_only_one(&file, *heading)
+                    {
+                        line = *heading; // the last one in it
+                    }
+                    let new = back.cut(&file, line)?;
+                    Ok(vec![Box::new(|| new)])
+                });
+            }
+            let still: Vec<Str> = self.left[before..].iter().filter_map(|x| Some(x["id"].as_str()?.into())).collect();
+            if still.is_empty() || still.len() == gone.len() {
+                break;
+            }
+            gone = still;
+            self.left.truncate(before);
         }
         let (was, now) = (ticker_of(&self.before), ticker_of(&self.after));
         if TICKER.iter().any(|k| differs(&was, &now, k)) {
             self.attempt("ticker", Back::ticker);
         }
+    }
+
+    /// new objects of a construction that could not be written
+    fn objects_left(&self) -> Vec<Str> {
+        let ids = self.left.iter().filter_map(|x| x["id"].as_str());
+        ids.filter(|id| !self.was.contains_key(*id) && self.now.get(*id).is_some_and(|e| text_of(e, "folderId") == CONSTRUCTION)).map(Str::from).collect()
     }
 
     /// the program with one file changed, and the pictures that speaks of
@@ -433,8 +485,8 @@ impl<'a> Back<'a> {
         let old = &self.source;
         let all_same = |a: &IndexMap<Str, Object>, b: &IndexMap<Str, Object>, mine: Option<&Str>, but: &str| {
             let is_same = |(k, e): (&Str, &Object)| b.get(k).is_some_and(|other| json::equal_objects(e, other));
-            let a = || a.iter().filter(|(k, _)| Some(*k) != mine);
-            let b_len = b.keys().filter(|k| ***k != *but).count();
+            let a = || a.iter().filter(|(k, _)| Some(*k) != mine && ***k != *CONSTRUCTION);
+            let b_len = b.keys().filter(|k| ***k != *but && ***k != *CONSTRUCTION).count();
             a().count() == b_len && a().all(|(k, e)| **k != *but && is_same((k, e)))
         };
         if id == "ticker" {
@@ -585,6 +637,12 @@ impl<'a> Back<'a> {
         (file.into(), new.join("\n"), block.first)
     }
 
+    /// does one line stand under this one, and nothing else?
+    fn is_only_one(&self, file: &str, heading: usize) -> bool {
+        let lines = lines_of(&self.source.files[file], &"".into()).unwrap_or_default();
+        all_lines(&lines).iter().any(|x| x.number == heading && x.under.len() == 1)
+    }
+
     fn cut(&self, file: &str, line: usize) -> Try<Attempt> {
         let text = &self.source.files[file];
         let (block, mut rows) = (Block::new(text, line)?, text.split('\n').collect::<Vec<_>>());
@@ -614,7 +672,7 @@ impl<'a> Back<'a> {
             }
         }
         let is_home = above.is_some_and(|above| **above == *home);
-        let (file, at, indent) = match above {
+        let (file, mut at, mut indent) = match above {
             Some(above) => {
                 let (file, line) = &self.source.at[above];
                 let block = Block::new(&self.source.files[file], *line)?;
@@ -626,7 +684,13 @@ impl<'a> Back<'a> {
                 (self.main, if strip(text).is_empty() { 0 } else { many }, 0)
             }
         };
-        let rows: Vec<&str> = self.source.files[file].split('\n').collect();
+        let mut rows: Vec<&str> = self.source.files[file].split('\n').collect();
+        if home == CONSTRUCTION && !self.source.at.contains_key(home) {
+            rows.truncate(at); // its first object
+            rows.extend((at > 0).then_some(""));
+            rows.push("construction");
+            (at, indent) = (rows.len(), STEP);
+        }
         let said = written(d, indent)?;
         let new: Vec<&str> = said.split('\n').collect();
         let is_deep = |row: &str| row.trim_start_matches(' ').starts_with('#') || row.len() - row.trim_start_matches(crate::python::is_space).len() >= 5;

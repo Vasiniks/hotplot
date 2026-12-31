@@ -30,7 +30,7 @@ impl Compiled {
     }
 
     pub fn types(&self) -> IndexMap<Str, Type> {
-        let mut kinds = kinds_of(self.definitions());
+        let mut kinds = kinds_of(self.definitions(), self.b.space());
         let mut out = IndexMap::new();
         for d in self.definitions() {
             let Some(body) = &d.body else { continue };
@@ -44,7 +44,7 @@ impl Compiled {
     /// the word for what a declaration is, for each one. "var": an action writes to it, and nothing in front of it says so
     pub fn type_words(&self) -> Vec<(&Decl, Option<String>)> {
         let types = self.types();
-        let mut kinds = Kinds::new(self.definitions().filter_map(|d| Some((d.name().clone(), d.body.clone()?))).collect(), HashMap::new());
+        let mut kinds = Kinds::new(self.definitions().filter_map(|d| Some((d.name().clone(), d.body.clone()?))).collect(), HashMap::new(), self.b.space());
         let mut word = |d: &Decl| {
             if d.var == Var::Found {
                 return Some("var".into());
@@ -114,7 +114,7 @@ impl Compiled {
         let types = self.untyped().into_iter().map(|(d, word)| d.told(&format!("{0} doesn't say its type: write {word} {0}", d.own_name())));
         let words = self.parts.words.iter().filter_map(|(file, line, word)| Some(format!("{file}:{line}: {}", old_sign(word).map(String::from).or_else(|| Some(format!("write {}, not {word}", today(word)?)))?)));
         let changed = self.changed().into_iter().map(|d| d.told(&format!("an action changes {0}: write var {0}, not {1}", d.own_name(), d.type_word.as_deref().unwrap_or(""))));
-        loops.chain(words).chain(types).chain(changed).chain(lost(&self.decls)).collect()
+        loops.chain(words).chain(types).chain(changed).chain(lost(&self.decls, self.b.space())).collect()
     }
 
     /// point P = 3 is a mistake: a type that is written must be right
@@ -132,7 +132,7 @@ impl Compiled {
         }
         let is_value = |d: &&Decl| d.is(Kind::Define);
         let words: HashMap<&Str, (&Decl, &Str)> = self.decls.iter().filter(is_value).filter_map(|d| Some((d.name(), (d, d.type_word.as_ref()?)))).collect();
-        let mut kinds = kinds_of(self.decls.iter().filter(is_value));
+        let mut kinds = kinds_of(self.decls.iter().filter(is_value), self.b.space());
         for d in &self.decls {
             // number a = 1, and an action writes a list to it
             for (n, v, own) in d.doings().into_iter().flat_map(|x| writes(x, d.params())) {

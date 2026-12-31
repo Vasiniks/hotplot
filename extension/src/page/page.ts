@@ -45,12 +45,13 @@ class Page {
   constructor(base: string, desmos: Desmos, home: HTMLElement, header: Element) {
     this.base = base; this.desmos = desmos; this.home = home;
     const { signal } = this.gone;
-    this.bar.append(this.codeButton, this.engineButton);
+    this.bar.append(this.codeButton, ...(desmos.product ? [] : [this.engineButton]));      // the engine knows only the graphing calculator
     header.append(this.bar);
     document.body.append(this.room);
     this.width(Number(localStorage.getItem(SHARE)) || 0.42);
     this.drag();
     desmos.listen(() => this.edited(), () => { this.fresh = true; this.opened(); });
+    desmos.onTurn(home, () => this.edited(), signal);
     desmos.onSelect(id => this.editor?.say({ type: 'selected', id }));
     (window as unknown as { navigation?: EventTarget }).navigation?.addEventListener('currententrychange', () => this.moved(), { signal });
     addEventListener('resize', () => this.width(this.share), { signal });
@@ -177,6 +178,7 @@ class Page {
 
   // ---- the engine
   private async run() {
+    if (this.desmos.product) return this.note('The engine shows graphs of the graphing calculator only.');
     if (this.engine) return this.halt();
     this.engineButton.disabled = true;
     const graph = this.last = this.desmos.sleep();
@@ -290,8 +292,8 @@ function button(text: string, title: string, press: () => void) {
 }
 
 const title = () => document.title.split(' | ')[0]!;
-/** which graph the page shows: the end of its address, or "new" */
-const address = () => location.pathname.split('/')[2] || 'new';
+/** which graph the page shows: the end of its address, or "new"; with the page in front where it isn't the graphing calculator */
+const address = () => { const [, page, graph] = location.pathname.split('/'); return `${page === 'calculator' ? '' : `${page}/`}${graph || 'new'}`; };
 
 async function begin() {
   const base = document.documentElement.dataset.hotplot;

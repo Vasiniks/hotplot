@@ -26,6 +26,11 @@ def programs(text):
     return [code for kind, code in re.findall(r"^```(\w*)\n(.*?)^```", text, re.M | re.S) if not kind]
 
 
+def programs_for(text, page):
+    """the programs of a page about another product, and the graph.settings it shows"""
+    return re.findall(rf"^```text\n(product.*?)^```", text, re.M | re.S)[0], re.findall(rf"^```{page}\n(.*?)^```", text, re.M | re.S)
+
+
 class Manual(unittest.TestCase):
     def right(self, folder):
         """what `check --strict` asks for, and nothing to remark"""
@@ -39,6 +44,17 @@ class Manual(unittest.TestCase):
             for n, code in enumerate(programs(read(page)), 1):
                 with self.subTest(page=page.name, program=n), tempfile.TemporaryDirectory() as folder:
                     Path(folder, "main.plot").write_text(code, "utf-8")
+                    self.right(folder)
+                    self.assertEqual(tidy(code), code)
+
+    def test_programs_for_other_products(self):
+        for page in ("geometry", "space"):
+            told, those = programs_for(read(SKILL / "manual" / f"{page}.md"), page)
+            self.assertEqual(settings.write(settings.read(told)[0]), told)
+            for code in those:
+                with self.subTest(page=page), tempfile.TemporaryDirectory() as folder:
+                    Path(folder, "main.plot").write_text(code, "utf-8")
+                    Path(folder, "graph.settings").write_text(told, "utf-8")
                     self.right(folder)
                     self.assertEqual(tidy(code), code)
 

@@ -200,6 +200,10 @@ pub struct Decl {
     /// the action that plays a sequence: "the sequence pay"
     pub sequence: Option<Str>,
     pub group: Option<Group>,
+    /// it stands in a construction, or is one
+    pub object: bool,
+    /// z = x * y in space
+    pub surface: bool,
     /// the number of its folder among all declarations
     pub home: Option<usize>,
     /// as it stood before the short forms were written out
@@ -248,6 +252,8 @@ impl Decl {
             made: false,
             sequence: None,
             group: None,
+            object: false,
+            surface: false,
             home: None,
             said: None,
             yes_places: vec![],
@@ -267,6 +273,11 @@ impl Decl {
     /// what its writer calls it
     pub fn own_name(&self) -> &Str {
         self.own.as_ref().unwrap_or_else(|| self.name())
+    }
+
+    /// the folder of the objects of Desmos Geometry
+    pub fn is_construction(&self) -> bool {
+        self.object && self.is(Kind::Folder)
     }
 
     /// is it a definition others can read or run?
@@ -318,7 +329,7 @@ pub fn say_the_same(a: &[Decl], b: &[Decl]) -> bool {
         (a.kind, &a.at.file, &a.name, &a.params, &a.body) == (b.kind, &b.at.file, &b.name, &b.params, &b.body)
             && (&a.fields, &a.slider, a.shown, a.var, a.fcn, a.nameless) == (&b.fields, &b.slider, b.shown, b.var, b.fcn, b.nameless)
             && (&a.text, &a.defines, &a.json, &a.cond, &a.rows, &a.title) == (&b.text, &b.defines, &b.json, &b.cond, &b.rows, &b.title)
-            && (&a.takes, &a.of, &a.args, &a.steps, &a.repeat, a.later) == (&b.takes, &b.of, &b.args, &b.steps, &b.repeat, b.later)
+            && (&a.takes, &a.of, &a.args, &a.steps, &a.repeat, a.later, a.object) == (&b.takes, &b.of, &b.args, &b.steps, &b.repeat, b.later, b.object)
             && say_the_same(&a.items, &b.items)
     };
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))

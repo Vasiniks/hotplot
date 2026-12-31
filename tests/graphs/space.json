@@ -1,0 +1,236 @@
+{
+ "version": 11,
+ "randomSeed": "efe93df5163be2726613cd994f1b2bc4",
+ "graph": {
+  "viewport": {
+   "xmin": -5,
+   "ymin": -5,
+   "zmin": -5,
+   "xmax": 5,
+   "ymax": 5,
+   "zmax": 5
+  },
+  "product": "graphing-3d",
+  "threeDMode": true,
+  "__v12ViewportLatexStash": {
+   "xmin": "-5",
+   "xmax": "5",
+   "ymin": "-5",
+   "ymax": "5",
+   "zmin": "-5",
+   "zmax": "5"
+  }
+ },
+ "expressions": {
+  "list": [
+   {
+    "type": "expression",
+    "id": "q0",
+    "color": "#2d70b3",
+    "latex": "z=\\sin\\left(x\\right)\\cos\\left(y\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "q1",
+    "color": "#388c46",
+    "latex": "\\left(1,2,3\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "q2",
+    "color": "#6042a6",
+    "latex": "\\left(\\cos\\left(t\\right),\\sin\\left(t\\right),t\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "q3",
+    "color": "#aaaaaa",
+    "latex": "\\left(u,v,uv\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "q4",
+    "color": "#c74440",
+    "latex": "x^{2}+y^{2}+z^{2}=4"
+   },
+   {
+    "type": "expression",
+    "id": "q5",
+    "color": "#2d70b3",
+    "latex": "S=\\operatorname{sphere}\\left(\\left(1,2,3\\right),2\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "q6",
+    "color": "#388c46",
+    "latex": "\\operatorname{segment}\\left(\\left(0,0,0\\right),\\left(1,2,3\\right)\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "q7",
+    "color": "#6042a6",
+    "latex": "\\operatorname{vector}\\left(\\left(0,0,0\\right),\\left(3,2,1\\right)\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "q8",
+    "color": "#aaaaaa",
+    "latex": "\\operatorname{triangle}\\left(\\left(0,0,0\\right),\\left(3,2,1\\right),\\left(1,0,3\\right)\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "q9",
+    "color": "#c74440",
+    "latex": "r=2"
+   },
+   {
+    "type": "expression",
+    "id": "q10",
+    "color": "#2d70b3",
+    "latex": "\\rho=2"
+   },
+   {
+    "type": "expression",
+    "id": "q11",
+    "color": "#388c46",
+    "latex": "z=r"
+   },
+   {
+    "type": "expression",
+    "id": "q12",
+    "color": "#6042a6",
+    "latex": "y=x"
+   },
+   {
+    "type": "expression",
+    "id": "q13",
+    "color": "#aaaaaa",
+    "latex": "x+y+z<1"
+   },
+   {
+    "type": "expression",
+    "id": "q14",
+    "color": "#c74440",
+    "latex": "f\\left(x,y\\right)=xy"
+   },
+   {
+    "type": "expression",
+    "id": "q15",
+    "color": "#2d70b3",
+    "latex": "z=f\\left(x,y\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "q16",
+    "color": "#388c46",
+    "latex": "\\left(1,2\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "q17",
+    "color": "#6042a6",
+    "latex": "y=x^{2}\\left\\{z=0\\right\\}"
+   },
+   {
+    "type": "expression",
+    "id": "q18",
+    "color": "#aaaaaa",
+    "latex": "\\left(1,2,3\\right)\\times\\left(3,2,1\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "q19",
+    "color": "#c74440",
+    "latex": "\\left(1,2,3\\right)\\cdot\\left(3,2,1\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "q20",
+    "color": "#2d70b3",
+    "latex": "\\left|\\left(1,2,3\\right)\\right|"
+   },
+   {
+    "type": "expression",
+    "id": "q21",
+    "color": "#388c46",
+    "latex": "P=\\left(1,2,3\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "q22",
+    "color": "#6042a6",
+    "latex": "P.z"
+   },
+   {
+    "type": "expression",
+    "id": "q23",
+    "color": "#aaaaaa",
+    "latex": "\\operatorname{distance}\\left(P,\\left(0,0,0\\right)\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "q24",
+    "color": "#c74440",
+    "latex": "\\operatorname{midpoint}\\left(P,\\left(0,0,0\\right)\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "q25",
+    "color": "#2d70b3",
+    "latex": "\\operatorname{line}\\left(\\left(0,0,0\\right),P\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "q26",
+    "color": "#388c46",
+    "latex": "\\operatorname{polygon}\\left(P,\\left(0,0,0\\right),\\left(1,0,0\\right)\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "q27",
+    "color": "#6042a6",
+    "latex": "\\left[\\left(i,i,i\\right)\\operatorname{for}i=\\left[1...3\\right]\\right]"
+   },
+   {
+    "type": "expression",
+    "id": "q28",
+    "color": "#aaaaaa",
+    "latex": "g\\left(x,y\\right)=x+y"
+   },
+   {
+    "type": "expression",
+    "id": "q29",
+    "color": "#c74440",
+    "latex": "\\phi=1"
+   },
+   {
+    "type": "expression",
+    "id": "q30",
+    "color": "#2d70b3",
+    "latex": "\\theta=1"
+   },
+   {
+    "type": "expression",
+    "id": "q31",
+    "color": "#388c46",
+    "latex": "\\operatorname{surface}\\left(P\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "q32",
+    "color": "#6042a6",
+    "latex": "r=z"
+   },
+   {
+    "type": "expression",
+    "id": "q33",
+    "color": "#aaaaaa",
+    "latex": "x=2"
+   }
+  ]
+ },
+ "includeFunctionParametersInRandomSeed": true,
+ "doNotMigrate3dLineWidthZero": true,
+ "doNotMigrateMovablePointStyle": true,
+ "backmigrated": 15
+}

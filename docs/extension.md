@@ -1,6 +1,6 @@
 # The Chrome extension
 
-Adds two buttons to the header of desmos.com/calculator.
+Adds two buttons to the header of desmos.com/calculator. On desmos.com/geometry and desmos.com/3d there is *Code* only: the engine draws neither yet.
 
 - **Code** puts an editor on the left. The graph is shown as a Hotplot program, and both follow each other: what you type changes the graph, and what you change
   in Desmos (a formula, a slider, a colour) changes the line that makes it. A graph without a program is turned into one.
@@ -14,6 +14,7 @@ Adds two buttons to the header of desmos.com/calculator.
 - The order of items and their folders are the code's; moving items in Desmos's list is not written back.
 - Programs are kept in the browser, one for each graph. *Save* saves the graph in your Desmos account as always; the program itself stays on this computer (menu, *Download the code*).
 - The tab `graph.settings` has the graph's own settings: what is seen, grid, axes, degrees, the random seed. Moving the graph or changing its settings menu writes them there; writing them there changes the graph.
+  In Geometry and 3D its first line is `product`, and has to stay: each page takes only its own graphs. What the tools of Geometry make stands in the block `construction`, and turning a graph in space is the line `worldRotation3D`.
 
 ## Video and performance
 
@@ -61,6 +62,7 @@ npm ci --ignore-scripts
 npm run build                      -> dist/, for "Load unpacked"
 npm run check && npm test          types; outline, comparing graphs, two-way changes (these ask the Python compiler)
 npm run e2e -- pictures            a Chromium with the extension on the real desmos.com (npx playwright-core install chromium)
+node test/pages.mjs pictures       the same on desmos.com/geometry and desmos.com/3d
 ```
 
 `npm run dev` builds it into `dist-dev/` with the Python compiler instead of the WebAssembly one (`DIST=dist-dev npm run e2e` tests that): start `python extension/dev/compiler.py` first.

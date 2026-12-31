@@ -1,0 +1,183 @@
+{
+ "version": 11,
+ "randomSeed": "ac2e3fa5e97479f7f5b72a8ccf7a8c9f",
+ "graph": {
+  "viewport": {
+   "xmin": -10,
+   "ymin": -7.708333333333334,
+   "xmax": 10,
+   "ymax": 7.708333333333334
+  },
+  "showGrid": false,
+  "showXAxis": false,
+  "showYAxis": false,
+  "degreeMode": true,
+  "product": "geometry-calculator",
+  "measureAnglesInDegrees": true,
+  "__v12ViewportLatexStash": {
+   "xmin": "-10",
+   "xmax": "10",
+   "ymin": "-7.708333333333334",
+   "ymax": "7.708333333333334"
+  }
+ },
+ "expressions": {
+  "list": [
+   {
+    "type": "folder",
+    "id": "**dcg_geo_folder**",
+    "title": "geometry",
+    "secret": true
+   },
+   {
+    "type": "expression",
+    "id": "3",
+    "folderId": "**dcg_geo_folder**",
+    "color": "#6042a6",
+    "latex": "\\token{2}=\\left(-5.74,0.63\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "4",
+    "folderId": "**dcg_geo_folder**",
+    "color": "#6042a6",
+    "latex": "\\token{3}=\\left(-3.43,0.16\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "5",
+    "folderId": "**dcg_geo_folder**",
+    "color": "#6042a6",
+    "latex": "\\token{4}=\\left(-4.35,2.94\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "2",
+    "folderId": "**dcg_geo_folder**",
+    "color": "#2d70b3",
+    "latex": "\\token{1}=\\operatorname{polygon}\\left(\\token{2},\\token{3},\\token{4}\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "11",
+    "folderId": "**dcg_geo_folder**",
+    "color": "#6042a6",
+    "latex": "\\token{6}=\\left(1.2,2.94\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "12",
+    "folderId": "**dcg_geo_folder**",
+    "color": "#6042a6",
+    "latex": "\\token{7}=\\left(3.52,3.4\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "10",
+    "folderId": "**dcg_geo_folder**",
+    "color": "#2d70b3",
+    "latex": "\\token{5}=\\operatorname{vector}\\left(\\token{6},\\token{7}\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "16",
+    "folderId": "**dcg_geo_folder**",
+    "color": "#6042a6",
+    "latex": "\\token{9}=\\left(-8.06,-4\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "17",
+    "folderId": "**dcg_geo_folder**",
+    "color": "#6042a6",
+    "latex": "\\token{10}=\\left(3.52,-4.47\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "15",
+    "folderId": "**dcg_geo_folder**",
+    "color": "#2d70b3",
+    "latex": "\\token{8}=\\operatorname{line}\\left(\\token{9},\\token{10}\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "21",
+    "folderId": "**dcg_geo_folder**",
+    "color": "#6042a6",
+    "latex": "\\token{12}=\\left(5.83,-1.7\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "20",
+    "folderId": "**dcg_geo_folder**",
+    "color": "#388c46",
+    "latex": "\\token{11}=\\operatorname{circle}\\left(\\token{12},p_1\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "26",
+    "folderId": "**dcg_geo_folder**",
+    "color": "#aaaaaa",
+    "latex": "\\token{14}\\left(x\\right)=\\operatorname{translate}\\left(x,\\token{6},\\token{7}\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "27",
+    "folderId": "**dcg_geo_folder**",
+    "color": "#2d70b3",
+    "latex": "\\token{15}=\\token{14}\\left(\\token{1}\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "28",
+    "folderId": "**dcg_geo_folder**",
+    "color": "#aaaaaa",
+    "latex": "\\token{16}\\left(x\\right)=\\operatorname{reflect}\\left(x,\\token{8}\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "29",
+    "folderId": "**dcg_geo_folder**",
+    "color": "#2d70b3",
+    "latex": "\\token{17}=\\token{16}\\left(\\token{1}\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "32",
+    "folderId": "**dcg_geo_folder**",
+    "color": "#aaaaaa",
+    "latex": "\\token{19}\\left(x\\right)=\\operatorname{dilate}\\left(x,\\token{2},2\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "33",
+    "folderId": "**dcg_geo_folder**",
+    "color": "#2d70b3",
+    "latex": "\\token{20}=\\token{19}\\left(\\token{1}\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "35",
+    "folderId": "**dcg_geo_folder**",
+    "color": "#aaaaaa",
+    "latex": "\\token{22}\\left(x\\right)=\\operatorname{rotate}\\left(x,\\token{2},90\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "36",
+    "folderId": "**dcg_geo_folder**",
+    "color": "#388c46",
+    "latex": "\\token{23}=\\token{22}\\left(\\token{11}\\right)"
+   },
+   {
+    "type": "expression",
+    "id": "22",
+    "color": "#6042a6",
+    "latex": "p_1=\\left(6.76,-1.7\\right)"
+   }
+  ]
+ },
+ "includeFunctionParametersInRandomSeed": true,
+ "doNotMigrateMovablePointStyle": true,
+ "backmigrated": 15
+}
