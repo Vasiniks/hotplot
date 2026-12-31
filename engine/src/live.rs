@@ -130,6 +130,10 @@ pub struct Card {
     pub steps: Option<Steps>,
     /// for each program the steps it was made of; None: they have no such form
     pub programs: Vec<(Arc<Plan>, Option<Arc<Program>>)>,
+    /// the same with numbers of two parts, for where the others aren't good enough; their numbers, and how much would be wrong with them
+    pub fine: Vec<(Arc<Plan>, Option<Arc<Program>>)>,
+    pub fine_numbers: Vec<(Numbers, Numbers)>,
+    pub fine_wrong: Vec<(Arc<Plan>, View, [f64; 2])>,
     pub grid: Grid,
     pub areas: Vec<Arc<Area>>,
     /// for each element the steps and the view that it was looked at with, and how much would have been wrong
@@ -156,7 +160,7 @@ pub struct Card {
 }
 impl Default for Card {
     fn default() -> Card {
-        Card { steps: None, programs: vec![], grid: Grid::default(), areas: vec![], wrong: vec![], part: None, numbers: vec![], sights: vec![], loose: false, wide: false, at: None, waits: false, unsure: false, draws: false, rough: false, since: Instant::now(), known: false }
+        Card { steps: None, programs: vec![], fine: vec![], fine_numbers: vec![], fine_wrong: vec![], grid: Grid::default(), areas: vec![], wrong: vec![], part: None, numbers: vec![], sights: vec![], loose: false, wide: false, at: None, waits: false, unsure: false, draws: false, rough: false, since: Instant::now(), known: false }
     }
 }
 
@@ -246,9 +250,9 @@ impl Item {
         self.busy()
     }
     /// The processor's picture was there first, and nothing has moved since: the card's would be the same, but its dashes begin elsewhere, and single
-    /// pixels at the borders are another shade.
-    pub fn stays(&self, g: &mut Graph, view: &View, look: &Option<Style>) -> bool {
-        look.is_some() && !self.card.as_ref().is_some_and(|c| c.draws) && self.took.is_some_and(|t| t < 100.0) && self.is_whole(g, view, look)
+    /// pixels at the borders are another shade. `late`: the card needed another program first (twofold.rs), so that one may have taken longer.
+    pub fn stays(&self, g: &mut Graph, view: &View, look: &Option<Style>, late: bool) -> bool {
+        look.is_some() && !self.card.as_ref().is_some_and(|c| c.draws) && self.took.is_some_and(|t| late || t < 100.0) && self.is_whole(g, view, look)
     }
     /// something is still being worked out
     pub fn busy(&self) -> bool {

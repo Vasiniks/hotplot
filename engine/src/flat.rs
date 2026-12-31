@@ -1783,20 +1783,22 @@ impl Plan {
     }
     /// The values for up to WIDE places: `give` gets each output's number and its lane.
     pub fn run(&self, d: &mut Desk, vars: &[&[f64]], give: impl FnMut(usize, &[f64])) {
-        self.steps::<false>(d, vars, give);
+        self.steps::<0>(d, vars, give);
     }
-    /// the values as the graphics card would work them out: every step is rounded to its 24 bits
-    pub fn as_card(&self, vars: &[&[f64]], out: &mut Vec<f64>) {
+    /// the values as the graphics card would work them out: every step is rounded to its 24 bits, or as twofold.rs does it
+    pub fn as_card(&self, vars: &[&[f64]], fine: bool, out: &mut Vec<f64>) {
         let (n, wide, from) = (vars[0].len(), self.flat.outs.len(), out.len());
         out.resize(from + n * wide, 0.0);
         let mut d = self.desk();
-        d.lanes.iter_mut().flatten().for_each(|x| *x = *x as f32 as f64);
+        d.lanes.iter_mut().flatten().for_each(|x| *x = if fine { crate::twofold::rounded(*x, false) } else { *x as f32 as f64 });
         for start in (0..n).step_by(WIDE) {
             let part: Vec<&[f64]> = vars.iter().map(|v| &v[start..(start + WIDE).min(n)]).collect();
-            self.steps::<true>(&mut d, &part, |k, lane| lane.iter().enumerate().for_each(|(i, x)| out[from + (start + i) * wide + k] = *x));
+            let give = |k: usize, lane: &[f64]| lane.iter().enumerate().for_each(|(i, x)| out[from + (start + i) * wide + k] = *x);
+            if fine { self.steps::<2>(&mut d, &part, give) } else { self.steps::<1>(&mut d, &part, give) }
         }
     }
-    fn steps<const CARD: bool>(&self, d: &mut Desk, vars: &[&[f64]], mut give: impl FnMut(usize, &[f64])) {
+    /// `CARD`: 0 in full, 1 as the card does it, 2 as it does it with two numbers for each
+    fn steps<const CARD: u8>(&self, d: &mut Desk, vars: &[&[f64]], mut give: impl FnMut(usize, &[f64])) {
         let n = vars[0].len();
         debug_assert!(n <= WIDE);
         let f = &self.flat;
@@ -1858,7 +1860,7 @@ impl Plan {
                     Bin::Mod => each!(a, b, |x, y| if y == 0.0 { f64::NAN } else if y.is_infinite() { float(x).modulo(float(y)).v() } else { x - y * (x / y).floor() }),
                     Bin::Arctan2 => each!(a, b, |x, y| libm::atan2(x + 0.0, y + 0.0)),
                     // (counted in 32 bits there)
-                    Bin::Gcd | Bin::Lcm if CARD => each!(a, b, |x, y| if x.abs().round() < 4294967040.0 && y.abs().round() < 4294967040.0 { crate::run::bin(op, float(x), float(y)).v() } else { f64::NAN }),
+                    Bin::Gcd | Bin::Lcm if CARD > 0 => each!(a, b, |x, y| if x.abs().round() < 4294967040.0 && y.abs().round() < 4294967040.0 { crate::run::bin(op, float(x), float(y)).v() } else { f64::NAN }),
                     op => each!(a, b, |x, y| crate::run::bin(op, float(x), float(y)).v()),
                 },
                 Op::Long(a, b) => each!(a, b, |x, y| num::long(x, y)),
@@ -1915,14 +1917,14 @@ impl Plan {
                         None => own.counts[outer] as f64,
                         Some(u) => {
                             let u = &d.lanes[at(u)][..n];
-                            if CARD && u.iter().any(|u| *u > UNTIL) {
+                            if CARD > 0 && u.iter().any(|u| *u > UNTIL) {
                                 let all = u.iter().map(|u| *u > UNTIL).collect::<Vec<_>>();
                                 for h in 0..own.held.len() {
                                     let to = self.at[i + 1 + h] as usize;
                                     all.iter().enumerate().filter(|a| *a.1).for_each(|(k, _)| d.lanes[to][k] = f64::NAN);
                                 }
                             }
-                            d.lanes[at(own.until.unwrap())][..n].iter().copied().filter(|u| !CARD || *u <= UNTIL).fold(0.0, f64::max)
+                            d.lanes[at(own.until.unwrap())][..n].iter().copied().filter(|u| CARD == 0 || *u <= UNTIL).fold(0.0, f64::max)
                         }
                     };
                     if !(most > 0.0) {
@@ -1942,7 +1944,7 @@ impl Plan {
                         match &until {
                             None => *to = *next,
                             // each place has its own number of rounds
-                            Some(u) => (0..n).filter(|&k| u[k] > round as f64 && !(CARD && u[k] > UNTIL)).for_each(|k| to[k] = next[k]),
+                            Some(u) => (0..n).filter(|&k| u[k] > round as f64 && !(CARD > 0 && u[k] > UNTIL)).for_each(|k| to[k] = next[k]),
                         }
                     }
                     let outer = d.rounds.len().checked_sub(2).map_or(0, |k| d.rounds[k].1);
@@ -1950,7 +1952,7 @@ impl Plan {
                     r.0 += 1;
                     let more = match &until {
                         None => { r.1 += 1; r.0 < own.counts[outer] as usize }
-                        Some(u) => u[..n].iter().any(|u| *u > r.0 as f64 && !(CARD && *u > UNTIL)),
+                        Some(u) => u[..n].iter().any(|u| *u > r.0 as f64 && !(CARD > 0 && *u > UNTIL)),
                     };
                     if more {
                         i = begin + 1;
@@ -1959,8 +1961,17 @@ impl Plan {
                     d.rounds.pop();
                 }
             }
-            if CARD && !matches!(op, Op::Begin(_) | Op::End(_)) {
+            if CARD == 1 && !matches!(op, Op::Begin(_) | Op::End(_)) {
                 d.lanes[to].iter_mut().for_each(|x| *x = *x as f32 as f64);
+            }
+            if CARD == 2 && !matches!(op, Op::Begin(_) | Op::End(_)) {
+                // (waves of numbers that large aren't worked out there)
+                if let Op::Un(Un::Sin | Un::Cos | Un::Tan | Un::Csc | Un::Sec | Un::Cot, a) = op {
+                    let a = d.lanes[at(a)];
+                    d.lanes[to].iter_mut().zip(a).for_each(|(x, a)| if a.abs() > 1e13 { *x = f64::NAN });
+                }
+                let rough = crate::twofold::rough(&op);
+                d.lanes[to].iter_mut().for_each(|x| *x = crate::twofold::rounded(*x, rough));
             }
             i += 1;
         }

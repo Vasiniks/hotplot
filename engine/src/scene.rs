@@ -1041,7 +1041,7 @@ impl Scene {
             let rough = wrong[0] > shade::MOST_WRONG;
             let many = areas.len();
             let look = if rough || !item.card.as_ref().is_some_and(|c| c.draws) { self.style(g, i, many, false) } else { None };
-            if !(rough && item.is_whole(g, view, &look) || !self.card_first && item.stays(g, view, &look)) {
+            if !(rough && item.is_whole(g, view, &look) || !self.card_first && item.stays(g, view, &look, areas.iter().any(|a| a.program.fine))) {
                 let look = look.filter(|_| rough);
                 self.areas(g, i, view, sheet, areas);
                 item.on_card(g, i, *view, areas.clone(), left, rough, &self.card, look);
@@ -1217,7 +1217,7 @@ impl Scene {
         let look = |k: usize| {
             let p = steps.plan(k);
             let l = (many > 2 && Arc::ptr_eq(p, steps.plan(0))).then(|| one.get_or_init(|| shade::Look::new(p, &here, [size.0, size.1])).as_ref()).flatten();
-            l.map_or_else(|| shade::wrong(p, k, below, &here, [size.0, size.1]), |l| l.wrong(k, below))
+            l.map_or_else(|| shade::wrong(p, k, below, &here, [size.0, size.1], false), |l| l.wrong(k, below))
         };
         let wrong = crate::crew::all(many, |k| match card.wrong.get(k) {
             Some((p, v, w)) if Arc::ptr_eq(p, steps.plan(k)) && (v == view || near(v, numbers_work > crate::curves::HEAVY) || late()) => (*v, *w),
@@ -1226,8 +1226,55 @@ impl Scene {
         card.unsure = unsure.into_inner();
         self.checked += start.elapsed().as_secs_f64() * 1e3;
         card.wrong = wrong.iter().enumerate().map(|(k, (v, w))| (steps.plan(k).clone(), *v, *w)).collect();
+        let most = |all: &[(View, [f64; 2])]| all.iter().fold([0.0f64; 2], |a, (_, w)| [a[0].max(w[0]), a[1].max(w[1])]);
+        let much = most(&wrong);
+        let enough = much[0] <= shade::MOST_WRONG;
+        if enough && !shade::soon(&here, [size.0, size.1]) {
+            card.steps = Some(made);
+            return Some((areas, much));
+        }
+        // 24 bits aren't enough here: numbers of two parts, as soon as there is a program for them and if that is any better
+        let mut fine: Vec<(Arc<Plan>, Option<Arc<Program>>)> = vec![];
+        for (p, _) in &card.programs {
+            let known = card.fine.iter().find(|o| o.0.flat.alike(&p.flat)).map(|o| o.1.clone());
+            fine.push((p.clone(), known.unwrap_or_else(|| crate::twofold::source(&p.flat).map(|s| programs.of(s, &p.flat)))));
+        }
+        card.fine = fine;
+        if enough {
+            card.steps = Some(made);
+            return Some((areas, much));
+        }
+        let program = |k: usize| card.fine.iter().find(|o| o.0.flat.alike(&steps.plan(k).flat)).and_then(|o| o.1.clone());
+        let ready = (0..many).map(|k| program(k).map_or(Some(false), |p| p.ready())).fold(Some(true), |all, r| if all == Some(false) || r == Some(false) { Some(false) } else { all.and(r) });
+        if ready != Some(true) {
+            card.unsure |= ready.is_none();
+            card.steps = Some(made);
+            return Some((areas, much));
+        }
+        let start = Instant::now();
+        let better = crate::crew::all(many, |k| match card.fine_wrong.get(k) {
+            Some((p, v, w)) if Arc::ptr_eq(p, steps.plan(k)) && (v == view || near(v, numbers_work > crate::curves::HEAVY)) => (*v, *w),
+            _ => (*view, shade::wrong(steps.plan(k), k, below, &here, [size.0, size.1], true)),
+        });
+        self.checked += start.elapsed().as_secs_f64() * 1e3;
+        card.fine_wrong = better.iter().enumerate().map(|(k, (v, w))| (steps.plan(k).clone(), *v, *w)).collect();
+        let rest = most(&better);
         card.steps = Some(made);
-        Some((areas, wrong.iter().fold([0.0; 2], |a, (_, w)| [a[0].max(w[0]), a[1].max(w[1])])))
+        if rest[0] >= much[0] {
+            return Some((areas, much));
+        }
+        let mut numbers: Vec<(Numbers, Numbers)> = vec![];
+        for (k, a) in areas.iter_mut().enumerate() {
+            let of = card.numbers.iter().find(|n| n.are_of(steps.plan(k), &card.grid, part))?;
+            if !numbers.last().is_some_and(|n| n.0.same(of)) {
+                numbers.push(card.fine_numbers.iter().find(|n| n.0.same(of)).cloned().unwrap_or_else(|| (of.clone(), of.twofold())));
+            }
+            let new = a.with(program(k)?, &numbers.last().unwrap().1);
+            self.work[0] += new.cost(self.scale) - a.cost(self.scale);
+            *a = Arc::new(new);
+        }
+        card.fine_numbers = numbers;
+        Some((areas, rest))
     }
     /// a picture of something that is still being worked out
     pub fn behind(&self) -> bool {

@@ -75,6 +75,8 @@ pub struct Source {
     pub text: String,
     /// `common_part` gives the same for all elements
     pub shares: bool,
+    /// it counts with numbers of two parts (twofold.rs)
+    pub fine: bool,
 }
 /// The functions `common_part` of the place and `own` of what that gives, for a program that knows `number` and `area` (area.wgsl): one after the other
 /// they are the formula. They read numbers that may change (`numbers`), so that they stay the same while a slider moves. None: something in it has
@@ -271,7 +273,7 @@ pub fn source(f: &Flat) -> Option<Source> {
         }
     };
     let text = format!("fn picked(start: i32, long: f32, at: f32) -> f32 {{\n    if (at >= 0.0 && at < long) {{ return number(start + i32(at)); }}\n    return nan();\n}}\nfn common_part(x0: f32, x1: f32) -> f32 {{\n{head}{shared}}}\nfn own(x: f32) -> f32 {{\n{own}}}\n");
-    Some(Source { text, shares: cut.is_some() })
+    Some(Source { text, shares: cut.is_some(), fine: false })
 }
 fn leaf_of(op: &Op) -> String {
     match *op { Op::Const(b) => literal(f64::from_bits(b)), Op::Given(k) => format!("number(area.base + {k})"), Op::Row(t, _) => format!("number(b{t})"), _ => unreachable!() }
@@ -302,8 +304,8 @@ pub fn numbers(f: &Flat, out: &mut Vec<f32>) {
 /// rounded to 24 bits, and in full. A place counts if a border may be near and would be off by more than a fraction of a pixel, or if one is
 /// undefined and the other not. The second share counts only those that are off by some pixels: as long as the paper moves that is good enough.
 /// `below`: what is below nothing is filled.
-pub fn wrong(p: &Plan, k: usize, below: Option<bool>, grid: &Grid, size: [f64; 2]) -> [f64; 2] {
-    look(p, k, grid, size).map_or_else(|all| all, |l| l.wrong(0.0, below))
+pub fn wrong(p: &Plan, k: usize, below: Option<bool>, grid: &Grid, size: [f64; 2], fine: bool) -> [f64; 2] {
+    look(p, k, grid, size, fine).map_or_else(|all| all, |l| l.wrong(0.0, below))
 }
 /// `wrong` for many elements: those that only add something of their own are worked out once
 pub struct Look { all: Result<Seen, [f64; 2]>, first: f64, own: crate::reader::Behind }
@@ -311,18 +313,25 @@ impl Look {
     pub fn new(p: &Plan, grid: &Grid, size: [f64; 2]) -> Option<Look> {
         let own = crate::reader::Behind::of(&p.flat)?;
         let first = own.adds(0);
-        first.is_finite().then(|| Look { all: look(p, 0, grid, size), first, own })
+        first.is_finite().then(|| Look { all: look(p, 0, grid, size, false), first, own })
     }
     pub fn wrong(&self, k: usize, below: Option<bool>) -> [f64; 2] {
         self.all.as_ref().map_or_else(|all| *all, |s| s.wrong(self.own.adds(k) - self.first, below))
     }
 }
 const OFF: [f64; 2] = [0.15, 4.0];
+/// Places here are so near each other, or so far away, that 24 bits won't be enough for them soon: how far off they can be, in pixels, is a small part of
+/// what is too much. By the time it is, the program with numbers of two parts can be there.
+pub fn soon(grid: &Grid, size: [f64; 2]) -> bool {
+    let (a, b) = (grid.at(0, 0), grid.at(size[0] as i32, size[1] as i32));
+    (0..2).any(|k| !grid.log[k] && a[k].abs().max(b[k].abs()) * grid.unit[k] * f32::EPSILON as f64 > OFF[0] / 75.0)
+}
 /// what some places give, in full and as the card does it
 struct Seen { places: usize, full: Vec<f64>, card: Vec<f64>, wide: usize, fine: [bool; 2] }
-fn look(p: &Plan, k: usize, grid: &Grid, size: [f64; 2]) -> Result<Seen, [f64; 2]> {
-    // the places themselves have only 24 bits
-    let far = |k: usize, ends: [f64; 2]| if grid.log[k] { grid.unit[k] / std::f64::consts::LN_10 } else { ends[0].abs().max(ends[1].abs()) * grid.unit[k] } * f32::EPSILON as f64;
+fn look(p: &Plan, k: usize, grid: &Grid, size: [f64; 2], twofold: bool) -> Result<Seen, [f64; 2]> {
+    // the places themselves have only 24 bits, or 46
+    let least = if twofold { 1.5e-14 } else { f32::EPSILON as f64 };
+    let far = |k: usize, ends: [f64; 2]| if grid.log[k] { grid.unit[k] / std::f64::consts::LN_10 } else { ends[0].abs().max(ends[1].abs()) * grid.unit[k] } * least;
     let (a, b) = (grid.at(0, 0), grid.at(size[0] as i32, size[1] as i32));
     let fine = OFF.map(|off| (0..2).all(|k| far(k, [a[k], b[k]]) < off));
     if !fine[1] {
@@ -342,7 +351,7 @@ fn look(p: &Plan, k: usize, grid: &Grid, size: [f64; 2]) -> Result<Seen, [f64; 2
     let wide = p.flat.outs.len();
     let (mut full, mut card) = (vec![], vec![]);
     p.all(&mut p.desk(), &[&xs, &ys, &ks], &mut full);
-    p.as_card(&[&xs[..places], &ys[..places], &ks[..places]], &mut card);
+    p.as_card(&[&xs[..places], &ys[..places], &ks[..places]], twofold, &mut card);
     Ok(Seen { places, full, card, wide, fine })
 }
 impl Seen {
@@ -419,7 +428,8 @@ mod tests {
     /// near by the card is good enough, deep in it is not
     #[test]
     fn the_card_knows_when_it_is_wrong() {
-        let sees = |lines: &[&str], v: [f64; 4]| { let (p, g) = area(lines, v); wrong(&p, 0, Some(true), &g, [1000.0, 600.0])[0] };
+        let sees = |lines: &[&str], v: [f64; 4]| { let (p, g) = area(lines, v); wrong(&p, 0, Some(true), &g, [1000.0, 600.0], false)[0] };
+        let finer = |lines: &[&str], v: [f64; 4]| { let (p, g) = area(lines, v); crate::areas::check(&format!("{}{}", crate::twofold::TEXT, crate::twofold::source(&p.flat).unwrap().text)); wrong(&p, 0, Some(true), &g, [1000.0, 600.0], true)[0] };
         let home = [-10.0, 10.0, -6.0, 6.0];
         for l in [&["\\sin(x^2+y^2)<\\cos(xy)"][..], &["\\sin(20x)\\sin(20y)>0"], &["f(x,y)=\\frac{\\cos(x)}{\\sin(y)}+\\frac{\\sin(x)}{\\cos(x)}", "2f(x,y)<\\sin(x)"], &["\\operatorname{mod}(x,3)>\\operatorname{mod}(y,2)"], &["\\operatorname{gcd}(x,y)<2"], &["\\operatorname{lcm}(x,y)>\\operatorname{gcd}(x,6)"], &["\\sum_{n=1}^{30}\\frac{\\sin(nx)}{n}>y"]] {
             crate::areas::check(&source(&area(l, home).0.flat).unwrap().text);
@@ -430,6 +440,14 @@ mod tests {
         assert!(sees(&["x^2+y^2<1"], near(0.6, 0.8, 1e-6)) > 0.5);
         // two large numbers whose difference counts
         assert!(sees(&["(x+100000)^2-100000^2<200000y"], home) > MOST_WRONG);
+        // with two numbers for each it is good enough for longer, but not for ever
+        assert!(finer(&["x^2+y^2<1"], near(0.6, 0.8, 1e-6)) < MOST_WRONG && finer(&["x^2+y^2<1"], near(0.6, 0.8, 1e-9)) < MOST_WRONG);
+        assert!(finer(&["x^2+y^2<1"], near(0.6, 0.8, 1e-14)) > 0.5);
+        assert!(finer(&["(x+100000)^2-100000^2<200000y"], home) < MOST_WRONG);
+        for l in ["\\sin(x)\\cos(y)>\\tan(xy)", "\\ln(x)+e^{y}>\\sqrt{x}", "\\arctan(x,y)<\\arcsin(\\frac{x}{20})+\\arccos(\\frac{y}{20})", "x^{1.5}+x^{\\frac{1}{3}}>\\frac{\\operatorname{sinh}(y)}{\\tanh(x)}+\\operatorname{cosh}(y)", "\\operatorname{mod}(x,3)>\\left|y\\right|^{-2}",
+            "\\sum_{n=1}^{12}\\frac{\\sin(nx)}{n}>[1,2,3][\\operatorname{floor}(y)]", "\\left\\{x<0:x^2-y^2,x+y^3\\right\\}>\\log(x)"] {
+            assert!(finer(&[l], home) < MOST_WRONG, "{l}");
+        }
     }
     #[test]
     fn some_have_no_counterpart() {
@@ -549,7 +567,7 @@ mod tests {
                 }
                 let grid = Grid { from: [v[0], v[3]], unit: [1000.0 / (v[1] - v[0]), 600.0 / (v[3] - v[2])], log: [false; 2] };
                 let below = matches!(g.items[last].curve.as_ref().unwrap().parts[0].1, Cmp::Lt | Cmp::Le);
-                let [exact, near] = wrong(p, 0, Some(below), &grid, [1000.0, 600.0]).map(|w| w * 100.0);
+                let [exact, near] = wrong(p, 0, Some(below), &grid, [1000.0, 600.0], false).map(|w| w * 100.0);
                 said += &format!(" | {name} {exact:5.1}% {near:5.1}%");
             }
             println!("{said}");

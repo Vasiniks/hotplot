@@ -1,0 +1,192 @@
+// Numbers of two f32 that are added up: about 47 bits instead of 24. A compiler for the card may bring additions into another order, which would take
+// away just what the second part is there for. So each rounding goes through bits that it can't know (`kept`: they are nothing). Written behind formula.wgsl
+// by twofold.rs.
+fn kept(x: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(area.line.w)); }
+fn beyond(x: f32) -> bool { return (bitcast<u32>(x) & 0x7f800000u) == 0x7f800000u; }
+fn single(x: f32) -> vec2f { return vec2f(x, 0.0); }
+fn none() -> vec2f { return vec2f(nan(), 0.0); }
+// a large one and a small one
+fn fit(a: f32, b: f32) -> vec2f {
+    let s = kept(a + b);
+    if (beyond(s)) { return vec2f(s, 0.0); }
+    return vec2f(s, kept(b - kept(s - a)));
+}
+fn sum(a: f32, b: f32) -> vec2f {
+    let s = kept(a + b);
+    let v = kept(s - a);
+    let w = kept(s - v);
+    return vec2f(s, kept(kept(a - w) + kept(b - v)));
+}
+fn high(x: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) & 0xfffff000u); }
+fn product(a: f32, b: f32) -> vec2f {
+    let p = kept(a * b);
+    let ah = high(a);
+    let al = kept(a - ah);
+    let bh = high(b);
+    let bl = kept(b - bh);
+    let e = kept(kept(kept(kept(ah * bh) - p) + kept(ah * bl)) + kept(al * bh));
+    return vec2f(p, kept(e + kept(al * bl)));
+}
+fn plus(a: vec2f, b: vec2f) -> vec2f {
+    let s = sum(a.x, b.x);
+    if (beyond(s.x)) { return vec2f(s.x, 0.0); }
+    let t = sum(a.y, b.y);
+    let u = fit(s.x, kept(s.y + t.x));
+    return fit(u.x, kept(u.y + t.y));
+}
+fn minus(a: vec2f, b: vec2f) -> vec2f { return plus(a, -b); }
+fn times(a: vec2f, b: vec2f) -> vec2f {
+    let p = product(a.x, b.x);
+    if (beyond(p.x)) { return vec2f(p.x, 0.0); }
+    return fit(p.x, kept(p.y + kept(kept(a.x * b.y) + kept(a.y * b.x))));
+}
+fn over(a: vec2f, b: vec2f) -> vec2f {
+    if (b.x == 0.0 || beyond(a.x) || beyond(b.x)) { return single(quotient(a.x, b.x)); }
+    let q = kept(a.x / b.x);
+    if (beyond(q)) { return single(q); }
+    let r = minus(a, times(b, single(q)));
+    let p = kept(r.x / b.x);
+    let t = minus(r, times(b, single(p)));
+    let u = fit(q, p);
+    return plus(u, single(kept(t.x / b.x)));
+}
+fn less2(a: vec2f, b: vec2f) -> bool { return !undefined(a.x) && !undefined(b.x) && (a.x < b.x || (a.x == b.x && a.y < b.y)); }
+fn equal2(a: vec2f, b: vec2f) -> bool { return !undefined(a.x) && !undefined(b.x) && a.x == b.x && a.y == b.y; }
+fn most2(a: vec2f, b: vec2f) -> bool { return less2(a, b) || equal2(a, b); }
+fn below2(x: vec2f) -> vec2f { let f = floor(x.x); if (f == x.x && !beyond(f)) { return fit(f, floor(x.y)); } return single(f); }
+fn above2(x: vec2f) -> vec2f { return -below2(-x); }
+fn nearest2(x: vec2f) -> vec2f { let f = below2(x); return select(f, plus(f, single(1.0)), minus(x, f).x >= 0.5); }
+fn abs2(x: vec2f) -> vec2f { return select(x, -x, x.x < 0.0); }
+fn direction2(x: vec2f) -> vec2f { return single(direction(x.x)); }
+fn smaller2(a: vec2f, b: vec2f) -> vec2f { if (undefined(a.x) || undefined(b.x)) { return none(); } return select(b, a, less2(a, b)); }
+fn larger2(a: vec2f, b: vec2f) -> vec2f { if (undefined(a.x) || undefined(b.x)) { return none(); } return select(a, b, less2(a, b)); }
+// How often it goes in needs not be exact at once: what is left tells whether it was too much or too little. (A division would take the compiler longer
+// than all the rest of most formulas.)
+fn rest2(a: vec2f, b: vec2f) -> vec2f {
+    if (b.x == 0.0 || beyond(b.x) || beyond(a.x)) { return none(); }
+    var r = a;
+    for (var i = 0; i < 2; i++) {
+        let k = floor(r.x / b.x);
+        if (k == 0.0) { break; }
+        r = minus(r, times(b, single(k)));
+    }
+    // a hair beside it: on the side of nothing where the other one is
+    if (r.x != 0.0 && (r.x < 0.0) != (b.x < 0.0)) { return plus(r, b); }
+    return select(r, vec2f(0.0), equal2(r, b));
+}
+fn part_of_one2(x: vec2f) -> vec2f { return minus(x, below2(x)); }
+fn root2(x: vec2f) -> vec2f {
+    if (x.x < 0.0) { return none(); }
+    if (x.x == 0.0 || beyond(x.x)) { return single(x.x); }
+    let s = sqrt(x.x);
+    let e = minus(x, product(s, s));
+    return fit(s, kept(e.x / (2.0 * s)));
+}
+fn long2(a: vec2f, b: vec2f) -> vec2f { return root2(plus(times(a, a), times(b, b))); }
+fn nothing_of2(x: vec2f) -> vec2f { return single(nothing_of(x.x)); }
+fn nothing_over2(x: vec2f) -> vec2f { return single(nothing_over(x.x)); }
+// sine and cosine
+fn waves2(x: vec2f) -> vec4f {
+    if (undefined(x.x) || abs(x.x) > 1e13) { return vec4f(nan(), 0.0, nan(), 0.0); }
+    // how many quarters of a turn: for large numbers that has two parts too
+    let k = nearest2(times(x, vec2f(0.6366197466850281, 2.5682552973194106e-08)));
+    var r = minus(x, product(k.x, 1.5707963705062866));
+    r = minus(r, product(k.x, -4.371138828673793e-08));
+    if (k.y != 0.0) { r = minus(r, product(k.y, 1.5707963705062866)); }
+    r = minus(r, single(kept(kept(k.x * -1.7151245100058819e-15) + kept(k.y * -4.371138828673793e-08))));
+    let s = times(r, r);
+    let a = plus(r, times(times(r, s), plus(vec2f(-0.1666666716337204, 4.967053879312289e-09), times(s, plus(vec2f(0.008333333767950535, -4.34617203337595e-10), times(s, plus(vec2f(-0.00019841270113829523, 2.725596874933456e-12), times(s, vec2f((2.7557318844628753e-06 + s.x * (-2.5052107943679403e-08 + s.x * (1.6059044372074283e-10 + s.x * -7.647163609812713e-13))), 0.0)))))))));
+    let b = plus(single(1.0), times(s, plus(single(-0.5), times(s, plus(vec2f(0.0416666679084301, -1.2417634698280722e-09), times(s, plus(vec2f(-0.0013888889225199819, 3.3631094437103215e-11), times(s, plus(vec2f(2.4801587642286904e-05, -3.40699609366682e-13), times(s, vec2f((-2.755731998149713e-07 + s.x * (2.0876755879584152e-09 + s.x * (-1.147074536050896e-11 + s.x * 4.7794772561329454e-14))), 0.0)))))))))));
+    let fours = (k.x - 4.0 * floor(k.x / 4.0)) + (k.y - 4.0 * floor(k.y / 4.0));
+    let turn = fours - 4.0 * floor(fours / 4.0);
+    if (turn == 0.0) { return vec4f(a, b); }
+    if (turn == 1.0) { return vec4f(b, -a); }
+    if (turn == 2.0) { return vec4f(-a, -b); }
+    return vec4f(-b, a);
+}
+fn sine2(x: vec2f) -> vec2f { return waves2(x).xy; }
+fn cosine2(x: vec2f) -> vec2f { return waves2(x).zw; }
+fn tangent2(x: vec2f) -> vec2f { let w = waves2(x); return over(w.xy, w.zw); }
+fn cotangent2(x: vec2f) -> vec2f { let w = waves2(x); return over(w.zw, w.xy); }
+fn exp_2(x: vec2f) -> vec2f {
+    if (undefined(x.x)) { return x; }
+    if (x.x > 88.7) { return single(area.odd.y); }
+    if (x.x < -87.0) { return single(0.0); }
+    let k = round(x.x * 1.4426950);
+    var r = minus(x, product(k, 0.6931471824645996));
+    r = minus(r, product(k, -1.9046542121259336e-09));
+    r = minus(r, single(kept(k * -8.78318373858934e-17)));
+    let y = plus(single(1.0), times(r, plus(vec2f(1.0, 0.0), times(r, plus(vec2f(0.5, 0.0), times(r, plus(vec2f(0.1666666716337204, -4.967053879312289e-09), times(r, plus(vec2f(0.0416666679084301, -1.2417634698280722e-09), times(r, plus(vec2f(0.008333333767950535, -4.34617203337595e-10), times(r, plus(vec2f(0.0013888889225199819, -3.3631094437103215e-11), times(r, vec2f((0.00019841270113829523 + r.x * (2.4801587642286904e-05 + r.x * (2.7557318844628753e-06 + r.x * (2.755731998149713e-07 + r.x * (2.5052107943679403e-08 + r.x * 2.0876755879584152e-09))))), 0.0)))))))))))))));
+    // (in two steps: 2^128 is no number)
+    let half = floor(k / 2.0);
+    return y * bitcast<f32>(u32(i32(half) + 127) << 23u) * bitcast<f32>(u32(i32(k - half) + 127) << 23u);
+}
+fn ln2(x: vec2f) -> vec2f {
+    if (undefined(x.x) || x.x <= 0.0 || beyond(x.x)) { return single(ln(x.x)); }
+    // out of its power of two, so that nothing in between is too large or too small
+    let e = i32((bitcast<u32>(x.x) >> 23u) & 255u) - 127;
+    let half = e / 2;
+    let m = x * bitcast<f32>(u32(127 - half) << 23u) * bitcast<f32>(u32(127 - (e - half)) << 23u);
+    let y = log(m.x);
+    let d = minus(times(m, exp_2(single(-y))), single(1.0));
+    let near = plus(sum(y, d.x), single(kept(d.y - 0.5 * d.x * d.x)));
+    return plus(near, plus(product(f32(e), 0.6931471824645996), product(f32(e), -1.9046542121259336e-09)));
+}
+fn log2_ten(x: vec2f) -> vec2f { return times(ln2(x), vec2f(0.4342944920063019, -1.0103049952192578e-08)); }
+fn sinus_h2(x: vec2f) -> vec2f {
+    if (abs(x.x) < 0.5) {
+        let s = times(x, x);
+        return plus(x, times(times(x, s), plus(vec2f(0.1666666716337204, -4.967053879312289e-09), times(s, plus(vec2f(0.008333333767950535, -4.34617203337595e-10), times(s, plus(vec2f(0.00019841270113829523, -2.725596874933456e-12), times(s, vec2f((2.7557318844628753e-06 + s.x * (2.5052107943679403e-08 + s.x * (1.6059044372074283e-10 + s.x * 7.647163609812713e-13))), 0.0)))))))));
+    }
+    return times(minus(exp_2(x), exp_2(-x)), single(0.5));
+}
+fn cosinus_h2(x: vec2f) -> vec2f { return times(plus(exp_2(x), exp_2(-x)), single(0.5)); }
+fn tangent_h2(x: vec2f) -> vec2f { if (abs(x.x) > 40.0) { return single(sign(x.x)); } return over(sinus_h2(x), cosinus_h2(x)); }
+// a first guess, and how far that is off by turning back
+fn angle_of(y: vec2f, x: vec2f, guess: f32) -> vec2f {
+    let w = waves2(single(guess));
+    let d = over(minus(times(y, w.zw), times(x, w.xy)), plus(times(x, w.zw), times(y, w.xy)));
+    return plus(single(guess), plus(d, single(-d.x * d.x * d.x / 3.0)));
+}
+fn angle_2(x: vec2f) -> vec2f {
+    if (undefined(x.x)) { return x; }
+    if (abs(x.x) > 1e30) { return vec2f(1.5707963705062866, -4.371138828673793e-08) * sign(x.x); }
+    return angle_of(x, single(1.0), angle(x.x));
+}
+fn angle22(y: vec2f, x: vec2f) -> vec2f {
+    if (undefined(x.x) || undefined(y.x) || abs(x.x) > 1e18 || abs(y.x) > 1e18) { return none(); }
+    if (x.x == 0.0 && y.x == 0.0) { return single(0.0); }
+    return angle_of(y, x, angle2(y.x, x.x));
+}
+fn arcsine2(x: vec2f) -> vec2f { if (less2(single(1.0), abs2(x))) { return none(); } return angle22(x, root2(times(minus(single(1.0), x), plus(single(1.0), x)))); }
+fn arccosine2(x: vec2f) -> vec2f { if (less2(single(1.0), abs2(x))) { return none(); } return angle22(root2(times(minus(single(1.0), x), plus(single(1.0), x))), x); }
+fn power2(x: vec2f, y: vec2f) -> vec2f {
+    if (y.x == 0.0) { return single(1.0); }
+    if (undefined(x.x) || undefined(y.x)) { return none(); }
+    if (x.x == 0.0) { return single(select(area.odd.y, 0.0, y.x > 0.0)); }
+    let p = exp_2(times(y, ln2(abs2(x))));
+    if (x.x > 0.0) { return p; }
+    if (!equal2(below2(y), y)) { return none(); }
+    return select(p, -p, abs(rest2(y, single(2.0)).x) == 1.0);
+}
+fn odd_root2(x: vec2f, y: vec2f, opposite: bool) -> vec2f {
+    let p = power2(abs2(x), y);
+    return select(p, -p, opposite && x.x < 0.0);
+}
+// the second parts of all numbers stand behind the first ones
+fn number2(k: i32) -> vec2f { return vec2f(number(k), number(k + i32(area.fill.x))); }
+fn picked2(start: i32, long: f32, at: vec2f) -> vec2f {
+    let k = below2(at);
+    if (at.x >= 0.0 && k.x < long) { return number2(start + i32(k.x) + i32(k.y)); }
+    return none();
+}
+fn own(x: f32) -> f32 { return x; }
+// a place between two corners: `t` of the way right and down
+fn between2(k: i32, last: i32, t: f32) -> vec2f {
+    let a = number2(k);
+    if (t == 0.0) { return a; }
+    return plus(a, times(minus(number2(min(k + 1, last)), a), single(t)));
+}
+fn fine_part(c: vec2i, t: vec2f) -> f32 {
+    return fine(between2(c.x, area.cells.x - 1, t.x), between2(area.cells.x + c.y, area.cells.x + area.cells.y - 1, t.y));
+}

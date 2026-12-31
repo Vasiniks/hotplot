@@ -360,7 +360,8 @@ fn formula(@builtin(position) position: vec4f) -> @location(0) u32 {
             if ((x >= 0.0) == (v0 >= 0.0)) { s.x = t; v.x = x; } else { s.y = t; v.y = x; }
             let little = step == 1 && abs(x) <= whole * 0.02 && abs(x) <= least * 0.25 && whole < 1e38;
             if (step == 6) {
-                jump = !(abs(v.x - v.y) <= whole * max(8.0 * (s.y - s.x), 1e-3)) || !(whole < 1e38);
+                // (more than in tiles.rs: values are a few hundredths of a pixel off here, and dashes begin anew behind a jump)
+                jump = !(abs(v.x - v.y) <= whole * max(8.0 * (s.y - s.x), 0.05)) || !(whole < 1e38);
             }
             t = guess(s, v);
             step = select(step + 1, 7, little);

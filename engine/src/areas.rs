@@ -9,6 +9,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 const OWN: &str = include_str!("area.wgsl");
 const FORMULA: &str = include_str!("formula.wgsl");
+/// formula.wgsl, but places are handed on as what they lie between: worked out there they would have only 24 bits
+fn twofold() -> String {
+    FORMULA.replace("common_part(at.x, at.y)", "fine_part(c, t * vec2f(f32(way != 1), f32(way != 0)))")
+}
 /// corners around what can be seen: lines and their dashes begin a little outside
 pub const AROUND: i32 = 24;
 /// a line this wide or wider is left to the processor, in pixels of the graph: the card looks at every pixel that near
@@ -57,6 +61,8 @@ pub struct Program {
     there: OnceLock<wgpu::Buffer>,
     /// its first half is the same for all elements (shade.rs)
     shares: bool,
+    /// it counts with numbers of two parts (twofold.rs)
+    pub fine: bool,
 }
 impl Program {
     pub fn ready(&self) -> Option<bool> {
@@ -169,7 +175,7 @@ impl Programs {
         }
     }
     /// The program of a formula. It is made beside the pictures: a card's driver may take long for it.
-    pub fn of(self: &Arc<Programs>, shade::Source { text: value, shares }: shade::Source, flat: &crate::flat::Flat) -> Arc<Program> {
+    pub fn of(self: &Arc<Programs>, shade::Source { text: value, shares, fine }: shade::Source, flat: &crate::flat::Flat) -> Arc<Program> {
         let mut known = self.known.lock().unwrap();
         if let Some(p) = known.get(&value) {
             return p.clone();
@@ -177,14 +183,14 @@ impl Programs {
         if known.len() > 64 {
             known.retain(|_, p| Arc::strong_count(p) > 1);
         }
-        let new = Arc::new(Program { made: OnceLock::new(), steps: crate::reader::Steps::of(flat), there: OnceLock::new(), shares });
+        let new = Arc::new(Program { made: OnceLock::new(), steps: if fine { None } else { crate::reader::Steps::of(flat) }, there: OnceLock::new(), shares, fine });
         known.insert(value.clone(), new.clone());
         drop(known);
         self.begin(true);
         self.hurry.store(false, Ordering::Relaxed);
         let to = new.clone();
         self.make(move |all| {
-            let (p, to) = (all.pipeline(&all.module(&format!("{OWN}\n{FORMULA}\n{value}")), "formula", CELLS, false, 1), to.clone());
+            let (p, to) = (all.pipeline(&all.module(&if to.fine { format!("{OWN}\n{}\n{}\n{value}", twofold(), crate::twofold::TEXT) } else { format!("{OWN}\n{FORMULA}\n{value}") }), "formula", CELLS, false, 1), to.clone());
             move |_: &Programs, fine| { let _ = to.made.set(fine.then_some(p)); }
         });
         new
@@ -364,9 +370,30 @@ impl Numbers {
         let work = work.unwrap_or_else(|| plan.work(&[&xs, &ys, &[0.0; 16]], 2.0 * shade::MOST_WORK));
         Numbers { plan: plan.clone(), grid: *grid, part, all: Arc::new(all), read, work }
     }
+    /// ... for a program with numbers of two parts: all second ones stand behind all first ones
+    pub fn twofold(&self) -> Numbers {
+        let Part { from, cells } = self.part;
+        let (mut all, mut low) = (vec![], vec![]);
+        let mut add = |x: f64| { let [h, l] = crate::twofold::parts(x); all.push(h); low.push(l) };
+        (0..2).for_each(|k| self.grid.row(k, from[k], cells[k]).into_iter().for_each(&mut add));
+        let f = &self.plan.flat;
+        f.given.iter().for_each(|x| add(*x));
+        // (where things stand among them, and how many there are, is the same)
+        let same = all.len();
+        let mut rest = self.all[same..].to_vec();
+        low.resize(self.all.len(), 0.0);
+        let rows = 2 * f.tables.len() + 2 * f.loops.len();
+        for (k, x) in f.rows.iter().enumerate() { low[same + rows + k] = crate::twofold::parts(*x)[1] }
+        all.append(&mut rest);
+        all.append(&mut low);
+        Numbers { all: Arc::new(all), read: None, ..self.clone() }
+    }
     /// for the same formula on a paper that isn't much larger or smaller
     pub fn work_like(&self, plan: &Arc<Plan>, grid: &Grid) -> Option<f64> {
         (Arc::ptr_eq(&self.plan, plan) && self.grid.log == grid.log && (self.work > crate::curves::HEAVY || (0.67..1.5).contains(&(self.grid.unit[0] / grid.unit[0])))).then_some(self.work)
+    }
+    pub fn same(&self, o: &Numbers) -> bool {
+        Arc::ptr_eq(&self.all, &o.all)
     }
     pub fn are_of(&self, plan: &Arc<Plan>, grid: &Grid, part: Part) -> bool {
         Arc::ptr_eq(&self.plan, plan) && self.grid == *grid && self.part == part
@@ -381,6 +408,10 @@ impl Area {
         let sight = [0, 1, 2, 3].map(|k| l.sight[k] - from[k % 2] as f64);
         let read = n.read.as_ref().filter(|_| program.is_read()).map(|b| Read { own: b.as_ref().map_or([1.0, 0.0], |b| b.at(element)), shares: b.is_some(), guessed: n.work * many as f64 > crate::reader::GUESSED && !READ.load(Ordering::Relaxed) });
         Area { id, program, read, cells, numbers, element: element as f32, turn: if below { -1.0 } else { 1.0 }, offset: offset.map(|x| x as f32), width: l.width as f32, dash: l.dash.map(|x| x as f32), sight: sight.map(|x| x as f32), fill: l.fill, line: l.line, work: n.work, grid: n.grid, away, begin: l.sight }
+    }
+    /// the same by another program with numbers of its own
+    pub fn with(&self, program: Arc<Program>, n: &Numbers) -> Area {
+        Area { program, read: None, numbers: n.all.clone(), ..self.clone() }
     }
     /// another one for everything that looks otherwise
     pub fn stamp(&self) -> u64 {
@@ -412,7 +443,7 @@ impl Area {
         self.read.map_or(self.program.shares, |r| r.shares)
     }
     fn steps(&self) -> f64 {
-        if self.read.is_some() { self.work * crate::reader::SLOWER } else { self.work }
+        if self.read.is_some() { self.work * crate::reader::SLOWER } else if self.program.fine { self.work * crate::twofold::SLOWER } else { self.work }
     }
     pub fn cost(&self, scale: f64) -> f64 {
         self.costs(scale).iter().sum()
@@ -432,18 +463,26 @@ impl Area {
     /// the same on the same grid, but maybe worked out for another part of it
     fn like(&self, o: &Area) -> bool {
         self.id == o.id && self.grid == o.grid && Arc::ptr_eq(&self.program, &o.program) && self.element == o.element && self.turn == o.turn && self.looks() == o.looks()
-            && (!self.dashed() || self.begin == o.begin) && (Arc::ptr_eq(&self.numbers, &o.numbers) || bits(self.formula(), o.formula()))
+            && (!self.dashed() || self.begin == o.begin) && (Arc::ptr_eq(&self.numbers, &o.numbers) || self.same_formula(o))
     }
     /// the same for a picture with fewer pixels, its lines without dashes
     fn coarser(&self, every: i32) -> Area {
         let cells = self.cells.map(|c| (c - 1) / every + 1);
-        let [across, down] = [(0, cells[0]), (self.cells[0], cells[1])].map(|(from, many)| (0..many).map(move |k| self.numbers[(from + k * every) as usize]));
-        let numbers = Arc::new(across.chain(down).chain(self.formula().iter().copied()).collect());
+        let mut numbers = vec![];
+        for all in self.numbers.chunks(self.first()) {
+            let [across, down] = [(0, cells[0]), (self.cells[0], cells[1])].map(|(from, many)| (0..many).map(move |k| all[(from + k * every) as usize]));
+            numbers.extend(across.chain(down).chain(all[(self.cells[0] + self.cells[1]) as usize..].iter().copied()));
+        }
+        let numbers = Arc::new(numbers);
         let by = every as f32;
         Area { cells, numbers, offset: self.offset.map(|o| o / by), width: self.width / by, dash: [0.0; 2], grid: Grid { unit: self.grid.unit.map(|u| u / by as f64), ..self.grid }, away: self.away.map(|a| a / by as f64), ..self.clone() }
     }
-    fn formula(&self) -> &[f32] {
-        &self.numbers[(self.cells[0] + self.cells[1]) as usize..]
+    /// how many numbers there are, without their second parts
+    fn first(&self) -> usize {
+        if self.program.fine { self.numbers.len() / 2 } else { self.numbers.len() }
+    }
+    fn same_formula(&self, o: &Area) -> bool {
+        self.program.fine == o.program.fine && self.numbers.chunks(self.first()).zip(o.numbers.chunks(o.first())).all(|(a, b)| bits(&a[(self.cells[0] + self.cells[1]) as usize..], &b[(o.cells[0] + o.cells[1]) as usize..]))
     }
     fn same_numbers(&self, o: &Area) -> bool {
         Arc::ptr_eq(&self.numbers, &o.numbers) || bits(&self.numbers, &o.numbers)
@@ -916,6 +955,10 @@ impl Slots {
             // (nobody sees how exact a coarse one is)
             let guessed = slots.is_none() && !at_once || a.read.is_some_and(|r| r.guessed);
             u[20..23].copy_from_slice(&[own[0], own[1], guessed as u8 as f32].map(f32::to_bits));
+            if a.program.fine {
+                // where the second parts begin, and nothing (`kept`)
+                (u[16], u[23]) = ((a.first() as f32).to_bits(), 0);
+            }
             let u = desk.uniform(queue, u);
             let steps = a.read.map(|_| desk.steps(queue, &a.program));
             let (group, to) = if w.step == 0 { (desk.group(Some(numbers), steps, [None; 3], None), values) } else { (desk.group(Some(numbers), steps, [Some(values), None, None], None), &marks.cells) };
@@ -985,7 +1028,8 @@ impl Slots {
 #[cfg(test)]
 pub fn check(value: &str) {
     use wgpu::naga;
-    for text in [OWN, &format!("{OWN}\n{FORMULA}\n{value}")] {
+    let formula = if value.contains("fn fine_part") { twofold() } else { FORMULA.into() };
+    for text in [OWN, &format!("{OWN}\n{formula}\n{value}")] {
         let m = naga::front::wgsl::parse_str(text).unwrap_or_else(|e| panic!("{}", e.emit_to_string(text)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&m).unwrap_or_else(|e| panic!("{}", e.emit_to_string(text)));
         // browsers want brackets where naga wants none: between | & ^ and shifts
@@ -1273,6 +1317,82 @@ mod tests {
                 assert!(lines || far <= 12, "{latex}, a={a}: in {far} pixels the processor is nearer to the formula");
             }
             }
+        }
+    }
+    /// where 24 bits aren't enough the card counts with two numbers for each, and draws what the processor draws
+    #[test]
+    fn numbers_of_two_parts() {
+        let Ok((mut gpu, adapter)) = pollster::block_on(Gpu::new(&wgpu::Instance::default(), None)) else { return };
+        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+            return;
+        }
+        const SIZE: (f64, f64) = (500.0, 300.0);
+        for (latex, x, y, wide) in [("x^2+y^2<1", 0.6, 0.8, 1e-7), ("x^2+y^2<1", 0.6, 0.8, 1e-10), ("(x+100000)^2-100000^2<200000y", 0.0, 0.0, 10.0), ("(\\sin(1000000x))^{3}<y^{3}", 1000.3, (1000000.0f64 * 1000.3).sin(), 1e-6), ("(\\sin(x))^{3}<y^{3}", 1000000.3, 1000000.3f64.sin(), 1e-3), ("(e^{x})^{3}>y^{3}", 1.0, std::f64::consts::E, 1e-8),
+            ("(\\ln(x))^{3}<y^{3}", 3.0, 3f64.ln(), 1e-8), ("(\\sqrt{x})^{3}<y^{3}", 2.0, 2f64.sqrt(), 1e-8), ("(\\arctan(x))^{3}<y^{3}", 1.0, std::f64::consts::FRAC_PI_4, 1e-8), ("(x^{1.7})^{3}<y^{3}", 2.0, 2f64.powf(1.7), 1e-8),
+            ("(\\frac{1}{x})^{3}<y^{3}", 3.0, 1.0 / 3.0, 1e-8), ("(\\sum_{n=1}^{9}\\frac{\\cos(nx)}{n})^{3}<y^{3}", 1.0, (1..10).map(|n| (n as f64).cos() / n as f64).sum(), 1e-8),
+            ("\\operatorname{mod}(\\operatorname{floor}(x)\\cdot 1234.567+1000\\cdot[0.3,0.77,0.51,0.13][\\operatorname{mod}(\\operatorname{floor}(y+59547.3),4)+1],1)>0.5", 60000.0, 0.0, 30.0)] {
+            // (no border exactly through the corners of pixels: which side they are on is chance)
+            let (x, y) = (x + wide * 0.00137, y + wide * 0.00071);
+            let load = || Graph::load(&json!({ "expressions": { "list": [{ "type": "expression", "id": "1", "latex": latex, "color": "#000000", "lines": false, "fillOpacity": "1" }] },
+                "graph": { "viewport": { "xmin": x - wide, "xmax": x + wide, "ymin": y - wide * 0.6, "ymax": y + wide * 0.6 }, "showGrid": false, "showXAxis": false, "showYAxis": false } }), SIZE).unwrap();
+            let mut g = load();
+            let mut on_card = Scene::new(&g, (vec![[None; 3]; 1], vec![]), 1.0);
+            on_card.for_window(&gpu);
+            on_card.card_first = true;
+            on_card.programs = Some(gpu.areas.programs.clone());
+            let mut sheet = Sheet::default();
+            on_card.draw(&mut g, &mut sheet);
+            while on_card.behind() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                on_card.draw(&mut g, &mut sheet);
+            }
+            assert!(sheet.areas.first().is_some_and(|a| a.program.fine), "{latex} {wide}: not drawn with numbers of two parts");
+            let card = gpu.picture_of(&mut sheet, None, SIZE.0 as u32, SIZE.1 as u32);
+            let mut other = load();
+            let mut scene = Scene::new(&other, (vec![[None; 3]; 1], vec![]), 1.0);
+            scene.draw(&mut other, &mut sheet);
+            let waits = gpu.picture_of(&mut sheet, None, SIZE.0 as u32, SIZE.1 as u32);
+            let (mut off, mut far, mut dark) = (0, 0, 0);
+            for k in 0..(SIZE.0 * SIZE.1) as usize {
+                let d = (card[k * 4 + 1] as i32 - waits[k * 4 + 1] as i32).abs();
+                (off, far, dark) = (off + (d > 40) as usize, far + (d > 128) as usize, dark + (waits[k * 4 + 1] < 128) as usize);
+            }
+            println!("{latex} {wide}: {off} pixels off, {far} by more than half, {dark} dark");
+            assert!(dark > 2000 && dark < 148_000, "{latex} {wide}: nothing to see");
+            assert!(off <= 60 && far <= 10, "{latex} {wide}: {off} pixels off, {far} by more than half");
+        }
+    }
+    /// numbers far from nothing are a little off: a border must not be taken for one that jumps for that, or each of its pixels begins a dash
+    #[test]
+    fn far_borders_are_dashed() {
+        let Ok((mut gpu, adapter)) = pollster::block_on(Gpu::new(&wgpu::Instance::default(), None)) else { return };
+        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+            return;
+        }
+        const SIZE: (f64, f64) = (600.0, 400.0);
+        for k in 0..12 {
+            let (x, y, unit) = (100000.3, 0.4, 2.1e-7 + k as f64 * 1.7e-9);
+            let load = || Graph::load(&json!({ "expressions": { "list": [{ "type": "expression", "id": "1", "latex": "\\sin(x^2+y^2)<\\cos(xy)", "color": "#000000", "fillOpacity": "0" }] },
+                "graph": { "viewport": { "xmin": x - unit * 300.0, "xmax": x + unit * 300.0, "ymin": y - unit * 200.0, "ymax": y + unit * 200.0 }, "showGrid": false, "showXAxis": false, "showYAxis": false } }), SIZE).unwrap();
+            let mut g = load();
+            let mut on_card = Scene::new(&g, (vec![[None; 3]; 1], vec![]), 1.0);
+            on_card.for_window(&gpu);
+            on_card.card_first = true;
+            on_card.programs = Some(gpu.areas.programs.clone());
+            let mut sheet = Sheet::default();
+            on_card.draw(&mut g, &mut sheet);
+            while on_card.behind() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                on_card.draw(&mut g, &mut sheet);
+            }
+            assert!(sheet.areas.first().is_some_and(|a| a.program.fine), "not drawn with numbers of two parts");
+            let dark = |p: Vec<u8>| p.chunks(4).filter(|p| p[1] < 128).count() as f64;
+            let card = dark(gpu.picture_of(&mut sheet, None, SIZE.0 as u32, SIZE.1 as u32));
+            let mut other = load();
+            Scene::new(&other, (vec![[None; 3]; 1], vec![]), 1.0).draw(&mut other, &mut sheet);
+            let waits = dark(gpu.picture_of(&mut sheet, None, SIZE.0 as u32, SIZE.1 as u32));
+            println!("{k}: {card} dark pixels, {waits} by the processor");
+            assert!(waits > 1000.0 && (card / waits - 1.0).abs() < 0.03, "{k}: {card} dark pixels, {waits} by the processor");
         }
     }
 }
