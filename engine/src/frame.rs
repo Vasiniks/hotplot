@@ -47,6 +47,8 @@ pub enum What {
     Polygons(Vec<(u32, Corners)>),
     Points(Vec<(u32, [f64; 2])>),
     Curves(std::sync::Arc<Vec<crate::curves::Drawn>>),
+    /// of the geometry calculator (objects.rs)
+    Objects(Rc<Vec<crate::scene::objects::Object>>),
 }
 
 pub struct Shown {
@@ -135,7 +137,13 @@ impl Graph {
             return None;
         }
         used.push(d);                                                          // its kind can change
-        if !matches!(self.defs[d as usize].ty, Ty::Polygon | Ty::Polygons | Ty::Point | Ty::Points | Ty::Thing(Thing::Complex) | Ty::Things(Thing::Complex)) {
+        let ty = self.defs[d as usize].ty;
+        if self.names.geometry && (matches!(ty, Ty::Segment | Ty::Segments) || matches!(ty, Ty::Thing(t) | Ty::Things(t) if crate::shapes::is_shape(t))) {
+            used.clear();
+            let (ty, v) = self.ask(d, used)?;
+            return crate::scene::objects::of(ty, &v).map(|l| What::Objects(Rc::new(l)));
+        }
+        if !matches!(ty, Ty::Polygon | Ty::Polygons | Ty::Point | Ty::Points | Ty::Thing(Thing::Complex) | Ty::Things(Thing::Complex)) {
             return None;
         }
         used.clear();
@@ -234,7 +242,7 @@ impl Graph {
         if !(v[0]..=v[1]).contains(&x) || !(v[2]..=v[3]).contains(&y) {
             return None;
         }
-        let order = self.order();
+        let order = crate::scene::objects::order(self);
         let mut layer = vec![];
         for &i in order.iter().rev() {
             if self.items[i].kind != Kind::Image {
@@ -283,6 +291,17 @@ impl Graph {
         // first what is really pointed at: inside, or on a line and 3 pixels beside it; then lines nearby
         for nearby in [false, true] {
             for &i in layer {
+                if let Some(Shown { what: What::Objects(all), .. }) = &self.shown[i] {
+                    let all = all.clone();
+                    let width = self.part_number(i, "lineWidth", 0, 2.5);
+                    let reach = if nearby { REACH } else { width / 2.0 + 3.0 };
+                    if !crate::scene::objects::is_drawn(&self.items[i].json) { continue }
+                    let Some(index) = all.iter().rev().find(|o| crate::scene::objects::touches(o, &view, width, view.pixel([x, y]), reach)).map(|o| o.index) else { continue };
+                    if let Some(found) = self.pressed(i, index) {
+                        return Some(Some(found));
+                    }
+                    continue;
+                }
                 if !matches!(&self.shown[i], Some(Shown { what: What::Polygons(_) | What::Curves(_), .. })) {
                     continue;
                 }
@@ -588,7 +607,7 @@ impl Graph {
     /// everything on the screen, in order, for programs
     pub fn frame(&mut self) -> Json {
         let mut out = vec![];
-        for i in self.order() {
+        for i in crate::scene::objects::order(self) {
             self.show(i);
             let corners = |p: &Corners| p.iter().map(|p| json!([p[0].v(), p[1].v()])).collect::<Json>();
             let shapes = match &self.shown[i].as_ref().unwrap().what {
@@ -603,8 +622,9 @@ impl Graph {
                 What::Polygons(l) => l.iter().map(|(k, p)| json!({ "index": k + 1, "corners": corners(p) })).collect(),
                 What::Points(l) => l.iter().map(|(k, p)| json!({ "index": k + 1, "at": p })).collect(),
                 What::Curves(l) => l.iter().map(|d| json!({ "index": d.index + 1, "lines": d.lines, "triangles": d.area.len() })).collect(),
+                What::Objects(l) => l.iter().map(|o| json!({ "index": o.index + 1, "of": crate::print::to_json(&o.val) })).collect(),
             };
-            let mut j = json!({ "item": self.items[i].id, "kind": match &self.shown[i].as_ref().unwrap().what { What::Pictures(..) => "picture", What::Polygons(_) => "polygon", What::Curves(_) => "curve", _ => "point" }, "shapes": shapes });
+            let mut j = json!({ "item": self.items[i].id, "kind": match &self.shown[i].as_ref().unwrap().what { What::Pictures(..) => "picture", What::Polygons(_) => "polygon", What::Curves(_) => "curve", What::Objects(l) => l.first().map_or("segment", |o| o.name()), _ => "point" }, "shapes": shapes });
             if self.items[i].kind == Kind::Image {
                 j["name"] = self.items[i].json["name"].clone();
                 j["behind"] = json!(!self.items[i].front);

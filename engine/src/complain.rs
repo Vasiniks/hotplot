@@ -71,6 +71,94 @@ pub fn of_geometry(name: &str, kinds: &[Ty]) -> Option<String> {
     }
     Some(if fits { format!("This calculator does not support the '{name}' function.") } else { format!("Function '{name}' requires {wants}.") })
 }
+/// functions of the geometry calculator that make or read its objects (shapes.rs): so many values at most, and what they ask for
+const SHAPES: [(&str, usize, &str); 29] = [
+    ("start", 1, "a vector"), ("end", 1, "a vector"), ("center", 1, "a circle or arc"), ("radius", 1, "a circle or arc"), ("perimeter", 1, "a polygon"), ("area", 1, "a polygon"),
+    ("vertices", 1, "a polygon"), ("segments", 1, "a polygon"), ("angles", 1, "a polygon"), ("directedangles", 1, "a polygon"), ("coterminal", 1, "an angle"), ("supplement", 1, "a directed angle"),
+    ("anglebisector", 1, "an angle"), ("segment", 2, "2 points"), ("line", 2, "2 points"), ("ray", 2, "2 points"), ("vector", 3, "a start point and end point, a point, or coordinates"),
+    ("circle", 2, "a center point and another point, segment, or radius value"), ("arc", 3, "3 points"), ("angle", 3, "3 points"), ("directedangle", 3, "3 points"),
+    ("glider", 2, "an object, then a number"), ("intersection", 2, "2 objects (lines, circles, or arcs)"), ("parallel", 2, "a line and a point"), ("perpendicular", 2, "a line and a point"),
+    ("translate", 3, "an object, then 2 points or a vector"), ("rotate", 3, "an object, then a point and a number"), ("dilate", 3, "an object, then a point and a number"),
+    ("reflect", 2, "an object, then a line, segment, ray, or vector"),
+];
+pub fn makes_shapes(name: &str) -> bool {
+    name == "strictintersection" || SHAPES.iter().any(|s| s.0 == name)
+}
+/// what the geometry calculator says when nothing in shapes.rs fits
+pub fn of_shapes(name: &str, kinds: &[Ty]) -> String {
+    use crate::shapes::{is_line, is_object, is_round};
+    let n = kinds.len();
+    let is = |i: usize, t: Ty| kinds.get(i).is_some_and(|k| k.element() == t);
+    let vector = Ty::Thing(Thing::Vector);
+    if name == "strictintersection" {
+        return if n == 2 { format!("Function '{name}' cannot be applied to {} and {}.", kinds[0].text(), kinds[1].text()) } else { format!("Function '{name}' requires 2 arguments.{}", example(name, "1, 2")) };
+    }
+    if matches!(name, "midpoint" | "distance") {
+        return match kinds {
+            [a, b] if name == "midpoint" && a.element() == Ty::Segment && b.element() == Ty::Segment => cannot(name, kinds),
+            [_, _, _, ..] => format!("Function '{name}' requires 2 arguments. "),
+            _ => format!("Function '{name}' requires {}.", if name == "midpoint" { "a segment or 2 points" } else { "2 points" }),
+        };
+    }
+    let Some((_, most, wants)) = SHAPES.iter().find(|s| s.0 == name) else { return complain(name, kinds, false) };
+    let defined = |what: &str, wrong: String, better: &str| format!("A {what} cannot be defined using {wrong}. Try using {better}.");
+    let two = || format!("{} and {}", kinds[1].text(), kinds[2].text());
+    let refused = || format!("Transformation '{name}' cannot be applied to {}.", kinds[0].text());
+    let number = |i: usize| kinds.get(i).is_some_and(|k| k.element() == Ty::Num || k.element() == Ty::Thing(Thing::Angle) || crate::shapes::is_corner(k.element()));
+    match (name, n) {
+        ("vector", 3) if kinds.iter().all(|k| k.element() == Ty::Num) => return "This calculator cannot plot a 3d vector.".into(),
+        ("vector", 1) if is(0, Ty::Thing(Thing::Space)) => return "This calculator cannot plot a 3d vector.".into(),
+        ("vector", 2 | 3) if is(0, Ty::Point) || is(0, vector) =>
+            return if n == 2 { format!("Function '{name}' cannot be applied to {} and {}.", kinds[0].text(), kinds[1].text()) } else { cannot(name, kinds) },
+        ("reflect", 2) if !is_line(kinds[1].element()) => return defined("reflection", kinds[1].text().into(), "a segment"),
+        ("translate", 2) if is(1, Ty::Point) => return defined("translation", "just a point".into(), "a point and a point"),
+        ("translate", 2) if !is(1, vector) => return defined("translation", kinds[1].text().into(), "a vector"),
+        ("translate", 3) if !is(1, Ty::Point) || !is(2, Ty::Point) => return defined("translation", two(), "a point and a point"),
+        ("rotate", 3) if !is(1, Ty::Point) || !number(2) => return defined("rotation", two(), "a point and a number"),
+        ("dilate", 3) if !is(1, Ty::Point) || !number(2) => return defined("dilation", two(), "a point and a number"),
+        ("reflect", 2) | ("translate", 2 | 3) | ("rotate" | "dilate", 3) if !is_object(kinds[0].element()) => return refused(),
+        _ => {}
+    }
+    // too many, but the first of them were right
+    let line = |i: usize| kinds.get(i).is_some_and(|k| is_line(k.element()));
+    let round = |i: usize| kinds.get(i).is_some_and(|k| is_round(k.element()));
+    let right = match name {
+        "start" | "end" => is(0, vector),
+        "center" | "radius" => round(0),
+        "coterminal" => kinds.first().is_some_and(|k| crate::shapes::is_corner(k.element())),
+        "supplement" => is(0, Ty::Thing(Thing::Turning)),
+        "anglebisector" => false,
+        "perimeter" | "area" | "vertices" | "segments" | "angles" | "directedangles" => is(0, Ty::Polygon),
+        "segment" | "line" | "ray" => is(0, Ty::Point) && is(1, Ty::Point),
+        "circle" => is(0, Ty::Point) && (is(1, Ty::Point) || is(1, Ty::Segment) || number(1)),
+        "vector" | "arc" | "angle" | "directedangle" => (0..3).all(|i| is(i, Ty::Point)),
+        "glider" => (line(0) || round(0) || is(0, Ty::Polygon)) && number(1),
+        "intersection" => (line(0) || round(0)) && (line(1) || round(1)),
+        "parallel" | "perpendicular" => line(0) && is(1, Ty::Point),
+        "translate" => is(1, Ty::Point) && is(2, Ty::Point),
+        "rotate" | "dilate" => is(1, Ty::Point) && number(2),
+        "reflect" => line(1),
+        _ => false,
+    };
+    if n > *most && right { format!("Function '{name}' requires {}. ", if *most == 1 { "only 1 argument".to_string() } else { format!("{most} arguments") }) } else { format!("Function '{name}' requires {wants}.") }
+}
+/// `length` measures there, and counts nothing
+pub fn no_length(kinds: &[Ty], dot: bool) -> String {
+    let point = if dot { "." } else { "" };
+    match kinds {
+        [k] if dot && matches!(k, Ty::Point | Ty::Num) => format!("Cannot call '.length' on {}.", k.text()),
+        [k] if k.is_list() || *k == Ty::Empty => format!("Function '{point}length' cannot be applied to {} in the geometry calculator. Use '{point}count' to find the number of elements in a list.", k.text()),
+        [k, _, ..] if matches!(k.element(), Ty::Segment | Ty::Thing(Thing::Vector | Thing::Arc)) => "Function 'length' requires only 1 argument. ".into(),
+        _ => "Function 'length' requires a segment.".into(),
+    }
+}
+/// `kinds`: first of what stands before the dot
+pub fn shape_behind_a_dot(name: &str, kinds: &[Ty]) -> Option<String> {
+    if !matches!(name, "start" | "end" | "center" | "radius" | "perimeter" | "vertices" | "segments" | "angles" | "directedangles" | "translate" | "rotate" | "dilate" | "reflect") {
+        return Some(format!("Function '{name}' cannot be called with dot notation."));
+    }
+    (cannot_have_dots(kinds[0]) && !(kinds[0] == Ty::Point && matches!(name, "translate" | "rotate" | "dilate" | "reflect"))).then(|| format!("Cannot call '.{name}' on {}.", kinds[0].text()))
+}
 /// histogram(L), histogram(L,2) ...: right, if nothing else is in the row
 pub fn stands_alone(name: &str, kinds: &[Ty]) -> bool {
     let list = |k: Ty| matches!(k, Ty::Nums | Ty::Empty);

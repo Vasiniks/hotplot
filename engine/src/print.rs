@@ -30,8 +30,9 @@ pub fn code_of(ty: Ty) -> u32 {
         Ty::Things(t) => of_thing(t) + 1,
     }
 }
-const THINGS: [(Thing, u32); 18] = [(Thing::Complex, 38), (Thing::Matrix, 42), (Thing::Angle, 46), (Thing::Tone, 50), (Thing::Spread, 58), (Thing::Interval, 60), (Thing::MeanT, 62), (Thing::MeansT, 64),
-    (Thing::MeanZ, 66), (Thing::MeansZ, 68), (Thing::PartZ, 70), (Thing::PartsZ, 72), (Thing::Fit, 78), (Thing::Independence, 80), (Thing::ZTest, 82), (Thing::TTest, 84), (Thing::SlopeT, 76), (Thing::Space, 100)];
+const THINGS: [(Thing, u32); 25] = [(Thing::Complex, 38), (Thing::Matrix, 42), (Thing::Angle, 46), (Thing::Tone, 50), (Thing::Spread, 58), (Thing::Interval, 60), (Thing::MeanT, 62), (Thing::MeansT, 64),
+    (Thing::MeanZ, 66), (Thing::MeansZ, 68), (Thing::PartZ, 70), (Thing::PartsZ, 72), (Thing::Fit, 78), (Thing::Independence, 80), (Thing::ZTest, 82), (Thing::TTest, 84), (Thing::SlopeT, 76), (Thing::Space, 100),
+    (Thing::Circle, 20), (Thing::Arc, 22), (Thing::Line, 24), (Thing::Ray, 26), (Thing::Corner, 28), (Thing::Turning, 30), (Thing::Vector, 44)];
 fn of_thing(t: Thing) -> u32 {
     THINGS.iter().find(|x| x.0 == t).map_or(0, |x| x.1)
 }
@@ -61,6 +62,10 @@ pub fn to_json(v: &Val) -> Json {
 fn thing_to_json(d: &Data) -> Json {
     match d {
         Data::Facts(Thing::Angle, f) => f.iter().map(|f| if let Fact::One(n) = f { number(*n) } else { Json::Null }).next().unwrap_or(Json::Null),
+        Data::Facts(t, _) if crate::shapes::is_shape(*t) => {
+            let mut at = 0;
+            crate::shapes::groups(*t).iter().map(|&n| { at += n; if n == 1 { number(d.fact(at - 1)) } else { (at - n..at).map(|i| number(d.fact(i))).collect() } }).collect()
+        }
         Data::Facts(_, f) => f.iter().map(|f| match f { Fact::One(n) => number(*n), Fact::Many(l) => l.iter().map(|&x| number(float(x))).collect() }).collect(),
         Data::Matrix { wide, cells } => cells.chunks((*wide).max(1)).map(|r| r.iter().map(|&n| number(n)).collect::<Json>()).collect(),
         Data::Spread(_) | Data::Fitted(_) | Data::None => Json::Null,

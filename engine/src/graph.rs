@@ -295,6 +295,7 @@ impl Graph {
         }
 
         g.names.complex = g.graph["complex"] == true;
+        g.names.geometry = g.graph["product"] == "geometry-calculator";
         if g.names.complex {
             let i = g.names.id("i");
             g.grow();

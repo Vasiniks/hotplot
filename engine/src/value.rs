@@ -26,6 +26,15 @@ pub enum Thing {
     Space,
     /// what a regression has found; no formula sees it
     Fitted,
+    /// objects of the geometry calculator (shapes.rs): kept as Facts, single numbers one after the other
+    Circle,
+    Arc,
+    Line,
+    Ray,
+    Vector,
+    /// an angle that was drawn: its corner, where it starts, how far it turns; and one with a direction
+    Corner,
+    Turning,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -137,6 +146,13 @@ impl Thing {
             Thing::Tone => ("a tone", "a list of tones"),
             Thing::Space => ("a 3d point", "a list of 3d points"),
             Thing::Fitted => ("a regression", "a list of regressions"),
+            Thing::Circle => ("a circle", "a list of circles"),
+            Thing::Arc => ("an arc", "a list of arcs"),
+            Thing::Line => ("a line", "a list of lines"),
+            Thing::Ray => ("a ray", "a list of rays"),
+            Thing::Vector => ("a vector", "a list of vectors"),
+            Thing::Corner => ("an angle", "a list of angles"),
+            Thing::Turning => ("a directed angle", "a list of directed angles"),
         }
     }
 }
@@ -232,6 +248,7 @@ impl Val {
             Val::Things(l) => match l.get(i) {
                 Some(d) => Val::Thing(d.clone()),
                 None if l.first().is_some_and(|d| d.space().is_some()) => Val::undefined(Ty::Thing(Thing::Space)),
+                None if l.first().and_then(|d| d.shape()).is_some() => crate::shapes::undefined(l[0].shape().unwrap()),
                 None if l.first().is_some_and(|d| d.is_complex()) => Val::undefined(Ty::Thing(Thing::Complex)),
                 None => Val::Thing(Rc::new(Data::None)),
             },
@@ -242,7 +259,8 @@ impl Val {
     pub fn undefined(ty: Ty) -> Val {
         match ty {
             Ty::Point => Val::Point(NO_POINT),
-            Ty::Polygon | Ty::Turn | Ty::Segment => Val::Polygon(Rc::default()),
+            Ty::Segment => Val::Polygon(Rc::new(vec![NO_POINT; 2])),
+            Ty::Polygon | Ty::Turn => Val::Polygon(Rc::default()),
             Ty::Color => Val::Color(Rc::new(NO_COLOR)),
             Ty::Nums | Ty::Empty => Val::Nums(Row::default()),
             Ty::Points => Val::Points(Row::default()),
@@ -252,6 +270,7 @@ impl Val {
             Ty::Thing(Thing::Space) => Val::of_space([NAN; 3]),
             Ty::Thing(Thing::Matrix) => Val::Thing(Rc::new(Data::Matrix { wide: 1, cells: vec![NAN] })),
             Ty::Thing(Thing::Tone) => Val::Thing(Rc::new(Data::Facts(Thing::Tone, vec![Fact::One(NAN); 2]))),
+            Ty::Thing(t) if crate::shapes::is_shape(t) => crate::shapes::undefined(t),
             Ty::Thing(_) => Val::Thing(Rc::new(Data::None)),
             Ty::Things(_) => Val::Things(Rc::default()),
             _ => Val::Num(NAN),
@@ -288,6 +307,10 @@ impl Data {
     /// a point in space; None if it is none
     pub fn space(&self) -> Option<[Num; 3]> {
         matches!(self, Data::Facts(Thing::Space, _)).then(|| [0, 1, 2].map(|k| self.fact(k)))
+    }
+    /// which object of the geometry calculator it is
+    pub fn shape(&self) -> Option<Thing> {
+        if let Data::Facts(t, _) = self { Some(*t).filter(|t| crate::shapes::is_shape(*t)) } else { None }
     }
     pub fn is_complex(&self) -> bool {
         matches!(self, Data::Facts(Thing::Complex, _))

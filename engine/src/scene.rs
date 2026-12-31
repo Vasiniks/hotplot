@@ -16,6 +16,8 @@ use crate::flat::Plan;
 use crate::areas::Program;
 use crate::value::Val;
 use crate::words::{Text, Words};
+#[path = "objects.rs"]
+pub mod objects;
 use lyon_tessellation::math::point;
 use lyon_tessellation::path::{Path, Polygon};
 use lyon_tessellation::{BuffersBuilder, FillOptions, FillTessellator, FillVertex, LineCap, LineJoin, StrokeOptions, StrokeTessellator, StrokeVertex, VertexBuffers};
@@ -439,6 +441,9 @@ impl Scene {
         } else if self.moved.as_ref().unwrap().1.elapsed() >= STILL {
             g.moving = false;
         }
+        if g.names.geometry {
+            self.order = objects::order(g);
+        }
         let mut paper_done = false;
         // points that can be moved lie over everything else
         let mut above = vec![];
@@ -474,6 +479,7 @@ impl Scene {
                 What::Polygons(_) if view.log != [false; 2] => {}
                 What::Polygons(all) => self.polygons(g, i, &view, sheet, all),
                 What::Curves(all) => self.curves(g, i, &view, sheet, all),
+                What::Objects(all) => self.objects(g, i, &view, sheet, all),
                 What::Points(all) => {
                     if g.holds(i).is_some() {
                         above.push(i);
@@ -1306,6 +1312,10 @@ impl Scene {
         let scale = self.scale;
         let mut todo = vec![];
         for i in 0..g.items.len() {
+            if matches!(g.shown[i].as_ref().map(|s| &s.what), Some(What::Objects(_))) {
+                todo.extend(self.object_labels(g, i, v));
+                continue;
+            }
             let e = &g.items[i].json;
             if e["showLabel"] != true || g.items[i].kind == Kind::Image {
                 continue;

@@ -11,6 +11,8 @@ pub struct Names {
     map: HashMap<String, Name>,
     /// complex mode: i is no free name
     pub complex: bool,
+    /// the geometry calculator, with functions of its own (shapes.rs)
+    pub geometry: bool,
 }
 
 impl Names {
@@ -27,6 +29,10 @@ impl Names {
     }
     pub fn is_i(&self, n: Name) -> bool {
         self.complex && self.list[n as usize] == "i"
+    }
+    /// (function of run.rs, function of extra.rs, its own name); the geometry calculator has two more
+    fn function<'w>(&self, w: &'w str) -> Option<(Option<Fun>, Option<usize>, &'w str)> {
+        function_of(w).or((self.geometry && crate::complain::makes_shapes(w)).then_some((None, None, w)))
     }
     /// what a formula defines, if it does
     pub fn head<'a>(&self, latex: &'a str) -> Option<(String, Option<Vec<String>>, &'a str)> {
@@ -240,6 +246,11 @@ fn first_letter(s: &str) -> Option<(&str, usize)> {
         let word = &rest[..n];
         let gap = rest[n..].len() - rest[n..].trim_start().len();
         let index = rest[n + gap..].starts_with('_');
+        // \token{12}: a name the tools of the geometry calculator give
+        if word == "token" && rest[n..].starts_with('{') {
+            let end = rest.find('}')?;
+            return Some((&s[..end + 2], end + 2));
+        }
         return (GREEK.contains(&word) || word == "theta" || index && ALONE.contains(&word)).then_some((&s[..n + 1], n + 1 + if index { gap } else { 0 }));
     }
     s.chars().next().filter(|c| c.is_ascii_alphabetic()).map(|_| (&s[..1], 1))
@@ -459,6 +470,11 @@ fn tokens(s: &str, names: &mut Names) -> Result<Vec<Tok>, Error> {
                     }
                 }
                 match w.as_str() {
+                    "token" if c.get(i) == Some(&'{') => {
+                        let end = c[i..].iter().position(|x| *x == '}').map_or(c.len(), |k| i + k + 1);
+                        out.push(Tok::Name(names.id(&format!("\\token{}", c[i..end].iter().collect::<String>()))));
+                        i = end;
+                    }
                     "ldots" => out.push(Tok::Sign("...")),
                     "left" | "right" => {
                         // the bracket itself says enough, but for |
@@ -505,7 +521,7 @@ fn tokens(s: &str, names: &mut Names) -> Result<Vec<Tok>, Error> {
                             i += 1;
                             single = 1;
                             out.push(Tok::Word("log_".into()));
-                        } else if WORDS.contains(&word.as_str()) || function_of(&word).is_some() && (word != "p" || out.last() == Some(&Tok::Dot)) {
+                        } else if WORDS.contains(&word.as_str()) || names.function(&word).is_some() && (word != "p" || out.last() == Some(&Tok::Dot)) {
                             out.push(Tok::Word(word));
                         } else if let Some(x) = word.chars().find(|x| !x.is_ascii_alphabetic()).filter(|x| x.is_ascii_digit()) {
                             let _ = x;
@@ -560,7 +576,7 @@ fn tokens(s: &str, names: &mut Names) -> Result<Vec<Tok>, Error> {
                 out.push(Tok::Sign("_"));
             }
             '_' => return match out.last() {
-                Some(Tok::Word(w)) if function_of(w).is_some() => wrong(format!("'{w}' cannot have a subscript.")),
+                Some(Tok::Word(w)) if names.function(w).is_some() => wrong(format!("'{w}' cannot have a subscript.")),
                 Some(Tok::Name(_)) => wrong(UNCLEAR),
                 _ => wrong("Only functions and variables may have subscripts."),
             },
@@ -1244,8 +1260,8 @@ impl Parser<'_> {
         if matches!(w.as_str(), "real" | "imag") && self.at("(") {
             return wrong(format!("'.{w}' cannot be followed by parentheses."));
         }
-        let of_things = matches!(crate::complain::wanted(&w), Some("a polygon" | "a circle or arc" | "a vector"));
-        let Some((f, extra, name)) = function_of(&w).filter(|f| !of_things && (self.names.complex || !matches!(f.2, "real" | "imag" | "conj" | "arg")) && !w.ends_with("Test") && w != "points" && !(w == "p" && matches!(self.t[self.i - 1], Tok::Word(_)))) else {
+        let of_things = !self.names.geometry && matches!(crate::complain::wanted(&w), Some("a polygon" | "a circle or arc" | "a vector"));
+        let Some((f, extra, name)) = self.names.function(&w).filter(|f| !of_things && (self.names.complex || !matches!(f.2, "real" | "imag" | "conj" | "arg")) && !w.ends_with("Test") && w != "points" && !(w == "p" && matches!(self.t[self.i - 1], Tok::Word(_)))) else {
             return wrong(format!("Sorry, I don't understand the way that '{}' is used here.", "."));
         };
         let mut args = vec![a];
@@ -1764,13 +1780,13 @@ impl Parser<'_> {
         if w == "log2" {
             return wrong("Use parentheses around the argument of 'log'.");
         }
-        let Some((f, extra, name)) = function_of(w) else { return wrong(format!("Function '{w}' is not defined.")) };
+        let Some((f, extra, name)) = self.names.function(w) else { return wrong(format!("Function '{w}' is not defined.")) };
         if name == "points" {
             return wrong(if self.at("(") { "Sorry, I don't understand the way that 'points' is used here." } else { "This calculator does not support the 'points' function." });
         }
         if !self.at("(") && !self.at("^") && !self.at("'") && (self.names.complex || !matches!(name, "real" | "imag")) && !LOOSE.contains(&w) {
             return wrong(if matches!(name, "conj" | "arg") && !self.names.complex { format!("The '{w}' function is only available in complex mode.") }
-                else if crate::complain::of_geometry(name, &[]).is_some() { format!("This calculator does not support the '{w}' function.") }
+                else if !self.names.geometry && crate::complain::of_geometry(name, &[]).is_some() { format!("This calculator does not support the '{w}' function.") }
                 else { format!("'{w}' is a function. Try using parentheses.") });
         }
         let mut strokes = 0;

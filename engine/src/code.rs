@@ -298,6 +298,8 @@ fn storable(ty: Ty) -> bool {
 }
 
 const COMPLEX: Ty = Ty::Thing(Thing::Complex);
+const ANGLE: Ty = Ty::Thing(Thing::Angle);
+const VECTOR: Ty = Ty::Thing(Thing::Vector);
 const SPACE: Ty = Ty::Thing(Thing::Space);
 
 impl Compiler<'_> {
@@ -433,6 +435,10 @@ impl Compiler<'_> {
     fn number(&mut self, c: C, text: &str) -> Option<C> {
         match c.ty {
             Ty::Num => Some(c),
+            Ty::Thing(Thing::Corner | Thing::Turning) => {
+                let a = self.hidden(" geo measure", ANGLE, &[c]);
+                self.number(a, text)
+            }
             Ty::Thing(Thing::Angle) => Some(self.hidden(if self.g.degrees { " degrees" } else { " radians" }, Ty::Num, &[c])),
             COMPLEX => Some(self.hidden(" number", Ty::Num, &[c])),
             Ty::Thing(Thing::Matrix) => Some(self.over(Node::Only(c.id, text.into()), Ty::Num, &[c], 5)),
@@ -464,13 +470,76 @@ impl Compiler<'_> {
     }
     /// the same for a list, element by element
     fn numbers(&mut self, c: C) -> C {
-        if matches!(c.ty.element(), Ty::Thing(Thing::Angle | Thing::Matrix | Thing::Complex)) {
+        if matches!(c.ty.element(), Ty::Thing(Thing::Angle | Thing::Matrix | Thing::Complex | Thing::Corner | Thing::Turning)) {
             return self.each(&[c], |s, p| Ok(s.number(p[0], "").unwrap())).unwrap_or(c);
         }
         c
     }
 
+    /// an angle of the geometry calculator as its measure; everything else as it is
+    fn measured(&mut self, c: C) -> R<C> {
+        if !crate::shapes::is_corner(c.ty.element()) { Ok(c) } else { self.each(&[c], |s, p| Ok(s.hidden(" geo measure", ANGLE, p))) }
+    }
+    /// points that both objects of a crossing are made from, as far as they have names
+    fn shared_points(&mut self, a: &Ast, b: &Ast) -> Vec<Name> {
+        let (a, b) = (self.made_of(a, 0), self.made_of(b, 0));
+        a.into_iter().filter(|n| b.contains(n)).collect()
+    }
+    fn made_of(&mut self, a: &Ast, deep: usize) -> Vec<Name> {
+        match a {
+            Ast::Name(n) if deep < 20 && !self.bindings.iter().any(|b| b.name == *n) => match self.g.defs[*n as usize].ast.clone().filter(|_| self.g.defs[*n as usize].params.is_none()) {
+                Some(a) => self.made_of(&a, deep + 1),
+                None => vec![],
+            },
+            Ast::Foreign(what, args) => {
+                let on = match &what[..] {
+                    "segment" | "line" | "ray" | "vector" | "arc" => &args[..],
+                    "circle" | "parallel" | "perpendicular" if args.len() == 2 => &args[1..],
+                    _ => &[],
+                };
+                on.iter().filter_map(|a| if let Ast::Name(n) = a { Some(self.same_as(*n)) } else { None }).collect()
+            }
+            _ => vec![],
+        }
+    }
+    /// a name that only stands for another one
+    fn same_as(&self, n: Name) -> Name {
+        let mut n = n;
+        for _ in 0..20 {
+            match self.g.defs[n as usize].ast.as_deref() { Some(Ast::Name(m)) => n = *m, _ => break }
+        }
+        n
+    }
+    /// a function of the geometry calculator (shapes.rs)
+    fn of_shapes(&mut self, name: &str, args: &[Ast], dot: bool) -> R<C> {
+        let mut p = args.iter().map(|a| self.expr(a)).collect::<R<Vec<C>>>()?;
+        let kinds: Vec<Ty> = p.iter().map(|q| q.ty).collect();
+        if dot {
+            if let Some(text) = crate::complain::shape_behind_a_dot(name, &kinds) {
+                return wrong(text);
+            }
+        }
+        if name == "rotate" && p.len() == 3 {
+            p[2] = if kinds[2].element() != Ty::Num { self.measured(p[2])? } else if self.g.degrees { self.each(&p[2..], |s, p| Ok(s.hidden(" angle", ANGLE, p)))? } else { self.turned(p[2])? };
+        }
+        if matches!(name, "intersection" | "strictintersection") && p.len() == 2 {
+            let shared = self.shared_points(&args[0], &args[1]);
+            if !shared.is_empty() {
+                p.push(self.list(&shared.into_iter().map(Ast::Name).collect::<Vec<_>>())?);
+            }
+        }
+        match self.overload(&format!(" geo {name}"), &p)? {
+            Some(y) => Ok(y),
+            None => wrong(crate::complain::of_shapes(name, &kinds)),
+        }
+    }
+
     fn op(&mut self, op: Op, a: C, b: C) -> R<C> {
+        let given = (a.ty, b.ty);
+        let (a, b) = (self.measured(a)?, self.measured(b)?);
+        if op == Op::Cross && [given.0, given.1].iter().all(|t| t.element() == VECTOR) {
+            return wrong("Cannot multiply a vector by a vector.");
+        }
         let op = match (op, a.ty.element(), b.ty.element()) {
             (Op::Cross, Ty::Point, Ty::Point) | (Op::Cross, SPACE, Ty::Num) | (Op::Cross, Ty::Num, SPACE) => return wrong(format!("Cannot take the cross product of {} and {}.", a.ty.text(), b.ty.text())),
             (Op::Cross, Ty::Thing(Thing::Matrix), _) | (Op::Cross, _, Ty::Thing(Thing::Matrix)) => return wrong(format!("Cannot multiply {} by {}.", a.ty.text(), b.ty.text())),
@@ -479,7 +548,7 @@ impl Compiler<'_> {
             _ => op,
         };
         let text = || {
-            let (x, y) = (a.ty.text(), b.ty.text());
+            let (x, y) = (given.0.text(), given.1.text());
             match op {
                 Op::Add => format!("Cannot add {x} and {y}."),
                 Op::Sub => format!("Cannot subtract {y} from {x}."),
@@ -507,7 +576,6 @@ impl Compiler<'_> {
     fn one_op(&mut self, op: Op, a: C, b: C, text: &dyn Fn() -> String) -> R<C> {
         use Ty::*;
         const MATRIX: Ty = Thing(self::Thing::Matrix);
-        const ANGLE: Ty = Thing(self::Thing::Angle);
         let p = &[a, b];
         let s = self;
         Ok(match (op, a.ty, b.ty) {
@@ -545,6 +613,25 @@ impl Compiler<'_> {
                 let b = s.negative(b)?;
                 s.over(Node::PolygonMove(b.id, a.id), Polygon, p, 20)
             }
+            (Op::Add, _, Point) if crate::shapes::is_line(a.ty) || crate::shapes::is_round(a.ty) => s.hidden(" geo plus", a.ty, p),
+            (Op::Add, Point, _) if crate::shapes::is_line(b.ty) || crate::shapes::is_round(b.ty) => s.hidden(" geo plus", b.ty, &[b, a]),
+            (Op::Sub, _, Point) if crate::shapes::is_line(a.ty) || crate::shapes::is_round(a.ty) => {
+                let b = s.negative(b)?;
+                s.hidden(" geo plus", a.ty, &[a, b])
+            }
+            (Op::Mul | Op::Beside, _, Num) if crate::shapes::is_line(a.ty) || crate::shapes::is_round(a.ty) => s.hidden(" geo times", a.ty, p),
+            (Op::Mul | Op::Beside, Num, _) if crate::shapes::is_line(b.ty) || crate::shapes::is_round(b.ty) => s.hidden(" geo times", b.ty, &[b, a]),
+            (Op::Div, _, Num) if crate::shapes::is_line(a.ty) || crate::shapes::is_round(a.ty) => {
+                let one = s.num(num::ONE);
+                let b = s.bin(Bin::Div, one, b);
+                s.hidden(" geo times", a.ty, &[a, b])
+            }
+            (Op::Sub, Point, _) if crate::shapes::is_line(b.ty) || crate::shapes::is_round(b.ty) => {
+                let b = s.negative(b)?;
+                s.hidden(" geo plus", b.ty, &[b, a])
+            }
+            (Op::Add | Op::Sub, VECTOR, VECTOR) => s.undefined(VECTOR),
+            (Op::Mul, VECTOR, VECTOR) => s.hidden(" geo dot", Num, p),
             (Op::Mul | Op::Beside, Polygon, Num) => s.over(Node::PolygonScale(a.id, b.id), Polygon, p, 20),
             (Op::Mul | Op::Beside, Num, Polygon) => s.over(Node::PolygonScale(b.id, a.id), Polygon, p, 20),
             (Op::Div, Polygon, Num) => {
@@ -585,8 +672,13 @@ impl Compiler<'_> {
         })
     }
     fn negative(&mut self, a: C) -> R<C> {
+        let a = self.measured(a)?;
         let y = self.each(&[a], |s, p| match p[0].ty {
             Ty::Num => Ok(s.un(Un::Neg, p[0])),
+            t if crate::shapes::is_line(t) || crate::shapes::is_round(t) => {
+                let m = s.num(num::ONE.neg());
+                Ok(s.hidden(" geo times", t, &[p[0], m]))
+            }
             Ty::Point | Ty::Polygon => {
                 let m = s.num(num::ONE.neg());
                 let n = if p[0].ty == Ty::Point { Node::PointMul(p[0].id, m.id) } else { Node::PolygonScale(p[0].id, m.id) };
@@ -635,7 +727,10 @@ impl Compiler<'_> {
         if signs.contains(&Cmp::Eq) && signs.iter().any(|s| *s != Cmp::Eq) {
             return wrong("Cannot mix inequalities and equations in a chain of comparisons.");
         }
-        let parts = values.iter().map(|v| self.expr(v)).collect::<R<Vec<C>>>()?;
+        let mut parts = values.iter().map(|v| self.expr(v)).collect::<R<Vec<C>>>()?;
+        for p in &mut parts {
+            *p = self.measured(*p)?;
+        }
         for two in parts.windows(2) {
             let counts = |c: &C| matches!(c.ty.element(), Ty::Num | Ty::Empty | Ty::Thing(Thing::Angle | Thing::Complex));
             if !counts(&two[0]) || !counts(&two[1]) {
@@ -718,7 +813,7 @@ impl Compiler<'_> {
         }
         values = self.alike(values)?;
         // angles stay angles only among themselves
-        if values.iter().any(|v| v.ty.element() == Ty::Thing(Thing::Angle)) && values.iter().any(|v| v.ty.element() == Ty::Num) {
+        if values.iter().any(|v| v.ty.element() == ANGLE || crate::shapes::is_corner(v.ty.element())) && values.iter().any(|v| v.ty.element() == Ty::Num) {
             values = values.into_iter().map(|v| self.numbers(v)).collect();
         }
         if let (Some(k), true) = (values.iter().find(|v| v.ty == Ty::Action), values.iter().any(|v| v.ty == Ty::Empty)) {
@@ -1172,7 +1267,7 @@ impl Compiler<'_> {
                 continue;
             }
             // an angle or a matrix of one element where a number is wanted
-            if *t == b'n' && matches!(q.ty.element(), Ty::Thing(Thing::Angle | Thing::Complex)) || *t == b'L' && matches!(q.ty, Ty::Things(Thing::Angle | Thing::Complex)) {
+            if *t == b'n' && matches!(q.ty.element(), Ty::Thing(Thing::Angle | Thing::Complex | Thing::Corner | Thing::Turning)) || *t == b'L' && matches!(q.ty, Ty::Things(Thing::Angle | Thing::Complex)) {
                 *q = self.numbers(*q);
                 continue;
             }
@@ -1191,6 +1286,7 @@ impl Compiler<'_> {
                 let t = matches!(p[0].ty.element(), Ty::Thing(Thing::MeanT | Thing::MeansT | Thing::SlopeT));
                 Ty::Thing(if t { Thing::TTest } else { Thing::ZTest })
             }
+            None if name.starts_with(" geo") => p[0].ty.element(),
             None => p[0].ty,
         };
         let singles: Vec<usize> = (0..p.len()).filter(|&i| !takes[i].is_ascii_uppercase()).collect();
@@ -1320,7 +1416,7 @@ impl Compiler<'_> {
             }
             return wrong(format!("Cannot store {} in a list.", p.ty.text()));
         }
-        if parts.iter().any(|p| p.ty != parts[0].ty) && parts.iter().all(|p| matches!(p.ty, Ty::Num | Ty::Thing(Thing::Angle))) {
+        if parts.iter().any(|p| p.ty != parts[0].ty) && parts.iter().all(|p| matches!(p.ty, Ty::Num | ANGLE | Ty::Thing(Thing::Corner | Thing::Turning))) && parts.iter().any(|p| p.ty == Ty::Num) {
             parts = parts.into_iter().map(|p| self.numbers(p)).collect();
         }
         let ty = parts[0].ty;
@@ -1420,7 +1516,7 @@ impl Compiler<'_> {
         self.pick(l, i)
     }
     fn pick(&mut self, l: C, i: C) -> R<C> {
-        let i = if matches!(i.ty.element(), Ty::Thing(Thing::Angle | Thing::Complex)) { self.numbers(i) } else { i };
+        let i = if matches!(i.ty.element(), Ty::Thing(Thing::Angle | Thing::Complex | Thing::Corner | Thing::Turning)) { self.numbers(i) } else { i };
         if !matches!(i.ty, Ty::Num | Ty::Nums | Ty::Empty) {
             return wrong(format!("Cannot index {} with {}.", l.ty.text(), i.ty.text()));
         }
@@ -1528,6 +1624,31 @@ impl Compiler<'_> {
         }
         if alias == Some("abs") && kinds[..].iter().any(|k| matches!(k.element(), Ty::Point | SPACE)) {
             return wrong(complain(name, &kinds, dot));
+        }
+        let corners = p.clone();
+        let p = if self.g.names.geometry && !matches!(f, Fun::Count | Fun::Join | Fun::Unique | Fun::Repeat | Fun::Random | Fun::Shuffle | Fun::Length | Fun::Polygon) {
+            p.into_iter().map(|q| self.measured(q)).collect::<R<Vec<C>>>()?
+        } else { p };
+        if self.g.names.geometry && f == Fun::Sort && kinds.len() == 1 && kinds[0].is_list() && crate::shapes::is_corner(kinds[0].element()) {
+            let by = self.numbers(p[0]);
+            return self.applied(f, vec![corners[0], by], place);
+        }
+        if self.g.names.geometry && f == Fun::Length {
+            return match if kinds == [Ty::Empty] { None } else { self.overload(" geo length", &p)? } { Some(y) => Ok(y), None => wrong(crate::complain::no_length(&kinds, dot)) };
+        }
+        if self.g.names.geometry && f == Fun::Abs && alias.is_none() && kinds.len() == 1 && kinds[0].is_list() && matches!(kinds[0].element(), Ty::Thing(t) if t != Thing::Vector && crate::shapes::is_shape(t)) && corners[0].ty == p[0].ty {
+            return wrong(format!("Function 'abs' cannot be applied to {}.", kinds[0].text()));
+        }
+        if self.g.names.geometry && f == Fun::Abs && kinds.len() == 1 && matches!(kinds[0].element(), Ty::Segment | VECTOR) {
+            return Ok(self.overload(" geo length", &p)?.unwrap());
+        }
+        if self.g.names.geometry && matches!(f, Fun::Midpoint | Fun::Distance) {
+            if let Some(y) = self.overload(&format!(" geo {}", f.text()), &p)? {
+                return Ok(y);
+            }
+            if !matches!(kinds[..], [a, b] if matches!(a.element(), Ty::Point | Ty::Empty) && matches!(b.element(), Ty::Point | Ty::Empty)) && kinds != [Ty::Empty] && !dot {
+                return wrong(crate::complain::of_shapes(f.text(), &kinds));
+            }
         }
         // the colour of a point in space
         let p = if matches!(f, Fun::Rgb | Fun::Hsv) && kinds.len() == 1 && kinds[0].element() == SPACE { self.coordinates(p[0])? } else { p };
@@ -2018,6 +2139,9 @@ impl Compiler<'_> {
                 if matches!(k, 'r' | 'g' | 'b') && a.ty.element() == Ty::Color {
                     return self.each(&[a], |s, p| Ok(s.hidden(match k { 'r' => " cr", 'g' => " cg", _ => " cb" }, Ty::Num, p)));
                 }
+                if matches!(k, 'x' | 'y') && a.ty.element() == VECTOR {
+                    return self.each(&[a], |s, _| Ok(s.num(num::NAN)));
+                }
                 let what = match (*k, a.ty) { ('z', Ty::Point) => "a 2d point", ('z', Ty::Points) => "a list of 2d points", (_, t) => t.text() };
                 if !matches!(a.ty.element(), Ty::Point | Ty::Empty) || !matches!(k, 'x' | 'y') && a.ty != Ty::Empty {
                     return wrong(format!("Cannot access coordinate '.{k}' of {what}."));
@@ -2059,7 +2183,7 @@ impl Compiler<'_> {
                     let text = format!("Cannot use {} as a coordinate of a point.", p.ty.text());
                     two.push(match p.ty.element() {
                         Ty::Num | Ty::Empty => p,
-                        Ty::Thing(Thing::Angle | Thing::Matrix | Thing::Complex) => self.each(&[p], |s, p| Ok(s.number(p[0], &text).unwrap()))?,
+                        Ty::Thing(Thing::Angle | Thing::Matrix | Thing::Complex | Thing::Corner | Thing::Turning) => self.each(&[p], |s, p| Ok(s.number(p[0], &text).unwrap()))?,
                         _ => return wrong(text),
                     });
                 }
@@ -2110,6 +2234,9 @@ impl Compiler<'_> {
             Ast::With(body, binds) => self.with(body, binds),
             Ast::Foreign(name, args) => {
                 let dot = std::mem::take(&mut self.dot);
+                if self.g.names.geometry && crate::complain::makes_shapes(name) {
+                    return self.of_shapes(name, args, dot);
+                }
                 let kinds = args.iter().map(|a| self.expr(a).map(|c| c.ty)).collect::<R<Vec<Ty>>>()?;
                 self.foreign(name, &kinds, dot)
             }

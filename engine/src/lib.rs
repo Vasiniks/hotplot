@@ -57,6 +57,7 @@ mod row;
 mod rows;
 mod run;
 mod scene;
+mod shapes;
 mod shade;
 mod shown;
 mod fold;
