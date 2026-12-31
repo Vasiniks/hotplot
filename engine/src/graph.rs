@@ -136,6 +136,8 @@ pub type Slowly = (Vec<Rc<Code>>, Vec<u32>, u64);
 static NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 pub struct Graph {
     pub names: Names,
+    /// what goes along with the mouse (carry.rs)
+    pub carried: Option<crate::carry::Carried>,
     pub defs: Vec<Def>,
     pub items: Vec<Item>,
     pub codes: Vec<Rc<Code>>,
@@ -284,7 +286,7 @@ impl Graph {
         let more = crate::models::unlisted(list);
         let all: Vec<&Json> = list.iter().copied().chain(&more).collect();
         let list = &all[..];
-        let mut g = Graph { listed, names: Names::default(), defs: vec![], items: vec![], codes: vec![], instances: HashMap::new(), open: vec![], unsolved: vec![], made: vec![], floor: 0, varying: vec![], compiled: HashMap::new(), readers: vec![], below: HashMap::new(),
+        let mut g = Graph { listed, names: Names::default(), carried: None, defs: vec![], items: vec![], codes: vec![], instances: HashMap::new(), open: vec![], unsolved: vec![], made: vec![], floor: 0, varying: vec![], compiled: HashMap::new(), readers: vec![], below: HashMap::new(),
             draw_places: vec![], writing: String::new(), own: vec![], functions: HashSet::new(), lost: HashSet::new(), defined: HashSet::new(), twice: HashSet::new(), columns: HashSet::new(), own_cells: HashMap::new(), fits: HashMap::new(), recursive: HashSet::new(), started: HashSet::new(), starts: vec![], kinds_changed: 0, said: vec![], ticker: None, min_step: None, dt: 0, index: 1, role: Role::Plain, graph: json["graph"].clone(), options: Json::Null, degrees: json["graph"]["degreeMode"] == true && json["graph"]["complex"] != true, viewport,
             size, shown: vec![], kept: HashMap::new(), slowly: HashMap::new(), close: None, near_enough: vec![], within: None, large: HashSet::new(), moving: false, live: false, tasks: HashMap::new(), busy: HashSet::new(), drawn: HashMap::new(), more: 0.0,
             number: NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed), now: 1, count: 0, reader: 0, reading: vec![], failed: None, slots: Vec::with_capacity(1 << 14), base: 0, ix: 0, trail: vec![], trail_from: 0, event: 0, plain: false, seed: json["randomSeed"].as_str().unwrap_or("").into(), by_params: json["includeFunctionParametersInRandomSeed"] == true, draws: 0,

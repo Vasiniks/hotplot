@@ -98,6 +98,8 @@ enum Held {
     Stretch(P, Area, [bool; 2]),
     /// a movable point, how far its middle is from the mouse, and whether it has moved
     Point(usize, P, bool),
+    /// an object of the geometry calculator, where the mouse took it, and whether it has moved
+    Carry(usize, P, bool),
     /// a handle of a picture, the same
     Grip(Grip, P, bool),
     /// a picture, and how often the mouse moved since: it goes on as `Paper`
@@ -315,6 +317,7 @@ impl Hand {
         }
         let trace = g.options["trace"] != false;
         let place = v.under(at[0], at[1]);
+        g.carried = None;
         self.held = if self.boxed(at) {
             Held::Done
         } else if let Some(i) = g.grab(place[0], place[1]) {
@@ -340,7 +343,11 @@ impl Hand {
         } else if let Some((i, k)) = g.hit(place[0], place[1]).filter(|h| !trace || g.items[h.0].kind != Kind::Image || curve_near(g, &v, at).is_none()) {
             self.over = Some((i, k - 1, true));
             Held::Click(i, k)
-        } else if let Some(p) = point_near(g, &v, at) {
+        } else if let Some(c) = g.carries(place[0], place[1]) {
+            let i = c.item;
+            g.carried = Some(c);
+            Held::Carry(i, place, false)
+        } else if let Some(p) = point_near(g, &v, at).filter(|_| !g.names.geometry) {
             match self.points.iter().position(|q| *q == p) {
                 Some(k) => { self.points.remove(k); }
                 // one with a label has said it already
@@ -388,6 +395,11 @@ impl Hand {
                     self.held = Held::Point(i, off, true);
                 }
             }
+            Held::Carry(i, from, _) => {
+                let p = v.under(at[0], at[1]);
+                did.drag = Some((i, [p[0] - from[0] + tie[0], p[1] - from[1] + tie[1]]));
+                self.held = Held::Carry(i, from, true);
+            }
             Held::Grip(grip, off, _) => {
                 let p = v.under(at[0], at[1]);
                 did.pull = Some((grip, [p[0] + off[0] + tie[0], p[1] + off[1] + tie[1]]));
@@ -422,7 +434,7 @@ impl Hand {
         if self.hover.is_some() && hover.is_none() {
             (self.hover, did.cursor) = (None, Cursor::Plain);
         }
-        if matches!(held, Held::Point(_, _, true) | Held::Grip(_, _, true) | Held::Picture(_)) {
+        if matches!(held, Held::Point(_, _, true) | Held::Carry(_, _, true) | Held::Grip(_, _, true) | Held::Picture(_)) {
             did.cursor = Cursor::Plain;
             if !matches!(held, Held::Point(..)) {
                 self.grow(None);
@@ -457,6 +469,7 @@ impl Hand {
                 self.grow(Some((h.item, Some(h.side))));
                 return Cursor::Move;
             }
+            Held::Carry(..) => return Cursor::Plain,
             Held::Click(..) => return Cursor::Hand,
             Held::Paper(..) | Held::Picture(_) | Held::Trace => return Cursor::Plain,
             Held::Nothing | Held::Done => {}

@@ -58,6 +58,7 @@ mod rows;
 mod run;
 mod reader;
 mod scene;
+mod carry;
 mod shapes;
 mod shade;
 mod shown;

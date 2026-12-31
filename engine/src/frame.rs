@@ -347,6 +347,9 @@ impl Graph {
         if def.ty != Ty::Point || def.params.is_some() {
             return None;
         }
+        if self.names.geometry && self.slides(i) {
+            return Some(Hold::Slides);
+        }
         let mode = item.json["dragMode"].as_str().unwrap_or("AUTO");
         let may = [matches!(mode, "X" | "XY" | "AUTO"), matches!(mode, "Y" | "XY" | "AUTO")];
         let sides = match def.ast.as_deref() {
@@ -375,7 +378,7 @@ impl Graph {
         match self.holds(i) {
             Some(Hold::Sides(w)) => w.map(|w| w != Way::Fixed),
             Some(Hold::Whole(_, may)) => may,
-            Some(Hold::Along(_)) => [true; 2],
+            Some(Hold::Along(_) | Hold::Slides) => [true; 2],
             None => [false; 2],
         }
     }
@@ -416,10 +419,17 @@ impl Graph {
     /// Put a point somewhere else, as far as it can go there. The numbers get as few digits as half a pixel allows (as Desmos writes them).
     /// What it says now where a number was typed is given back.
     pub fn drag(&mut self, i: usize, to: [f64; 2]) -> Vec<Rewritten> {
+        if self.carried.as_ref().is_some_and(|c| c.item == i) {
+            return self.carry(to);
+        }
         let Some(hold) = self.holds(i) else { return vec![] };
+        let v = self.viewport;
+        // in the geometry calculator a point stays on the paper
+        let to = if self.names.geometry && self.carried.is_none() { [to[0].clamp(v[0], v[1]), to[1].clamp(v[2], v[3])] } else { to };
         let half = [(self.viewport[1] - self.viewport[0]) / self.size.0 / 2.0, (self.viewport[3] - self.viewport[2]) / self.size.1 / 2.0];
         match hold {
             Hold::Sides(ways) => self.put_point(i, "latex", ways, to, |g| g.point_at(i)),
+            Hold::Slides => self.slide_to(i, to),
             Hold::Along(n) => {
                 self.along(i, n, to);
                 vec![]
@@ -610,6 +620,8 @@ impl Graph {
 pub enum Hold {
     /// each coordinate its own way
     Sides([Way; 2]),
+    /// a point on an object of the geometry calculator (carry.rs)
+    Slides,
     /// one number moves both, and the point goes along a line
     Along(u32),
     /// the point is written as numbers; which of them may change
@@ -756,6 +768,10 @@ pub fn inside(p: &[Point], x: f64, y: f64) -> bool {
 }
 
 /// from the point to the outline
+/// is a place in a polygon, or this near to its outline?
+pub fn meets(p: &[Point], [x, y]: [f64; 2], fill: bool, near: Option<f64>) -> bool {
+    fill && inside(p, x, y) || near.is_some_and(|n| distance(p, x, y) <= n)
+}
 fn distance(p: &[Point], x: f64, y: f64) -> f64 {
     let Some(last) = p.last() else { return f64::INFINITY };
     let mut a = (last[0].v(), last[1].v());
