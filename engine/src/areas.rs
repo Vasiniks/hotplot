@@ -1227,6 +1227,41 @@ mod tests {
         assert_eq!(settled(&mut g, &mut scene), 1, "... and goes on when it stops");
     }
 
+    /// Where 24 bits aren't enough numbers of two parts are there while the paper still moves. (It was looked at again only when it had stopped: then the
+    /// dashes jumped.)
+    #[test]
+    fn a_moved_area_does_not_change_when_it_stops() {
+        let Ok((gpu, adapter)) = pollster::block_on(Gpu::new(&wgpu::Instance::default(), None)) else { return };
+        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+            return;
+        }
+        const SIZE: (f64, f64) = (1600.0, 900.0);
+        let mut g = Graph::load(&json!({ "expressions": { "list": [{ "type": "expression", "id": "1", "latex": "\\left|\\tan(x+iy)\\right|<1", "color": "#c74440" }] }, "graph": { "viewport": {}, "complex": true } }), SIZE).unwrap();
+        let mut scene = Scene::new(&g, (vec![[None; 3]; 1], vec![]), 1.0);
+        scene.for_window(&gpu);
+        scene.card_first = true;
+        let mut sheet = Sheet::default();
+        // near by they are enough, at the upper edge of the other one they aren't
+        let (home, away) = ([-8.0, 8.0, -4.5, 4.5], [-4.0, 12.0, -3.0, 6.0]);
+        let mut fine = |g: &mut Graph, to: [f64; 4], waits: bool| {
+            g.see(to, SIZE);
+            scene.draw(g, &mut sheet);
+            while waits && scene.behind() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                scene.draw(g, &mut sheet);
+            }
+            sheet.areas.iter().map(|a| a.program.fine).collect::<Vec<_>>()
+        };
+        assert_eq!(fine(&mut g, away, true), [true]);
+        std::thread::sleep(crate::live::STILL * 2);
+        fine(&mut g, home, true);
+        std::thread::sleep(crate::live::STILL * 2);
+        assert_eq!(fine(&mut g, home, true), [false]);
+        assert_eq!(fine(&mut g, away, false), [true], "at once");
+        std::thread::sleep(crate::live::STILL * 2);
+        assert_eq!(fine(&mut g, away, false), [true], "... and when it stands still");
+    }
+
     /// Another graph in the same window, or a formula that was edited: its items have the ids of the old ones, but nothing that was drawn for those stays.
     /// (A picture that was there at once stayed until the paper moved, and one that was still being worked out came back into the wrong graph.)
     #[test]

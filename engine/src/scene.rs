@@ -450,6 +450,8 @@ fn faint(c: [f32; 4], opacity: f64) -> [f32; 4] {
 
 /// milliseconds in a picture after which no more is looked at of what the card draws well enough, as far as is known
 const CHECKS: f64 = 1.0;
+/// a formula of so many steps is looked at in every picture
+const QUICK: f64 = 100.0;
 impl Scene {
     /// `pictures`: for each item the numbers of its pictures
     pub fn new(g: &Graph, (pictures, sizes): (Vec<[Option<usize>; 3]>, Vec<(u32, u32)>), scale: f64) -> Scene {
@@ -1203,10 +1205,11 @@ impl Scene {
         let below = (how != crate::parse::Cmp::Eq).then_some(matches!(how, crate::parse::Cmp::Lt | crate::parse::Cmp::Le));
         // as long as the paper moves, what was found out near here will do
         let moves = card.at.unwrap().1.elapsed() < STILL;
-        // (what takes long to find out will do anywhere)
+        // (what takes long to find out will do anywhere, and what takes next to nothing is found out each time: when the paper stops nothing changes then)
+        let light = numbers_work * many as f64 <= QUICK;
         let near = |v: &View, heavy: bool| {
             let by = v.unit / view.unit;
-            moves && v.log == view.log && (heavy || (0.67..1.5).contains(&by) && ((v.left - view.left) * view.unit).abs() < view.width / 2.0 && ((v.top - view.top) * view.unit_y).abs() < view.height / 2.0)
+            moves && !light && v.log == view.log && (heavy || (0.67..1.5).contains(&by) && ((v.left - view.left) * view.unit).abs() < view.width / 2.0 && ((v.top - view.top) * view.unit_y).abs() < view.height / 2.0)
         };
         // Many of them at the same time would be felt: some of them keep for a few pictures what is known of them.
         let start = Instant::now();
@@ -1228,7 +1231,9 @@ impl Scene {
         card.wrong = wrong.iter().enumerate().map(|(k, (v, w))| (steps.plan(k).clone(), *v, *w)).collect();
         let most = |all: &[(View, [f64; 2])]| all.iter().fold([0.0f64; 2], |a, (_, w)| [a[0].max(w[0]), a[1].max(w[1])]);
         let much = most(&wrong);
-        let enough = much[0] <= shade::MOST_WRONG;
+        // (at the edge it stays with the numbers it has: with others the dashes begin elsewhere)
+        let enough = much[0] <= shade::MOST_WRONG * if card.fine_numbers.is_empty() { 1.0 } else { 0.25 };
+        if enough { card.fine_numbers.clear() }
         if enough && !shade::soon(&here, [size.0, size.1]) {
             card.steps = Some(made);
             return Some((areas, much));
