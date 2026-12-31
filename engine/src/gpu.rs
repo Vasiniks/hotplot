@@ -287,7 +287,7 @@ impl Gpu {
         let areas = crate::areas::Slots::new(crate::areas::Programs::new(&device, format, finer, SAMPLES));
         // it takes the browser's driver a while, and the first area would wait for it
         #[cfg(target_arch = "wasm32")]
-        areas.programs.begin(adapter.get_info().backend != wgpu::Backend::Gl);
+        areas.programs.begin(adapter.get_info().backend != wgpu::Backend::Gl, adapter.get_info().backend != wgpu::Backend::Dx12);
         let mut g = Gpu {
             #[cfg(not(target_arch = "wasm32"))]
             sent: None,

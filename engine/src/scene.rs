@@ -1245,7 +1245,9 @@ impl Scene {
             return Some((areas, much));
         }
         let program = |k: usize| card.fine.iter().find(|o| o.0.flat.alike(&steps.plan(k).flat)).and_then(|o| o.1.clone());
-        let ready = (0..many).map(|k| program(k).map_or(Some(false), |p| p.ready())).fold(Some(true), |all, r| if all == Some(false) || r == Some(false) { Some(false) } else { all.and(r) });
+        // (asked once: a program may be there a moment later)
+        let reads: Vec<bool> = (0..many).map(|k| program(k).is_some_and(|p| programs.reads_twofold(&p, numbers_work))).collect();
+        let ready = (0..many).map(|k| program(k).map_or(Some(false), |p| if reads[k] { Some(true) } else { programs.own_twofold(&p) })).fold(Some(true), |all, r| if all == Some(false) || r == Some(false) { Some(false) } else { all.and(r) });
         if ready != Some(true) {
             card.unsure |= ready.is_none();
             card.steps = Some(made);
@@ -1269,7 +1271,9 @@ impl Scene {
             if !numbers.last().is_some_and(|n| n.0.same(of)) {
                 numbers.push(card.fine_numbers.iter().find(|n| n.0.same(of)).cloned().unwrap_or_else(|| (of.clone(), of.twofold())));
             }
-            let new = a.with(program(k)?, &numbers.last().unwrap().1);
+            let own = program(k)?;
+            let read = reads[k];
+            let new = a.with(own, &numbers.last().unwrap().1, many, read);
             self.work[0] += new.cost(self.scale) - a.cost(self.scale);
             *a = Arc::new(new);
         }

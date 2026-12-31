@@ -101,6 +101,9 @@ pub struct Programs {
     common: OnceLock<Option<Common>>,
     /// it draws any formula by its steps
     reader: Made,
+    /// ... with numbers of two parts
+    reader2: Made,
+    begun2: std::sync::atomic::AtomicBool,
     /// no steps
     none: OnceLock<wgpu::Buffer>,
     begun: std::sync::atomic::AtomicBool,
@@ -129,7 +132,7 @@ impl Programs {
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&groups)], immediate_size: 0 });
-        Arc::new(Programs { device: device.clone(), format, finer, samples, budget: [(); 2].map(|_| BUDGET[0].into()), speed: [(); 2].map(|_| SPEED.into()), reading: false.into(), groups, layout, common: OnceLock::new(), reader: OnceLock::new(), none: OnceLock::new(), begun: false.into(), hurry: false.into(), known: Mutex::default() })
+        Arc::new(Programs { device: device.clone(), format, finer, samples, budget: [(); 2].map(|_| BUDGET[0].into()), speed: [(); 2].map(|_| SPEED.into()), reading: false.into(), groups, layout, common: OnceLock::new(), reader: OnceLock::new(), reader2: OnceLock::new(), begun2: false.into(), none: OnceLock::new(), begun: false.into(), hurry: false.into(), known: Mutex::default() })
     }
     fn pipeline(&self, module: &wgpu::ShaderModule, entry: &str, format: wgpu::TextureFormat, over: bool, samples: u32) -> wgpu::RenderPipeline {
         self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -162,8 +165,10 @@ impl Programs {
             again: self.pipeline(&m, "again", self.format, true, self.samples),
         }
     }
-    /// makes what doesn't hang on a formula, if nobody did yet. `reads`: also the program that reads any formula (WebGL's drivers can't compile it)
-    pub fn begin(self: &Arc<Programs>, reads: bool) {
+    /// makes what doesn't hang on a formula, if nobody did yet. `reads`: also the program that reads any formula (WebGL's drivers can't compile it).
+    /// `twofold`: and the one for numbers of two parts (DirectX's older compiler takes a minute for it)
+    pub fn begin(self: &Arc<Programs>, reads: bool, twofold: bool) {
+        if !twofold && !self.begun2.swap(true, Ordering::Relaxed) { let _ = self.reader2.set(None); }
         if !self.begun.swap(true, Ordering::Relaxed) {
             self.make(|all| { let c = all.common(); move |all: &Programs, fine| { let _ = all.common.set(fine.then_some(c)); } });
             if reads {
@@ -171,7 +176,22 @@ impl Programs {
                     let p = all.pipeline(&all.module(&format!("{OWN}\n{FORMULA}\n{}", crate::reader::text())), "formula", CELLS, false, 1);
                     move |all: &Programs, fine| { let _ = all.reader.set(fine.then_some(p)); }
                 });
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let all = self.clone();
+                    wasm_bindgen_futures::spawn_local(async move { crate::web::pause(1000).await; all.begin_twofold() });
+                }
             }
+        }
+    }
+    /// The program that reads any formula with numbers of two parts. It takes the card's driver longest of all, and most graphs never need it: in the page
+    /// it is begun when the others had their time, elsewhere when it is needed.
+    fn begin_twofold(self: &Arc<Programs>) {
+        if !self.begun2.swap(true, Ordering::Relaxed) {
+            self.make(|all| {
+                let p = all.pipeline(&all.module(&format!("{OWN}\n{}\n{}\n{}", twofold(), crate::twofold::TEXT, crate::reader::text_twofold())), "formula", CELLS, false, 1);
+                move |all: &Programs, fine| { let _ = all.reader2.set(fine.then_some(p)); }
+            });
         }
     }
     /// The program of a formula. It is made beside the pictures: a card's driver may take long for it.
@@ -183,10 +203,11 @@ impl Programs {
         if known.len() > 64 {
             known.retain(|_, p| Arc::strong_count(p) > 1);
         }
-        let new = Arc::new(Program { made: OnceLock::new(), steps: if fine { None } else { crate::reader::Steps::of(flat) }, there: OnceLock::new(), shares, fine });
+        let new = Arc::new(Program { made: OnceLock::new(), steps: if fine { crate::reader::Steps::twofold(flat) } else { crate::reader::Steps::of(flat) }, there: OnceLock::new(), shares, fine });
         known.insert(value.clone(), new.clone());
         drop(known);
-        self.begin(true);
+        self.begin(true, true);
+        if fine { self.begin_twofold() }
         self.hurry.store(false, Ordering::Relaxed);
         let to = new.clone();
         self.make(move |all| {
@@ -284,6 +305,15 @@ impl Programs {
     /// ... for any formula that `is_read`
     pub fn reads(&self) -> bool {
         self.reader.get().is_some_and(|p| p.is_some())
+    }
+    /// whether a formula's own program with numbers of two parts is there
+    pub fn own_twofold(&self, p: &Program) -> Option<bool> {
+        // (whoever wants to see what the one that reads draws waits for that)
+        if READ.load(Ordering::Relaxed) && p.is_read() && self.reader2.get().is_none() { None } else { p.ready() }
+    }
+    /// whether the one that reads any formula is there and good enough for this one (`work`: how many steps it has)
+    pub fn reads_twofold(&self, p: &Program, work: f64) -> bool {
+        p.is_read() && work < crate::reader::LONG / 5.0 && self.reader2.get().is_some_and(|p| p.is_some())
     }
 }
 
@@ -409,9 +439,10 @@ impl Area {
         let read = n.read.as_ref().filter(|_| program.is_read()).map(|b| Read { own: b.as_ref().map_or([1.0, 0.0], |b| b.at(element)), shares: b.is_some(), guessed: n.work * many as f64 > crate::reader::GUESSED && !READ.load(Ordering::Relaxed) });
         Area { id, program, read, cells, numbers, element: element as f32, turn: if below { -1.0 } else { 1.0 }, offset: offset.map(|x| x as f32), width: l.width as f32, dash: l.dash.map(|x| x as f32), sight: sight.map(|x| x as f32), fill: l.fill, line: l.line, work: n.work, grid: n.grid, away, begin: l.sight }
     }
-    /// the same by another program with numbers of its own
-    pub fn with(&self, program: Arc<Program>, n: &Numbers) -> Area {
-        Area { program, read: None, numbers: n.all.clone(), ..self.clone() }
+    /// the same by another program with numbers of its own; `many`: elements, all of them; `read`: by its steps
+    pub fn with(&self, program: Arc<Program>, n: &Numbers, many: usize, read: bool) -> Area {
+        let read = read.then(|| Read { own: [1.0, 0.0], shares: false, guessed: n.work * many as f64 > crate::reader::GUESSED / 5.0 && !READ.load(Ordering::Relaxed) });
+        Area { program, read, numbers: n.all.clone(), ..self.clone() }
     }
     /// another one for everything that looks otherwise
     pub fn stamp(&self) -> u64 {
@@ -443,7 +474,7 @@ impl Area {
         self.read.map_or(self.program.shares, |r| r.shares)
     }
     fn steps(&self) -> f64 {
-        if self.read.is_some() { self.work * crate::reader::SLOWER } else if self.program.fine { self.work * crate::twofold::SLOWER } else { self.work }
+        self.work * if self.read.is_some() { crate::reader::SLOWER } else { 1.0 } * if self.program.fine { crate::twofold::SLOWER } else { 1.0 }
     }
     pub fn cost(&self, scale: f64) -> f64 {
         self.costs(scale).iter().sum()
@@ -921,7 +952,7 @@ impl Slots {
     fn further(desk: &mut Desk, mut slots: Option<&mut HashMap<u64, Slot>>, common: &Common, queue: &wgpu::Queue, e: &mut wgpu::CommandEncoder, w: &mut Work, budget: f64, at_once: bool) -> f64 {
         let a = w.to.areas[w.layer].clone();
         let programs = desk.programs.clone();
-        let Some(Some(formula)) = (if a.read.is_some() { &programs.reader } else { &a.program.made }).get() else {
+        let Some(Some(formula)) = (if a.read.is_some() { if a.program.fine { &programs.reader2 } else { &programs.reader } } else { &a.program.made }).get() else {
             w.layer += 1;
             return 0.0;
         };
@@ -1330,6 +1361,11 @@ mod tests {
         for (latex, x, y, wide) in [("x^2+y^2<1", 0.6, 0.8, 1e-7), ("x^2+y^2<1", 0.6, 0.8, 1e-10), ("(x+100000)^2-100000^2<200000y", 0.0, 0.0, 10.0), ("(\\sin(1000000x))^{3}<y^{3}", 1000.3, (1000000.0f64 * 1000.3).sin(), 1e-6), ("(\\sin(x))^{3}<y^{3}", 1000000.3, 1000000.3f64.sin(), 1e-3), ("(e^{x})^{3}>y^{3}", 1.0, std::f64::consts::E, 1e-8),
             ("(\\ln(x))^{3}<y^{3}", 3.0, 3f64.ln(), 1e-8), ("(\\sqrt{x})^{3}<y^{3}", 2.0, 2f64.sqrt(), 1e-8), ("(\\arctan(x))^{3}<y^{3}", 1.0, std::f64::consts::FRAC_PI_4, 1e-8), ("(x^{1.7})^{3}<y^{3}", 2.0, 2f64.powf(1.7), 1e-8),
             ("(\\frac{1}{x})^{3}<y^{3}", 3.0, 1.0 / 3.0, 1e-8), ("(\\sum_{n=1}^{9}\\frac{\\cos(nx)}{n})^{3}<y^{3}", 1.0, (1..10).map(|n| (n as f64).cos() / n as f64).sum(), 1e-8),
+            ("(\\operatorname{sinh}(x)-\\operatorname{sinh}(1))^{3}<y^{3}", 1.0, 0.0, 1e-8), ("(\\tanh(x)+\\operatorname{cosh}(x)-\\tanh(0.3)-\\operatorname{cosh}(0.3))^{3}<y^{3}", 0.3, 0.0, 1e-8),
+            ("(\\tan(x)+\\sec(x)-\\tan(1)-\\sec(1))^{3}<y^{3}", 1.0, 0.0, 1e-8), ("(\\cot(x)+\\csc(x)-\\cot(2)-\\csc(2))^{3}<y^{3}", 2.0, 0.0, 1e-8), ("(\\arcsin(x)-2\\arccos(x)-\\arcsin(0.4)+2\\arccos(0.4))^{3}<y^{3}", 0.4, 0.0, 1e-8),
+            ("(\\arctan(x,y+2)-\\arctan(1,2))^{3}<y^{3}", 1.0, 0.0, 1e-8), ("(\\log(x)+\\log_{3}(x)-\\log(7)-\\log_{3}(7))^{3}<y^{3}", 7.0, 0.0, 1e-8), ("(x^{\\frac{1}{3}}-(-2)^{\\frac{1}{3}}+(x+3)^{\\frac{2}{3}}-1)^{3}<y^{3}", -2.0, 0.0, 1e-8),
+            ("(x^{-3}-3^{-3}+x^{7}-3^{7})^{3}<(1000y)^{3}", 3.0, 0.0, 1e-8), ("(\\min(x,2)+\\max(x,0.5)+\\left|x-3\\right|-\\operatorname{sign}(x)-3)^{3}<y^{3}", 1.0, 0.0, 1e-8), ("(\\operatorname{ceil}(x+0.5)+\\operatorname{round}(x)+\\operatorname{mod}(x,0.7)-0.3-3)^{3}<y^{3}", 1.0, 0.0, 1e-8),
+            ("(\\left\\{x<1:x-1,x>1.000000001:2x-2,3x-3\\right\\})^{3}<y^{3}", 1.0, 0.0, 1e-8), ("(\\left\\{x<1:4,x<2:x-1,7\\right\\}+\\sqrt{x^{2}+y^{2}}-1)^{3}<y^{3}", 1.0, 0.0, 1e-8),
             ("\\operatorname{mod}(\\operatorname{floor}(x)\\cdot 1234.567+1000\\cdot[0.3,0.77,0.51,0.13][\\operatorname{mod}(\\operatorname{floor}(y+59547.3),4)+1],1)>0.5", 60000.0, 0.0, 30.0)] {
             // (no border exactly through the corners of pixels: which side they are on is chance)
             let (x, y) = (x + wide * 0.00137, y + wide * 0.00071);
@@ -1347,7 +1383,24 @@ mod tests {
                 on_card.draw(&mut g, &mut sheet);
             }
             assert!(sheet.areas.first().is_some_and(|a| a.program.fine), "{latex} {wide}: not drawn with numbers of two parts");
+            // (by its own program: the one that reads may have been there first)
+            sheet.areas = sheet.areas.iter().map(|a| {
+                while a.program.ready().is_none() { std::thread::sleep(std::time::Duration::from_millis(1)) }
+                std::sync::Arc::new(super::Area { id: a.id ^ 1, read: None, ..(**a).clone() })
+            }).collect();
             let card = gpu.picture_of(&mut sheet, None, SIZE.0 as u32, SIZE.1 as u32);
+            // once more by the program that reads its steps
+            while gpu.areas.programs.reader2.get().is_none() { std::thread::sleep(std::time::Duration::from_millis(5)) }
+            // (as another program, or it would be the picture that is there)
+            let read: Vec<std::sync::Arc<super::Area>> = sheet.areas.iter().map(|a| {
+                let steps = a.program.steps.as_ref().map(|s| crate::reader::Steps { all: s.all.clone(), shares: false });
+                let program = std::sync::Arc::new(super::Program { made: Default::default(), steps, there: Default::default(), shares: false, fine: true });
+                std::sync::Arc::new(super::Area { id: !a.id, read: program.is_read().then_some(super::Read { own: [1.0, 0.0], shares: false, guessed: false }), program, ..(**a).clone() })
+            }).collect();
+            assert!(read[0].read.is_some(), "{latex}: it can't be read");
+            sheet.areas = read;
+            let read = gpu.picture_of(&mut sheet, None, SIZE.0 as u32, SIZE.1 as u32);
+            let others = card.chunks(4).zip(read.chunks(4)).filter(|(a, b)| (a[1] as i32 - b[1] as i32).abs() > 40).count();
             let mut other = load();
             let mut scene = Scene::new(&other, (vec![[None; 3]; 1], vec![]), 1.0);
             scene.draw(&mut other, &mut sheet);
@@ -1357,7 +1410,10 @@ mod tests {
                 let d = (card[k * 4 + 1] as i32 - waits[k * 4 + 1] as i32).abs();
                 (off, far, dark) = (off + (d > 40) as usize, far + (d > 128) as usize, dark + (waits[k * 4 + 1] < 128) as usize);
             }
-            println!("{latex} {wide}: {off} pixels off, {far} by more than half, {dark} dark");
+            println!("{latex} {wide}: {off} pixels off, {far} by more than half, {dark} dark, {others} others when it is read");
+            // (there it isn't made)
+            let others = if adapter.get_info().backend == wgpu::Backend::Dx12 { 0 } else { others };
+            assert!(others <= 60, "{latex} {wide}: {others} pixels are others when it is read");
             assert!(dark > 2000 && dark < 148_000, "{latex} {wide}: nothing to see");
             assert!(off <= 60 && far <= 10, "{latex} {wide}: {off} pixels off, {far} by more than half");
         }
@@ -1393,6 +1449,63 @@ mod tests {
             let waits = dark(gpu.picture_of(&mut sheet, None, SIZE.0 as u32, SIZE.1 as u32));
             println!("{k}: {card} dark pixels, {waits} by the processor");
             assert!(waits > 1000.0 && (card / waits - 1.0).abs() < 0.03, "{k}: {card} dark pixels, {waits} by the processor");
+        }
+    }
+    /// each function of twofold.wgsl gives what it should, to the last of its 47 bits. (A compiler that works a first guess out more exactly in one place
+    /// than in another takes half of them away.)
+    #[test]
+    fn two_parts_are_exact() {
+        let Ok((gpu, adapter)) = pollster::block_on(Gpu::new(&wgpu::Instance::default(), None)) else { return };
+        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+            return;
+        }
+        // (`i` is 1, but the compiler doesn't know)
+        let p = |x: f64| { let [h, l] = crate::twofold::parts(x); format!("vec2f({h:?} * i, {l:?} * i)") };
+        let one = |name: &str, x: f64, y: f64| (format!("{name}({})", p(x)), y);
+        let two = |name: &str, x: f64, z: f64, y: f64| (format!("{name}({}, {})", p(x), p(z)), y);
+        let mut all = vec![];
+        for x in [0.3, 1.5, 0.7, 3.1, 7.7, 41.3, 1e-3] {
+            all.extend([one("ln2", x, x.ln()), one("root2", x, x.sqrt()), one("exp_2", -x, (-x).exp()), one("exp_2", x, x.exp()), one("sine2", x, x.sin()), one("cosine2", x, x.cos()), one("tangent2", x, x.tan()), one("angle_2", x, x.atan()),
+                one("sinus_h2", x, x.sinh()), one("cosinus_h2", -x, x.cosh()), one("tangent_h2", x, x.tanh()), two("over", 1.1, x, 1.1 / x), two("times", 1.1, x, 1.1 * x), two("plus", 1.1, x, 1.1 + x), two("minus", x, 1.1, x - 1.1),
+                two("power2", x, 1.3, x.powf(1.3)), two("angle22", -x, 1.1, (-x).atan2(1.1)), two("rest2", 1000.1, x, 1000.1f64.rem_euclid(x)), one("sine2", x * 1e6, (x * 1e6).sin())]);
+        }
+        for x in [0.3, -0.9, 0.01] { all.extend([one("arcsine2", x, x.asin()), one("arccosine2", x, x.acos())]) }
+        let cases: String = all.iter().enumerate().map(|(k, (l, _))| format!("case {k}: {{ v = {l}; }}\n")).collect();
+        let n = all.len() as u32;
+        let text = format!("{}\n{}\n{}\nfn fine(x0: vec2f, x1: vec2f) -> f32 {{ return 0.0; }}
+@fragment fn probe(@builtin(position) p: vec4f) -> @location(0) vec4u {{ var v = vec2f(0.0); let i = area.fill.y; switch (i32(p.y)) {{ {cases} default: {{}} }} return vec4u(bitcast<u32>(v.x), bitcast<u32>(v.y), 0u, 0u); }}", super::OWN, super::twofold(), crate::twofold::TEXT);
+        let programs = gpu.areas.programs.clone();
+        let m = programs.module(&text);
+        let pipe = programs.pipeline(&m, "probe", super::LINKS, false, 1);
+        let d = &gpu.device;
+        let size = wgpu::Extent3d { width: 1, height: n, depth_or_array_layers: 1 };
+        let t = d.create_texture(&wgpu::TextureDescriptor { label: None, size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: super::LINKS, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[], texture_binding_view_dimension: None });
+        let mut u = [0u32; 28];
+        // area.fill: 0, 1, 1.5, 0.4054651; then odd
+        u[16..20].copy_from_slice(&[0.0f32, 1.0, 1.5, 0.4054651].map(f32::to_bits));
+        u[24..28].copy_from_slice(&[f32::NAN, f32::INFINITY, 0.0, 0.0].map(f32::to_bits));
+        let b = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 256, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        gpu.queue.write_buffer(&b, 0, bytemuck::cast_slice(&u));
+        let steps = programs.steps();
+        let tex = |format| d.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[], texture_binding_view_dimension: None }).create_view(&Default::default());
+        let (f, i, g) = (tex(wgpu::TextureFormat::R32Float), tex(super::CELLS), tex(wgpu::TextureFormat::R32Float));
+        let e = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &programs.groups, entries: &[
+            e(0, wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &b, offset: 0, size: std::num::NonZeroU64::new(112) })), e(1, wgpu::BindingResource::TextureView(&f)), e(2, wgpu::BindingResource::TextureView(&i)), e(3, wgpu::BindingResource::TextureView(&i)), e(4, wgpu::BindingResource::TextureView(&i)), e(5, wgpu::BindingResource::TextureView(&g)), e(6, steps.as_entire_binding())] });
+        let r = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 256 * n as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut c = d.create_command_encoder(&Default::default());
+        { let v = t.create_view(&Default::default()); let mut p = c.begin_render_pass(&wgpu::RenderPassDescriptor { color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &v, depth_slice: None, resolve_target: None, ops: Default::default() })], ..Default::default() }); p.set_pipeline(&pipe); p.set_bind_group(0, &group, &[0]); p.draw(0..3, 0..1); }
+        c.copy_texture_to_buffer(t.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &r, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: None } }, size);
+        gpu.queue.submit([c.finish()]);
+        r.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        let _ = d.poll(wgpu::PollType::wait_indefinitely());
+        let data = r.slice(..).get_mapped_range().unwrap().to_vec();
+        for (k, (l, y)) in all.iter().enumerate() {
+            let w = |j: usize| f32::from_le_bytes(data[k * 256 + 4 * j..k * 256 + 4 * j + 4].try_into().unwrap()) as f64;
+            // (what is left of 1000.1 has the last digits of that)
+            let off = (w(0) + w(1) - y).abs() / if l.starts_with("rest2") { 1000.1 * (1.0 / y).max(1.0) } else { y.abs().max(1e-3) };
+            println!("{l}: {} is {y}, off by 2^{:.1}", w(0) + w(1), off.max(1e-30).log2());
+            assert!(off < 2f64.powi(-41), "{l}: {} is {y}", w(0) + w(1));
         }
     }
 }

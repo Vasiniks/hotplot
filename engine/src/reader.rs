@@ -33,6 +33,11 @@ pub fn text() -> String {
     include_str!("reader.wgsl").replace("@RARER@", &cases).replace("@UNTIL@", &format!("{UNTIL:?}"))
 }
 
+/// ... of the one for numbers of two parts, behind formula.wgsl and twofold.wgsl
+pub fn text_twofold() -> String {
+    include_str!("reader2.wgsl").replace("@UNTIL@", &format!("{UNTIL:?}"))
+}
+
 /// where a number is while the steps are gone through
 struct Rooms { free: Vec<u32>, of: Vec<Option<u32>>, last: Vec<usize> }
 impl Rooms {
@@ -59,6 +64,10 @@ impl Steps {
             if let Some(all) = steps(&first) { return Some(Steps { all, shares: true }) }
         }
         steps(f).map(|all| Steps { all, shares: false })
+    }
+    /// ... for reader2.wgsl
+    pub fn twofold(f: &Flat) -> Option<Steps> {
+        steps_of(f, true).map(|all| Steps { all, shares: false })
     }
 }
 /// For elements that only add something of their own to a number they share, as in `f(x, y) > [1...50]`: which number that is, and with which sign.
@@ -109,6 +118,9 @@ impl Behind {
 
 /// The steps, and behind them the numbers that are written in the formula. None: it is too long, or there is something in it that the program can't do.
 pub fn steps(f: &Flat) -> Option<Vec<u32>> {
+    steps_of(f, false)
+}
+fn steps_of(f: &Flat, twofold: bool) -> Option<Vec<u32>> {
     let many = f.ops.len();
     if many > MOST / 2 || f.given.len() + 2 * (f.tables.len() + f.loops.len()) >= MOST {
         return None;
@@ -380,6 +392,15 @@ pub fn steps(f: &Flat) -> Option<Vec<u32>> {
     let behind = out.len();
     if behind + written.len() > MOST {
         return None;
+    }
+    if twofold {
+        if behind + 2 * written.len() > MOST {
+            return None;
+        }
+        // (its number is what the word ends with)
+        names_one.iter().for_each(|&k| out[k] += behind as u32 + (out[k] & (MOST as u32 - 1)));
+        out.extend(written.iter().flat_map(|b| crate::twofold::parts(f64::from_bits(*b)).map(f32::to_bits)));
+        return Some(out);
     }
     names_one.iter().for_each(|&k| out[k] += behind as u32);
     out.extend(written.iter().map(|b| (f64::from_bits(*b) as f32).to_bits()));
