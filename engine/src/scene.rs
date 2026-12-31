@@ -1020,13 +1020,20 @@ impl Scene {
             let p = steps.plan(k);
             if !own.iter().any(|o| o.0.flat.alike(&p.flat)) {
                 let known = card.programs.iter().find(|o| o.0.flat.alike(&p.flat)).map(|o| o.1.clone());
-                own.push((p.clone(), known.unwrap_or_else(|| shade::source(&p.flat).map(|s| programs.of(s)))));
+                own.push((p.clone(), known.unwrap_or_else(|| shade::source(&p.flat).map(|s| programs.of(s, &p.flat)))));
             }
         }
         card.programs = own;
         let program = |k: usize| card.programs.iter().find(|o| o.0.flat.alike(&steps.plan(k).flat)).and_then(|o| o.1.clone());
         for k in 0..many {
-            match program(k)?.ready() { Some(true) => {} Some(false) => return None, None => card.waits = true }
+            let p = program(k)?;
+            match p.ready() {
+                Some(true) => card.waits |= p.is_read() && !programs.reads(),
+                Some(false) => return None,
+                // until it is there another one reads the formula
+                None if p.is_read() && programs.reads() && !self.card_first => {}
+                None => card.waits = true,
+            }
         }
         card.waits |= programs.ready().is_none();
         if card.waits {
@@ -1085,11 +1092,16 @@ impl Scene {
             };
             let mut id = std::hash::DefaultHasher::new();
             (&g.items[i].id, k).hash(&mut id);
-            let plan = steps.plan(k);
+            let (plan, own) = (steps.plan(k), program(k)?);
             if !numbers.last().is_some_and(|n| n.are_of(plan, &card.grid, part)) {
-                numbers.push(card.numbers.iter().find(|n| n.are_of(plan, &card.grid, part)).cloned().unwrap_or_else(|| Numbers::new(plan, &card.grid, part, &mut self.corners, card.numbers.iter().filter(|_| moving).find_map(|n| n.work_like(plan, &card.grid)))));
+                numbers.push(card.numbers.iter().find(|n| n.are_of(plan, &card.grid, part)).cloned().unwrap_or_else(|| Numbers::new(plan, &card.grid, part, &mut self.corners, card.numbers.iter().filter(|_| moving).find_map(|n| n.work_like(plan, &card.grid)), &own)));
             }
-            let a = Area::new(id.finish(), program(k)?, numbers.last().unwrap(), k, matches!(how, crate::parse::Cmp::Lt | crate::parse::Cmp::Le), away, looks);
+            // too long to be read: it waits for its program
+            if own.ready() != Some(true) && numbers.last().unwrap().work > crate::reader::LONG {
+                (card.numbers, card.steps, card.waits) = (numbers, Some(made), true);
+                return None;
+            }
+            let a = Area::new(id.finish(), own, numbers.last().unwrap(), (k, many), matches!(how, crate::parse::Cmp::Lt | crate::parse::Cmp::Le), away, looks);
             self.work[0] += a.cost(self.scale);
             // those that lie on each other are one picture
             if areas.is_empty() && !matches!(sheet.parts.last(), Some((Paint::Area(_), _))) {
@@ -1113,9 +1125,16 @@ impl Scene {
         let start = Instant::now();
         let unsure = std::sync::atomic::AtomicBool::new(false);
         let late = || { let late = self.checked + start.elapsed().as_secs_f64() * 1e3 > CHECKS; if late { unsure.store(true, std::sync::atomic::Ordering::Relaxed) } late };
+        // elements that differ only in what they add are looked at once
+        let one = std::sync::OnceLock::new();
+        let look = |k: usize| {
+            let p = steps.plan(k);
+            let l = (many > 2 && Arc::ptr_eq(p, steps.plan(0))).then(|| one.get_or_init(|| shade::Look::new(p, &here, [size.0, size.1])).as_ref()).flatten();
+            l.map_or_else(|| shade::wrong(p, k, below, &here, [size.0, size.1]), |l| l.wrong(k, below))
+        };
         let wrong = crate::crew::all(many, |k| match card.wrong.get(k) {
             Some((p, v, w)) if Arc::ptr_eq(p, steps.plan(k)) && (v == view || near(v, numbers_work > crate::curves::HEAVY) || late()) => (*v, *w),
-            _ => (*view, shade::wrong(steps.plan(k), k, below, &here, [size.0, size.1])),
+            _ => (*view, look(k)),
         });
         card.unsure = unsure.into_inner();
         self.checked += start.elapsed().as_secs_f64() * 1e3;

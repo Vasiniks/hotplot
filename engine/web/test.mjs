@@ -461,14 +461,18 @@ const TESTS = {
     const got = await e.page.evaluate(async g => {
       const all = { createRenderPipeline: 0, createRenderPipelineAsync: 0 };
       for (const k of Object.keys(all)) { const was = GPUDevice.prototype[k]; GPUDevice.prototype[k] = function (d) { all[k]++; return was.call(this, d); }; }
-      let draws = 0; const draw = GPURenderPassEncoder.prototype.setPipeline, made = new WeakSet(), later = GPUDevice.prototype.createRenderPipelineAsync;
+      window.draws = 0; const draw = GPURenderPassEncoder.prototype.setPipeline, made = new WeakSet(), later = GPUDevice.prototype.createRenderPipelineAsync;
       GPUDevice.prototype.createRenderPipelineAsync = function (d) { return later.call(this, d).then(p => { made.add(p); return p; }); };
-      GPURenderPassEncoder.prototype.setPipeline = function (p) { if (made.has(p)) draws++; return draw.call(this, p); };
+      GPURenderPassEncoder.prototype.setPipeline = function (p) { if (made.has(p)) window.draws++; return draw.call(this, p); };
       engine.load(g); await new Promise(r => setTimeout(r, 1200));
-      return { ...all, draws };
+      return all;
     }, JSON.stringify(graph([`\\sin\\left(${(1 + Math.random()).toFixed(6)}x^{2}+y^{2}\\right)<\\cos\\left(xy\\right)`])));
     check(got.createRenderPipeline === 0 && got.createRenderPipelineAsync > 0, `a formula's program is made beside the pictures: ${got.createRenderPipelineAsync}, and ${got.createRenderPipeline} that hold them up`);
-    check(got.draws > 0, `... and the card draws with it: ${got.draws} times`);
+    // the first picture may come from the program that reads any formula; from the next movement on it is the formula's own
+    await e.page.evaluate(() => { window.draws = 0; });
+    await e.page.mouse.move(500, 300); await e.page.mouse.wheel(0, -200); await e.page.waitForTimeout(500);
+    const draws = await e.page.evaluate(() => window.draws);
+    check(draws > 0, `... and the card draws with it: ${draws} times`);
     await e.close();
   },
 

@@ -56,6 +56,7 @@ mod reel;
 mod row;
 mod rows;
 mod run;
+mod reader;
 mod scene;
 mod shade;
 mod shown;

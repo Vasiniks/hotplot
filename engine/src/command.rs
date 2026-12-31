@@ -45,6 +45,8 @@ fn command() -> Result<(), String> {
     match areas.as_deref() {
         None => {}
         Some("card") => crate::areas::FIRST.store(true, std::sync::atomic::Ordering::Relaxed),
+        // ... and any formula by its steps
+        Some("steps") => [&crate::areas::FIRST, &crate::areas::READ].into_iter().for_each(|k| k.store(true, std::sync::atomic::Ordering::Relaxed)),
         Some("processor") => crate::areas::ON.store(false, std::sync::atomic::Ordering::Relaxed),
         _ => return Err("--areas is card or processor".into()),
     }

@@ -245,9 +245,10 @@ impl Item {
     pub fn takes_long(&self) -> bool {
         self.busy()
     }
-    /// The processor had its picture at once, and nothing has moved since: the card's would be the same, but its dashes begin elsewhere.
+    /// The processor's picture was there first, and nothing has moved since: the card's would be the same, but its dashes begin elsewhere, and single
+    /// pixels at the borders are another shade.
     pub fn stays(&self, g: &mut Graph, view: &View, look: &Option<Style>) -> bool {
-        look.is_some() && !self.card.as_ref().is_some_and(|c| c.draws) && self.took.is_some_and(|t| t < 25.0) && self.is_whole(g, view, look)
+        look.is_some() && !self.card.as_ref().is_some_and(|c| c.draws) && self.took.is_some_and(|t| t < 100.0) && self.is_whole(g, view, look)
     }
     /// something is still being worked out
     pub fn busy(&self) -> bool {

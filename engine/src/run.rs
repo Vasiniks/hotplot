@@ -658,6 +658,11 @@ impl Graph {
             },
             Node::Val(v) => v.num(),
             Node::Fitted(d, k, name) => self.fitted_value(*d, *k, *name).num(),
+            Node::Missing(name) => {
+                let text = self.free_text(*name);
+                self.fail(&text);
+                NAN
+            }
             Node::Slider(p) => {
                 let [Some(v), least, most, step] = p.map(|x| x.map(|x| self.num(c, x))) else { return NAN };
                 if [least, most, step].iter().flatten().any(|x| x.v().is_nan()) {

@@ -1911,6 +1911,14 @@ pub fn split_start(latex: &str) -> Option<(String, Vec<&str>, &str)> {
 pub fn split_define(latex: &str) -> Option<(String, Option<Vec<String>>, &str)> {
     split_any(latex).filter(|h| !["x", "y", "e"].contains(&h.0.as_str()))
 }
+#[test]
+fn blanks_around_a_definition() {
+    for l in ["f\\left(x\\right)\\ =\\ x+1", "\\ \\ f\\ \\left(\\ x\\ \\right)=x+1"] {
+        let (name, params, _) = split_define(l).unwrap();
+        assert_eq!((&*name, params), ("f", Some(vec!["x".to_string()])), "{l}");
+    }
+    assert!(split_define("a\\quad=3").is_none());
+}
 /// "y(t)=t^2" -> (y, [t], t^2): only a way to draw a curve. y(3) stays 3y everywhere, and the graph has no name more.
 pub fn split_curve(latex: &str) -> Option<(String, Vec<String>, &str)> {
     let (name, params, body) = split_any(latex)?;
@@ -1950,15 +1958,16 @@ fn split_any(latex: &str) -> Option<(String, Option<Vec<String>>, &str)> {
         let end = rest.find(close)?;
         let mut list = vec![];
         for p in rest[open.len()..end].split(',').filter(|p| !rest[open.len()..end].trim().is_empty() || !p.trim().is_empty()) {
-            let p = p.trim();
+            let p = &p[skip(p)..];
             let (n, used) = one_name(p)?;
-            if used != p.len() {
+            if skip(&p[used..]) != p.len() - used {
                 return None;
             }
             list.push(n);
         }
         params = Some(list);
-        rest = rest[end + close.len()..].trim_start();
+        rest = &rest[end + close.len()..];
+        rest = &rest[skip(rest)..];
     }
     let body = rest.strip_prefix('=')?;
     Some((name, params, body))

@@ -87,6 +87,8 @@ pub enum Node {
     Num(Num),
     Val(Val),
     Undefined,
+    /// a name nobody has defined
+    Missing(Name),
     Slot(u32),
     Lazy(u32, Id),
     Global(u32),
@@ -158,7 +160,7 @@ impl Node {
     /// every node this one is made of
     pub fn parts(&self, f: &mut impl FnMut(Id)) {
         match self {
-            Node::Num(_) | Node::Val(_) | Node::Undefined | Node::Slot(_) | Node::Global(_) | Node::Element(_) | Node::Fit(_) | Node::Fitted(..) | Node::Inferred(..) | Node::Nothing => {}
+            Node::Num(_) | Node::Val(_) | Node::Undefined | Node::Slot(_) | Node::Global(_) | Node::Element(_) | Node::Fit(_) | Node::Fitted(..) | Node::Missing(_) | Node::Inferred(..) | Node::Nothing => {}
             Node::Lazy(_, a) | Node::Un(_, a) | Node::X(a) | Node::Y(a) | Node::Norm(a) | Node::PolygonOf(a) | Node::Sort(a) | Node::Unique(a) | Node::Fold(_, a)
             | Node::Length(a) | Node::Set(_, a) | Node::Only(a, _) => f(*a),
             Node::Bin(_, a, b) | Node::Compare(_, a, b) | Node::And(a, b) | Node::Or(a, b) | Node::MakePoint(a, b) | Node::PointAdd(a, b) | Node::PointSub(a, b) | Node::Far(a, b) | Node::PointMul(a, b)
@@ -249,6 +251,10 @@ pub struct Compiler<'a> {
     alias: Option<&'static str>,
     /// variables of a `for` whose lists are being read
     defining: Vec<Name>,
+    /// a name nobody has defined is no mistake inside {...}: only who comes to it fails
+    lenient: bool,
+    /// so many {...} are open
+    cases: u32,
 }
 
 type R<T> = Result<T, Error>;
@@ -257,18 +263,36 @@ const OVERFLOW: u128 = 1 << 127;
 
 /// `replaced`: so many of the last parameters are names of the graph, replaced for everything the function reads
 pub fn compile_function(g: &mut Graph, ast: &Ast, params: &[(Name, Ty)], replaced: usize) -> R<(Rc<Code>, Ty)> {
-    match compile_all(g, ast, params, replaced) {
+    match compile_all(g, ast, params, replaced, false) {
         // perhaps the name it misses stands where nothing is read
         Err(e) if e.text.starts_with("Too many variables. Try defining") => match g.folded(ast) {
-            Some(a) => compile_all(g, &a, params, replaced),
-            None => Err(e),
+            Some(a) => compile_all(g, &a, params, replaced, false).or_else(|_| perhaps(g, ast, params, e)),
+            None => perhaps(g, ast, params, e),
         },
         done => done,
     }
 }
-fn compile_all(g: &mut Graph, ast: &Ast, params: &[(Name, Ty)], replaced: usize) -> R<(Rc<Code>, Ty)> {
+/// {a=1: 2, q} is 2 as long as a is 1, and an action only fails where it comes to q
+fn perhaps(g: &mut Graph, ast: &Ast, params: &[(Name, Ty)], e: Error) -> R<(Rc<Code>, Ty)> {
+    let mut could = false;
+    ast.walk(&mut |a| could |= matches!(a, Ast::When(..)));
+    if !could || !params.is_empty() {
+        return Err(e);
+    }
+    let Ok((code, ty)) = compile_all(g, ast, params, 0, true) else { return Err(e) };
+    if ty != Ty::Action {
+        let before = g.begin_reading();
+        let failed = g.mistake_with(&code, &[]);
+        g.end_reading(before, &mut vec![]);
+        if failed.is_some_and(|f| f.starts_with("Too many variables")) {
+            return Err(e);
+        }
+    }
+    Ok((code, ty))
+}
+fn compile_all(g: &mut Graph, ast: &Ast, params: &[(Name, Ty)], replaced: usize, lenient: bool) -> R<(Rc<Code>, Ty)> {
     let mut c = Compiler { g, nodes: vec![], tys: vec![], slots: params.len() as u32, loops: vec![], loop_count: 0, bindings: vec![], body: 0, bodies: 0, outside: 0,
-        in_place: vec![], dot: false, alias: None, defining: vec![] };
+        in_place: vec![], dot: false, alias: None, defining: vec![], lenient, cases: 0 };
     for (i, &(name, ty)) in params.iter().enumerate() {
         let p = c.node(Node::Slot(i as u32), ty, 0, 0);
         let param = i < params.len() - replaced;
@@ -1920,7 +1944,11 @@ impl Compiler<'_> {
     fn piece(&mut self, a: &Ast) -> R<C> {
         match a {
             Ast::Num(n) => Ok(self.num(*n)),
-            Ast::Name(n) => self.name(*n),
+            Ast::Name(n) => match self.name(*n) {
+                // (x and its like are there to be drawn)
+                Err(e) if self.lenient && self.cases > 0 && e.text == self.g.free_text(*n) && !["x", "y", "r", "t", "\\theta"].contains(&self.g.names.list[*n as usize].as_str()) => Ok(self.node(Node::Missing(*n), Ty::Num, 0, 1)),
+                done => done,
+            },
             Ast::Call(f, args) => self.call(*f, args),
             Ast::Slope(f, args, times) => {
                 let (_, params) = self.g.formula(*f).map_err(|e| if e.unknown || e.text.starts_with("Too many variables") { Error { text: format!("Function '{}' is not defined.", self.g.shown_name(*f)), unknown: false } } else { e })?;
@@ -2065,7 +2093,12 @@ impl Compiler<'_> {
                 }
                 self.each(&two, |s, p| Ok(if p.len() == 3 { s.hidden(" space", SPACE, p) } else { s.over(Node::MakePoint(p[0].id, p[1].id), Ty::Point, p, 1) }))
             }
-            Ast::When(cases, other) => self.when(cases, other.as_deref()),
+            Ast::When(cases, other) => {
+                self.cases += 1;
+                let y = self.when(cases, other.as_deref());
+                self.cases -= 1;
+                y
+            }
             Ast::Compare(_, how) => wrong(if how.contains(&Cmp::Eq) { "Sorry, I don't understand the way that '=' is used here." } else { "Cannot use an inequality here." }),
             Ast::Logic(and, ..) => wrong(format!("'{}' can only be used as part of a condition.", if *and { "and" } else { "or" })),
             Ast::Fitted(d, k) => self.of_regression(*d, *k),

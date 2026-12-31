@@ -503,4 +503,28 @@ mod why {
         let mut g = Graph::load(&json!({ "graph": {}, "expressions": { "list": list } }), (1000.0, 600.0)).unwrap();
         assert_eq!(&*g.click_on(1, 1).error.unwrap(), "a click on item 2 ((1,2)) is in error: Too many variables. Try defining 'c'.");
     }
+    /// what Desmos says to a name nobody has defined, inside {...}: only who comes to it fails
+    #[test]
+    fn names_nobody_comes_to() {
+        let of = |l: &[&str]| {
+            let list: Vec<Json> = l.iter().enumerate().map(|(i, l)| json!({ "type": "expression", "id": i.to_string(), "latex": l })).collect();
+            let mut g = Graph::load(&json!({ "graph": {}, "expressions": { "list": list } }), (1000.0, 600.0)).unwrap();
+            let u = g.names.find("u").unwrap();
+            match g.kind_of(u) {
+                Err(e) => e.text,
+                Ok(crate::value::Ty::Action) => match g.act_of(u) { Err(e) => e.to_string(), Ok(w) => w.iter().map(|w| format!("{}={:?} ", g.names.list[w.name as usize], w.value.num().v())).collect() },
+                Ok(_) => { g.fresh(u); g.defs[u as usize].failed.as_ref().map_or_else(|| format!("{:?}", g.defs[u as usize].val.num().v()), |f| f.to_string()) }
+            }
+        };
+        let never = "Too many variables. Try defining 'q'.";
+        assert_eq!(of(&["a=1", "b=2", "u=\\left\\{a=1:b\\to b+1,b\\to q\\right\\}"]), "b=3.0 ");
+        assert_eq!(of(&["a=2", "b=2", "u=\\left\\{a=1:b\\to b+1,b\\to q\\right\\}"]), never);
+        assert_eq!(of(&["a=1", "b=2", "u=\\left\\{a=1:b\\to 5,q=1:b\\to 6\\right\\}"]), "b=5.0 ");
+        assert_eq!(of(&["a=1", "b=2", "u=\\left(a\\to a+1,b\\to q\\right)"]), never);
+        assert_eq!(of(&["b=2", "u=b\\to q"]), never);
+        assert_eq!(of(&["a=1", "u=\\left\\{a=1:2,q\\right\\}"]), "2.0");
+        assert_eq!(of(&["a=2", "u=\\left\\{a=1:2,q\\right\\}"]), never);
+        assert_eq!(of(&["f\\left(k\\right)=k+1", "u=\\left\\{f\\left(1\\right)=2:2,q\\right\\}"]), "2.0");
+        assert_eq!(of(&["g\\left(k\\right)=\\left\\{k=1:2,q\\right\\}", "u=g\\left(1\\right)"]), never);
+    }
 }

@@ -73,6 +73,10 @@ impl Free {
 }
 
 impl Graph {
+    /// it has a value although it names something nobody has defined
+    fn passes_by(&mut self, n: Name) -> bool {
+        self.kind_of(n).is_ok() && self.defs[n as usize].code.as_ref().is_some_and(|c| c.nodes.iter().any(|x| matches!(x, crate::code::Node::Missing(_))))
+    }
     /// has this name a value? A definition that can't be read counts as none.
     pub fn is_free(&self, n: Name) -> bool {
         let d = &self.defs[n as usize];
@@ -391,7 +395,7 @@ impl Graph {
         }
         let ast = self.defs[n as usize].ast.clone();
         let truth = matches!(ast.as_deref(), Some(Ast::When(c, None)) if c.len() == 1 && c[0].1.is_none()) && !latex.trim_start().trim_start_matches("\\left").starts_with("\\{");
-        if let Some(a) = ast.filter(|a| !self.free_names(a, &[]).is_empty()) {
+        if let Some(a) = ast.filter(|a| !self.free_names(a, &[]).is_empty() && !self.passes_by(n)) {
             if let Ast::When(cases, None) = &*a {
                 if let [(Ast::Compare(sides, how), None)] = &cases[..] {
                     if how.len() > 1 && how.iter().all(|h| *h == Cmp::Eq) && self.never(sides) {
