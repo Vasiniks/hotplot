@@ -76,6 +76,8 @@ impl Graph {
             // (shape, functions with their variables)
             let (shape, bodies): (Shape, Vec<(Ast, Vec<Name>, Cmp)>) = match (&*ast, params) {
                 // f(x)=...: the letter doesn't matter, but g(y) lies on its side
+                // (with complex numbers only over x and y: f(z) is for them)
+                (_, Some(p)) if self.names.complex && !p.iter().all(|p| [x, y].contains(p)) => continue,
                 (a, Some(p)) if p.len() == 1 => {
                     let known = self.instance(d, &p, &[Ty::Num], &[]);
                     if !matches!(known, Ok((_, t)) if matches!(t.element(), Ty::Num | Ty::Thing(crate::value::Thing::Complex))) {

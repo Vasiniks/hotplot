@@ -84,6 +84,8 @@ pub struct Item {
     pub hidden: bool,
     /// a hidden point whose label is shown: not drawn, but it can still be clicked
     pub label_only: bool,
+    /// f(0)=1, where a function begins that calls itself: never drawn
+    pub start: bool,
     /// a line or an area given by a formula in x, y, t or \theta
     pub curve: Option<crate::curves::Curve>,
     /// a picture in front of the graph paper
@@ -524,7 +526,7 @@ impl Graph {
     fn add_item(&mut self, e: &Json, head: Option<(String, Option<Vec<String>>, &str)>) {
         let at = self.items.len();
         let id = e["id"].as_str().map(String::from).unwrap_or_else(|| at.to_string());
-        let mut item = Item { id: id.clone(), kind: Kind::Formula, def: None, curve: None, columns: vec![], parts: vec![], json: e.clone(), hidden: e["hidden"] == true && e["showLabel"] != true, label_only: e["hidden"] == true && e["showLabel"] == true, folder: None, front: e["foreground"] == true, over: false };
+        let mut item = Item { id: id.clone(), kind: Kind::Formula, def: None, curve: None, columns: vec![], parts: vec![], json: e.clone(), hidden: e["hidden"] == true && e["showLabel"] != true, label_only: e["hidden"] == true && e["showLabel"] == true, folder: None, front: e["foreground"] == true, over: false, start: false };
         self.writing = format!("id{id}");
         let mut parts: Vec<(&'static str, &str)> = vec![];
         match e["type"].as_str().unwrap_or("") {
@@ -573,6 +575,7 @@ impl Graph {
                         self.starts.push((f, args, n));
                     }
                     item.def = Some(n);
+                    item.start = true;
                 } else if crate::parse::split_curve(latex).is_some_and(|c| c.1.len() > 1) {
                     // y(a,b)=a+b: nothing to draw, nothing to say
                 } else if !latex.is_empty() {

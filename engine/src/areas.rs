@@ -1096,6 +1096,30 @@ mod tests {
         assert!(most <= 1, "they differ by {most}");
     }
 
+    /// Points of a table that can be moved lie over what comes later in the list, others don't; and the newer name of a point's look counts.
+    #[test]
+    fn movable_tables_and_newer_looks() {
+        let Ok((mut gpu, _)) = pollster::block_on(Gpu::new(&wgpu::Instance::default(), None)) else { return };
+        let mut at = |column: serde_json::Value, after: serde_json::Value, x: usize, y: usize| {
+            let mut c = json!({ "id": "3", "values": ["0"], "latex": "y_{1}", "color": "#ff0000", "pointSize": "40" });
+            column.as_object().unwrap().iter().for_each(|(k, v)| c[k] = v.clone());
+            let list = json!([{ "type": "table", "id": "1", "columns": [{ "id": "2", "values": ["0"], "latex": "x_{1}", "hidden": true }, c] }, after]);
+            let mut g = Graph::load(&json!({ "graph": { "showGrid": false, "showXAxis": false, "showYAxis": false }, "expressions": { "list": list } }), (200.0, 200.0)).unwrap();
+            let (mut scene, mut sheet) = (Scene::new(&g, (vec![[None; 3]; 2], vec![]), 1.0), Sheet::default());
+            scene.draw(&mut g, &mut sheet);
+            let p = gpu.picture_of(&mut sheet, None, 200, 200);
+            let k = (y * 200 + x) * 4;
+            match (p[k] > 200, p[k + 2] > 200) { (true, true) => "paper", (true, false) => "table", (false, true) => "line", _ => "?" }
+        };
+        let line = json!({ "type": "expression", "id": "4", "latex": "y=0", "color": "#0000ff", "lineWidth": "10" });
+        let none = json!({ "type": "expression", "id": "4", "latex": "" });
+        assert_eq!(at(json!({}), line.clone(), 100, 100), "line");
+        assert_eq!(at(json!({ "dragMode": "XY" }), line, 100, 100), "table");
+        // the corner of a square
+        assert_eq!(at(json!({}), none.clone(), 116, 116), "paper");
+        assert_eq!(at(json!({ "__stashed_V12PointStyle": "SQUARE" }), none, 116, 116), "table");
+    }
+
     /// What the processor has at once stays until the paper moves: the card's dashes begin elsewhere, and that would be seen as a jump.
     #[test]
     fn a_quick_picture_stays() {

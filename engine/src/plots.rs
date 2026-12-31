@@ -33,6 +33,12 @@ pub enum Plot {
     /// the others (hollow); without a range all are plain dots.
     Chances { dots: Vec<[f64; 2]>, chosen: Option<Vec<bool>> },
 }
+impl Plot {
+    /// a column of a table whose points can be moved; `item`: the table
+    pub fn holds(&self, item: &serde_json::Value) -> bool {
+        matches!(self, Plot::Column { column, .. } if matches!(item["columns"][*column]["dragMode"].as_str(), Some("X" | "Y" | "XY")))
+    }
+}
 
 /// how the paper is stretched around something
 #[derive(Clone, Copy, Debug, PartialEq)]

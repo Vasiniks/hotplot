@@ -769,6 +769,53 @@ mod tests {
     use super::*;
     use serde_json::{json, Value as Json};
 
+    /// tests/along.json: points whose coordinates hang on numbers in ways of their own, and what those numbers were after each step in Desmos
+    #[test]
+    fn points_along_a_line() {
+        let cases: Vec<Json> = serde_json::from_str(include_str!("../tests/along.json")).unwrap();
+        let (mut asked, mut wrong) = (0, vec![]);
+        for c in &cases {
+            let state = json!({ "graph": { "viewport": { "xmin": -10, "xmax": 10, "ymin": -6, "ymax": 6 } }, "expressions": { "list": c["list"] } });
+            let mut g = Graph::load(&state, (1000.0, 600.0)).unwrap();
+            let scene = crate::scene::Scene::new(&g, (vec![[None; 3]; g.items.len()], vec![]), 1.0);
+            let mut p = Player::new(scene);
+            p.picture(&mut g);
+            let mut looks = c["values"].as_array().unwrap().iter();
+            for s in c["steps"].as_array().unwrap() {
+                if s[0] != "look" {
+                    p.step(&mut g, s);
+                    continue;
+                }
+                for (id, want) in looks.next().unwrap().as_object().unwrap() {
+                    let Some((_, want)) = want.as_str().unwrap().split_once('=').filter(|w| w.1.parse::<f64>().is_ok()) else { continue };
+                    let i = g.items.iter().position(|i| i.id == *id).unwrap();
+                    let d = g.items[i].def.unwrap();
+                    g.fresh(d);
+                    let (ours, want) = (g.defs[d as usize].val.num().v(), want.parse::<f64>().unwrap());
+                    asked += 1;
+                    // (Desmos searches in another way, and stops a little earlier or later)
+                    if !((ours - want).abs() < 4e-3 * want.abs().max(1.0)) {
+                        wrong.push(format!("{} item {id}: {ours}, Desmos {want}", c["name"]));
+                    }
+                }
+            }
+        }
+        assert!(asked > 50 && wrong.is_empty(), "{} of {asked} differ:\n{}", wrong.len(), wrong.join("\n"));
+    }
+    /// f(1)=(2,3), where a recursion begins, is no point to draw; with complex numbers only functions of x or y are curves
+    #[test]
+    fn what_is_not_drawn() {
+        let drawn = |complex: bool, l: &[&str]| -> String {
+            let list: Vec<Json> = l.iter().enumerate().map(|(k, l)| json!({ "type": "expression", "id": k.to_string(), "color": "#c74440", "latex": l })).collect();
+            let mut g = Graph::load(&json!({ "graph": { "complex": complex }, "expressions": { "list": list } }), (800.0, 500.0)).unwrap();
+            (0..l.len()).map(|i| { g.show(i); if g.items[i].curve.is_some() || !matches!(g.shown[i].as_ref().unwrap().what, crate::frame::What::Nothing) { 'x' } else { '-' } }).collect()
+        };
+        assert_eq!(drawn(false, &["f(n)=f(n-1)+(1,0)", "f(1)=(2,3)", "(1,1)"]), "--x");
+        assert_eq!(drawn(false, &["f(1)=[(2,3),(4,3)]", "f(n)=f(n-1)"]), "--");
+        let functions = ["f(z)=10/z", "g(x)=x^2", "h(t)=t+1", "y=x-1", "k(y)=y^2"];
+        assert_eq!((drawn(false, &functions), drawn(true, &functions)), ("xxxxx".into(), "-x-xx".into()));
+    }
+
     /// everything the boxes, dots, cursors, views and choices of Desmos's paper were at the same steps
     #[test]
     fn as_in_desmos() {
