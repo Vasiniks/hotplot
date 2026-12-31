@@ -79,7 +79,7 @@ impl Graph {
             }
         }
         let mut used = vec![];
-        let what = if self.items[i].hidden { What::Nothing } else { self.look_at(i, &mut used).unwrap_or(What::Nothing) };
+        let what = if self.items[i].hidden || self.items[i].start { What::Nothing } else { self.look_at(i, &mut used).unwrap_or(What::Nothing) };
         let what = if self.items[i].label_only && !matches!(what, What::Points(_)) { What::Nothing } else { what };
         self.shown[i] = Some(Shown { what, built: self.now, used });
         true
@@ -359,7 +359,15 @@ impl Graph {
             return (mode != "AUTO" || named).then_some(Hold::Whole(d, may)).filter(|_| may != [false; 2]);
         }
         let ways = self.both_ways(sides?, may, &mut vec![]).map(|w| if w == Way::Typed && mode == "AUTO" && !named { Way::Fixed } else { w });
-        (ways != [Way::Fixed; 2]).then_some(Hold::Sides(ways))
+        if ways != [Way::Fixed; 2] {
+            return Some(Hold::Sides(ways));
+        }
+        // no coordinate obeys, but one number alone moves the point: it goes along its line
+        let mut names = vec![];
+        for a in sides? {
+            crate::graph::names_in_order(a, &mut vec![], &mut |n| if self.plain_number(n) && !names.contains(&n) { names.push(n) });
+        }
+        (names.len() == 1 && if mode == "AUTO" { named } else { mode != "NONE" }).then(|| Hold::Along(names[0]))
     }
 
     /// can a point be moved to the side, and up and down?
@@ -367,6 +375,7 @@ impl Graph {
         match self.holds(i) {
             Some(Hold::Sides(w)) => w.map(|w| w != Way::Fixed),
             Some(Hold::Whole(_, may)) => may,
+            Some(Hold::Along(_)) => [true; 2],
             None => [false; 2],
         }
     }
@@ -411,6 +420,10 @@ impl Graph {
         let half = [(self.viewport[1] - self.viewport[0]) / self.size.0 / 2.0, (self.viewport[3] - self.viewport[2]) / self.size.1 / 2.0];
         match hold {
             Hold::Sides(ways) => self.put_point(i, "latex", ways, to, |g| g.point_at(i)),
+            Hold::Along(n) => {
+                self.along(i, n, to);
+                vec![]
+            }
             Hold::Whole(d, may) => {
                 let Some(now) = self.point_at(i) else { return vec![] };
                 let one = |k: usize| crate::print::literal_or_float(if may[k] { short(to[k], half[k]) } else { now[k] });
@@ -418,6 +431,63 @@ impl Graph {
                 vec![]
             }
         }
+    }
+
+    /// A point whose coordinates hang on one number, each in its own way, like (3sin(b),b^2): the number becomes the one that brings it nearest to
+    /// a place. Of several that do so equally well (to half a pixel) it is the one nearest to the present.
+    fn along(&mut self, i: usize, n: u32, to: [f64; 2]) {
+        self.fresh(n);
+        let now = self.defs[n as usize].val.num().v();
+        let half = self.half_pixel();
+        // in half pixels
+        let far = |g: &mut Graph, v: f64| -> (f64, f64) {
+            let v = g.fitting(n, v);
+            g.write(vec![(n, Val::Num(v))]);
+            let off = g.point_at(i).map_or(f64::INFINITY, |p| ((p[0] - to[0]) / half[0]).hypot((p[1] - to[1]) / half[1]));
+            (if off.is_nan() { f64::INFINITY } else { off }, v.v())
+        };
+        if !now.is_finite() {
+            return;
+        }
+        // steps that grow with the way from here
+        let size = now.abs().max(1.0);
+        let mut all = vec![(0.0, far(self, now))];
+        for side in [-1.0, 1.0] {
+            let mut step = 0.002;
+            while step < 40.0 {
+                all.push((side * step, far(self, now + side * step * size)));
+                step *= 1.06;
+            }
+        }
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // every place from which it is further on both sides, looked at closely
+        let mut best: Option<(f64, f64)> = None;
+        for k in 0..all.len() {
+            let near = |j: Option<usize>| j.and_then(|j| all.get(j)).map_or(f64::INFINITY, |a| a.1.0);
+            if !all[k].1.0.is_finite() || near(k.checked_sub(1)) < all[k].1.0 || near(Some(k + 1)) < all[k].1.0 {
+                continue;
+            }
+            let (mut a, mut b) = (all[k.saturating_sub(1)].0, all[(k + 1).min(all.len() - 1)].0);
+            let mut found = all[k].1;
+            for _ in 0..40 {
+                let (l, r) = (a + (b - a) / 3.0, b - (b - a) / 3.0);
+                let (x, y) = (far(self, now + l * size), far(self, now + r * size));
+                if x.0 < y.0 { b = r } else { a = l }
+                for q in [x, y] { if q.0 < found.0 { found = q } }
+            }
+            let nearer = best.is_none_or(|b| if (found.0 - b.0).abs() <= 1.0 { (found.1 - now).abs() < (b.1 - now).abs() } else { found.0 < b.0 });
+            if nearer { best = Some(found) }
+        }
+        let v = match best {
+            Some((_, v)) => {
+                // no more digits than can be seen
+                let fine = 1e-4 * size;
+                let (a, b) = (far(self, v - fine).0, far(self, v + fine).0);
+                self.fitting(n, if a.is_finite() && b.is_finite() { short(v, fine / 2.0) } else { v })
+            }
+            None => crate::print::literal_or_float(now),
+        };
+        self.write(vec![(n, Val::Num(v))]);
     }
 
     /// a number as the slider of its name takes it
@@ -540,6 +610,8 @@ impl Graph {
 pub enum Hold {
     /// each coordinate its own way
     Sides([Way; 2]),
+    /// one number moves both, and the point goes along a line
+    Along(u32),
     /// the point is written as numbers; which of them may change
     Whole(u32, [bool; 2]),
 }

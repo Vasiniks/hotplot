@@ -239,6 +239,24 @@ const GREEK: [&str; 37] = ["alpha", "beta", "gamma", "delta", "epsilon", "vareps
     "varrho", "sigma", "varsigma", "upsilon", "phi", "varphi", "chi", "psi", "omega", "Gamma", "Delta", "Theta", "Lambda", "Xi", "Pi", "Sigma", "Upsilon", "Phi", "Psi", "Omega"];
 const ALONE: [&str; 4] = ["pi", "tau", "theta", "infty"];
 
+/// A name without a letter, as other programs write them: \mathrm{_{a}}, or \mathrm{ } with nothing at all. The name, and how long it is written
+fn bare_name(s: &str) -> Option<(String, usize)> {
+    let inner = s.strip_prefix("\\mathrm")?.trim_start().strip_prefix('{')?;
+    let before = s.len() - inner.len();
+    let from = inner.trim_start();
+    if from.starts_with('}') {
+        return Some(("\\mathrm{ }".into(), before + inner.len() - from.len() + 1));
+    }
+    let sub = from.strip_prefix('_')?;
+    let (sub, rest) = match sub.strip_prefix('{') {
+        Some(sub) => sub.split_once('}')?,
+        None => sub.split_at(sub.chars().next()?.len_utf8()),
+    };
+    let sub: String = sub.split_whitespace().collect();
+    let rest = rest.trim_start().strip_prefix('}')?;
+    (!sub.is_empty() && sub.chars().all(|c| c.is_ascii_alphanumeric())).then(|| (format!("\\mathrm{{_{{{sub}}}}}"), s.len() - rest.len()))
+}
+
 /// the letter a name starts with, "a" or "\phi", and how long it is written
 fn first_letter(s: &str) -> Option<(&str, usize)> {
     if let Some(rest) = s.strip_prefix('\\') {
@@ -465,6 +483,14 @@ fn tokens(s: &str, names: &mut Names) -> Result<Vec<Tok>, Error> {
                         i += if indexed { gap } else { 0 };
                         let mut n = format!("\\{w}");
                         index(&c, &mut i, &mut n)?;
+                        out.push(Tok::Name(names.id(&n)));
+                        continue;
+                    }
+                }
+                if w == "mathrm" {
+                    let rest: String = c[from - 1..].iter().collect();
+                    if let Some((n, long)) = bare_name(&rest) {
+                        i = from - 1 + rest[..long].chars().count();
                         out.push(Tok::Name(names.id(&n)));
                         continue;
                     }
@@ -1927,6 +1953,22 @@ pub fn split_start(latex: &str) -> Option<(String, Vec<&str>, &str)> {
 pub fn split_define(latex: &str) -> Option<(String, Option<Vec<String>>, &str)> {
     split_any(latex).filter(|h| !["x", "y", "e"].contains(&h.0.as_str()))
 }
+#[test]
+fn names_without_a_letter() {
+    for (l, name) in [("\\mathrm{_{a}}=3", "\\mathrm{_{a}}"), ("\\mathrm{_a}=3", "\\mathrm{_{a}}"), ("\\mathrm{ }=4", "\\mathrm{ }"), ("\\mathrm{}=4", "\\mathrm{ }")] {
+        assert_eq!(split_define(l).map(|d| (d.0, d.2.len())), Some((name.to_string(), 1)), "{l}");
+    }
+    // the letters of other words are letters
+    assert!(["\\mathrm{a}=3", "\\mathrm{ab}=3", "\\mathrm{a}_{b}=3"].iter().all(|l| split_define(l).is_none()));
+}
+#[test]
+fn blanks_around_a_definition() {
+    for l in ["f\\left(x\\right)\\ =\\ x+1", "\\ \\ f\\ \\left(\\ x\\ \\right)=x+1"] {
+        let (name, params, _) = split_define(l).unwrap();
+        assert_eq!((&*name, params), ("f", Some(vec!["x".to_string()])), "{l}");
+    }
+    assert!(split_define("a\\quad=3").is_none());
+}
 /// "y(t)=t^2" -> (y, [t], t^2): only a way to draw a curve. y(3) stays 3y everywhere, and the graph has no name more.
 pub fn split_curve(latex: &str) -> Option<(String, Vec<String>, &str)> {
     let (name, params, body) = split_any(latex)?;
@@ -1942,6 +1984,9 @@ fn split_any(latex: &str) -> Option<(String, Option<Vec<String>>, &str)> {
         s.len() - r.len()
     };
     let one_name = |s: &str| -> Option<(String, usize)> {
+        if let Some(n) = bare_name(s) {
+            return Some(n);
+        }
         let (c, long) = first_letter(s)?;
         let rest = &s[long..];
         if rest.starts_with("_{") {
@@ -1966,15 +2011,16 @@ fn split_any(latex: &str) -> Option<(String, Option<Vec<String>>, &str)> {
         let end = rest.find(close)?;
         let mut list = vec![];
         for p in rest[open.len()..end].split(',').filter(|p| !rest[open.len()..end].trim().is_empty() || !p.trim().is_empty()) {
-            let p = p.trim();
+            let p = &p[skip(p)..];
             let (n, used) = one_name(p)?;
-            if used != p.len() {
+            if skip(&p[used..]) != p.len() - used {
                 return None;
             }
             list.push(n);
         }
         params = Some(list);
-        rest = rest[end + close.len()..].trim_start();
+        rest = &rest[end + close.len()..];
+        rest = &rest[skip(rest)..];
     }
     let body = rest.strip_prefix('=')?;
     Some((name, params, body))

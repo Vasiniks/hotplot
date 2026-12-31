@@ -73,7 +73,7 @@ impl Op {
             _ => {}
         }
     }
-    fn renamed(self, f: impl Fn(Ref) -> Ref) -> Op {
+    pub fn renamed(self, f: impl Fn(Ref) -> Ref) -> Op {
         match self {
             Op::Pick(t, a) => Op::Pick(t, f(a)),
             Op::Un(o, a) => Op::Un(o, f(a)),
@@ -1521,6 +1521,110 @@ impl Flat {
     }
 }
 
+// ---------------------------------------------------------------- what is certain early
+
+/// A row of choices, as a recursion ends in: \{a: 1, \{b: 2, \{c: 3, ...\}\}\}. As soon as one is certain nothing else has to be worked out.
+#[derive(Debug, PartialEq)]
+pub struct Leaves {
+    /// the outermost choice
+    pub root: usize,
+    /// Behind which step it is certain, by what, whether that has to be false, and what it is then
+    pub ways: Vec<(usize, Ref, bool, Ref)>,
+    /// ... the choices themselves
+    pub choices: Vec<Ref>,
+    /// if none of them is
+    pub rest: Ref,
+    /// numbers of the formula that stand between the choices but are read behind them too
+    pub early: Vec<usize>,
+}
+/// a shorter row isn't worth it
+const ROW: usize = 4;
+impl Leaves {
+    /// one of its choices
+    pub fn is_way(&self, r: Ref) -> bool {
+        self.choices.contains(&r)
+    }
+}
+impl Flat {
+    /// the same choices, but what they give is after how many steps they are certain
+    fn counted(&self, l: &Leaves) -> Flat {
+        let many = l.ways.len() as u32;
+        let numbers = l.ways.iter().map(|w| w.0).chain([l.root]).map(|n| Op::Const((n as f64).to_bits()));
+        let mut ops: Vec<Op> = numbers.chain(self.ops[..=l.root].iter().map(|o| o.renamed(|r| r + many + 1))).collect();
+        for (k, &c) in l.choices.iter().enumerate() {
+            let next = l.choices.get(k + 1).map_or(many, |n| n + many + 1);
+            let (_, q, not, _) = l.ways[k];
+            let at = (c + many + 1) as usize;
+            ops[at] = if not { Op::Choose(q + many + 1, next, k as u32) } else { Op::Choose(q + many + 1, k as u32, next) };
+        }
+        let mut f = Flat { ops, outs: vec![l.root as u32 + many + 1], areas: vec![], ..self.clone() };
+        for l in &mut f.loops {
+            l.held.iter_mut().for_each(|h| *h = (h.0 + many + 1, h.1 + many + 1));
+        }
+        f
+    }
+    /// a number that doesn't hang on the place
+    pub fn is_leaf(&self, r: Ref) -> bool {
+        matches!(self.ops[r as usize], Op::Const(_) | Op::Given(_) | Op::Row(_, 0))
+    }
+    pub fn leaves(&self) -> Option<Leaves> {
+        let many = self.ops.len();
+        let mut used = vec![0u32; many];
+        let mut deep = vec![0u32; many];
+        let mut now = 0;
+        for (i, op) in self.ops.iter().enumerate() {
+            match op { Op::Begin(_) => now += 1, Op::End(_) => now -= 1, _ => {} }
+            deep[i] = now;
+            op.parts(&mut |p| used[p as usize] += 1);
+        }
+        let read = |used: &mut Vec<u32>, r: Ref| used[r as usize] += 1;
+        self.outs.iter().for_each(|o| read(&mut used, *o));
+        for l in &self.loops {
+            l.held.iter().for_each(|h| { read(&mut used, h.0); read(&mut used, h.1) });
+            l.until.iter().for_each(|u| read(&mut used, *u));
+        }
+        let choice = |r: Ref| matches!(self.ops[r as usize], Op::Choose(..)) && deep[r as usize] == 0;
+        let root = (0..many).rev().find(|&i| choice(i as u32))?;
+        let (mut at, mut ways, mut choices, mut from) = (root as u32, vec![], vec![], 0);
+        while let Op::Choose(q, a, b) = self.ops[at as usize] {
+            let on = |r: Ref| choice(r) && used[r as usize] == 1;
+            // the other one is what is certain
+            let (not, sure, next) = if !on(b) && on(a) { (true, b, a) } else { (false, a, b) };
+            // (a number of the formula is there anywhere)
+            from = [from, q as usize, if self.is_leaf(sure) { 0 } else { sure as usize }].into_iter().max().unwrap();
+            ways.push((from, q, not, sure));
+            choices.push(at);
+            at = next;
+            if !on(next) { break }
+        }
+        // (one that is certain only at the end is none)
+        ways.iter().rposition(|w| w.0 < root).filter(|&k| k + 1 == ways.len() && ways.len() >= ROW)?;
+        let first = ways[0].0;
+        // behind the row only what was there before it can be read, or numbers
+        let (mut early, mut fine) = (vec![], deep[first] == 0);
+        let mut look = |r: Ref| {
+            let r = r as usize;
+            if r > first && r < root {
+                if self.is_leaf(r as u32) { if !early.contains(&r) { early.push(r) } } else { fine = false }
+            }
+        };
+        self.ops[root + 1..].iter().for_each(|op| op.parts(&mut look));
+        self.outs.iter().for_each(|o| look(*o));
+        for (k, op) in self.ops.iter().enumerate() {
+            if let Op::Begin(l) = op {
+                let l = &self.loops[*l as usize];
+                if k > root {
+                    l.held.iter().for_each(|h| { look(h.0); look(h.1) });
+                    l.until.iter().for_each(|u| look(*u));
+                }
+            }
+        }
+        // none of them inside of a loop: it would have to be left too
+        fine &= ways.iter().all(|w| deep[w.0] == 0 && !matches!(self.ops[w.0], Op::End(_)));
+        fine.then_some(Leaves { root, ways, choices, rest: at, early })
+    }
+}
+
 // ---------------------------------------------------------------- many places at once
 
 /// so many places side by side
@@ -1867,7 +1971,13 @@ impl Plan {
     /// How many steps a place takes, by a look at some if there are loops whose ends hang on the place. More than `most` is not counted further.
     pub fn work(&self, vars: &[&[f64]], most: f64) -> f64 {
         if self.flat.loops.iter().all(|l| l.until.is_none()) {
-            return self.flat.work();
+            let all = self.flat.work();
+            // how many a place needs before it is certain
+            let Some(f) = self.flat.leaves().filter(|_| all > 200.0).map(|l| self.flat.counted(&l)) else { return all };
+            let mut out = vec![];
+            let p = Plan::whole(f);
+            p.all(&mut p.desk(), vars, &mut out);
+            return out.iter().sum::<f64>() / out.len() as f64 * all / self.flat.ops.len() as f64;
         }
         let n = vars[0].len().min(WIDE);
         let mut d = self.desk();

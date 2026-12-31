@@ -280,7 +280,7 @@ impl Graph {
         self.type_in(i, key, &text);
         vec![(i, key, text)]
     }
-    fn half_pixel(&self) -> [f64; 2] {
+    pub fn half_pixel(&self) -> [f64; 2] {
         [(self.viewport[1] - self.viewport[0]) / self.size.0 / 2.0, (self.viewport[3] - self.viewport[2]) / self.size.1 / 2.0]
     }
     /// an item says something else at this key, and all that hangs on it follows

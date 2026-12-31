@@ -60,7 +60,14 @@ def main(argv=None):
         return None
     if word == "import" and len(args) == 2:
         from .importer import take_over
-        return take_over(args[0], args[1], "--draft" in flags)
+        from .syntax import SourceError
+        from .tidy import types_into
+        take_over(args[0], args[1], "--draft" in flags)
+        try:
+            types_into(args[1])
+        except (SystemExit, SourceError):                     # it works without them, too
+            pass
+        return None
     if word == "differ" and len(args) == 2:
         from .differ import compare
         return compare(*args, "--normal" in flags)

@@ -445,7 +445,7 @@ impl Scene {
             self.order = objects::order(g);
         }
         let mut paper_done = false;
-        // points that can be moved lie over everything else
+        // points that can be moved lie over everything else, also those of a table
         let mut above = vec![];
         for k in 0..self.order.len() {
             let i = self.order[k];
@@ -464,7 +464,10 @@ impl Scene {
             match &shown.what {
                 What::Nothing => {
                     for (k, p) in g.plots(i).into_iter().enumerate() {
-                        self.plot(g, i, k, &p, &view, sheet);
+                        self.plot(g, i, k, &p, false, &view, sheet);
+                        if p.holds(&g.items[i].json) && above.last() != Some(&i) {
+                            above.push(i);
+                        }
                     }
                 }
                 What::Pictures(places, mask) => {
@@ -502,6 +505,10 @@ impl Scene {
             let shown = g.shown[i].take().unwrap();
             if let What::Points(all) = &shown.what {
                 self.points(g, i, &view, sheet, all);
+            } else {
+                for (k, p) in g.plots(i).into_iter().enumerate().filter(|p| p.1.holds(&g.items[i].json)).collect::<Vec<_>>() {
+                    self.plot(g, i, k, &p, true, &view, sheet);
+                }
             }
             g.shown[i] = Some(shown);
         }
@@ -780,7 +787,7 @@ impl Scene {
     fn points(&mut self, g: &mut Graph, i: usize, v: &View, sheet: &mut Sheet, all: &[(u32, [f64; 2])]) {
         let color = self.colors(g, i);
         let e = &g.items[i].json;
-        let (dots, lines, how, style) = (e["points"] != false, e["lines"] == true, Dash::of(e), e["pointStyle"].as_str().unwrap_or("POINT").to_string());
+        let (dots, lines, how, style) = (e["points"] != false, e["lines"] == true, Dash::of(e), crate::menus::point_style(e).to_string());
         if lines {
             // through the points in order; one that isn't there breaks the line
             let mut pieces: Vec<Vec<[f32; 2]>> = vec![];
@@ -827,8 +834,9 @@ impl Scene {
         }
     }
 
-    /// tables, histograms, dot plots, box plots, distributions; `k`: which of the item's
-    fn plot(&mut self, g: &mut Graph, i: usize, k: usize, plot: &Plot, v: &View, sheet: &mut Sheet) {
+    /// tables, histograms, dot plots, box plots, distributions; `k`: which of the item's; `above`: only the points of
+    /// a table that can be moved, which lie over everything (their lines don't)
+    fn plot(&mut self, g: &mut Graph, i: usize, k: usize, plot: &Plot, above: bool, v: &View, sheet: &mut Sheet) {
         let wide = self.look.wide() * self.scale;
         let line = (2.5 * wide) as f32;
         let one = |m: &Many, or: f64| Some(m.at(k)).filter(|v| !v.is_nan()).unwrap_or(or);
@@ -844,7 +852,8 @@ impl Scene {
                 let part = |name: &str, or: f64| e[name].as_f64().or_else(|| e[name].as_str().and_then(|t| t.trim().parse().ok())).unwrap_or(or);
                 let color = e["color"].as_str().and_then(|c| self.look.palette(c)).unwrap_or(self.look.ink);
                 let there: Vec<(u32, [f64; 2])> = points.iter().enumerate().filter(|(_, p)| p[0].is_finite() && p[1].is_finite()).map(|(k, p)| (k as u32, *p)).collect();
-                if e["lines"] == true {
+                let holds = plot.holds(&g.items[i].json);
+                if e["lines"] == true && !above {
                     let pieces: Vec<Vec<[f32; 2]>> = there.chunk_by(|a, b| a.0 + 1 == b.0).map(|l| l.iter().map(|(_, p)| v.at(p[0], p[1])).collect()).collect();
                     let (w, c) = (part("lineWidth", 2.5) * wide, faint(color, part("lineOpacity", 1.0)));
                     match Dash::of(&e) {
@@ -852,10 +861,9 @@ impl Scene {
                         how => self.dashed(pieces, how, w, Shape::Path, v, sheet, c),
                     }
                 }
-                if e["points"] != false {
+                if e["points"] != false && holds == above {
                     let number = |v: f64| Many(Val::Num(crate::num::float(v)));
-                    let holds = matches!(e["dragMode"].as_str(), Some("X" | "Y" | "XY"));
-                    self.spots(&there, holds, e["pointStyle"].as_str().unwrap_or("POINT"), (None, 0.0), move |_| color, number(part("pointSize", 8.0)), number(part("pointOpacity", 1.0)), v, sheet);
+                    self.spots(&there, holds, crate::menus::point_style(&e), (None, 0.0), move |_| color, number(part("pointSize", 8.0)), number(part("pointOpacity", 1.0)), v, sheet);
                 }
             }
             Plot::Bars(bars) => {
@@ -877,7 +885,7 @@ impl Scene {
             }
             Plot::Dots(middles) => {
                 let middles: Vec<[f64; 2]> = middles.iter().map(|p| flat(*p)).collect();
-                let (size, opacity, style) = (self.number(g, i, "pointSize", 14.0), self.number(g, i, "pointOpacity", 1.0), g.items[i].json["pointStyle"].as_str().unwrap_or("POINT").to_string());
+                let (size, opacity, style) = (self.number(g, i, "pointSize", 14.0), self.number(g, i, "pointOpacity", 1.0), crate::menus::point_style(&g.items[i].json).to_string());
                 // no wider than a bin
                 let mut at: Vec<f64> = middles.iter().map(|p| p[0]).collect();
                 at.sort_by(f64::total_cmp);
@@ -1026,13 +1034,20 @@ impl Scene {
             let p = steps.plan(k);
             if !own.iter().any(|o| o.0.flat.alike(&p.flat)) {
                 let known = card.programs.iter().find(|o| o.0.flat.alike(&p.flat)).map(|o| o.1.clone());
-                own.push((p.clone(), known.unwrap_or_else(|| shade::source(&p.flat).map(|s| programs.of(s)))));
+                own.push((p.clone(), known.unwrap_or_else(|| shade::source(&p.flat).map(|s| programs.of(s, &p.flat)))));
             }
         }
         card.programs = own;
         let program = |k: usize| card.programs.iter().find(|o| o.0.flat.alike(&steps.plan(k).flat)).and_then(|o| o.1.clone());
         for k in 0..many {
-            match program(k)?.ready() { Some(true) => {} Some(false) => return None, None => card.waits = true }
+            let p = program(k)?;
+            match p.ready() {
+                Some(true) => card.waits |= p.is_read() && !programs.reads(),
+                Some(false) => return None,
+                // until it is there another one reads the formula
+                None if p.is_read() && programs.reads() && !self.card_first => {}
+                None => card.waits = true,
+            }
         }
         card.waits |= programs.ready().is_none();
         if card.waits {
@@ -1091,11 +1106,16 @@ impl Scene {
             };
             let mut id = std::hash::DefaultHasher::new();
             (&g.items[i].id, k).hash(&mut id);
-            let plan = steps.plan(k);
+            let (plan, own) = (steps.plan(k), program(k)?);
             if !numbers.last().is_some_and(|n| n.are_of(plan, &card.grid, part)) {
-                numbers.push(card.numbers.iter().find(|n| n.are_of(plan, &card.grid, part)).cloned().unwrap_or_else(|| Numbers::new(plan, &card.grid, part, &mut self.corners, card.numbers.iter().filter(|_| moving).find_map(|n| n.work_like(plan, &card.grid)))));
+                numbers.push(card.numbers.iter().find(|n| n.are_of(plan, &card.grid, part)).cloned().unwrap_or_else(|| Numbers::new(plan, &card.grid, part, &mut self.corners, card.numbers.iter().filter(|_| moving).find_map(|n| n.work_like(plan, &card.grid)), &own)));
             }
-            let a = Area::new(id.finish(), program(k)?, numbers.last().unwrap(), k, matches!(how, crate::parse::Cmp::Lt | crate::parse::Cmp::Le), away, looks);
+            // too long to be read: it waits for its program
+            if own.ready() != Some(true) && numbers.last().unwrap().work > crate::reader::LONG {
+                (card.numbers, card.steps, card.waits) = (numbers, Some(made), true);
+                return None;
+            }
+            let a = Area::new(id.finish(), own, numbers.last().unwrap(), (k, many), matches!(how, crate::parse::Cmp::Lt | crate::parse::Cmp::Le), away, looks);
             self.work[0] += a.cost(self.scale);
             // those that lie on each other are one picture
             if areas.is_empty() && !matches!(sheet.parts.last(), Some((Paint::Area(_), _))) {
@@ -1119,9 +1139,16 @@ impl Scene {
         let start = Instant::now();
         let unsure = std::sync::atomic::AtomicBool::new(false);
         let late = || { let late = self.checked + start.elapsed().as_secs_f64() * 1e3 > CHECKS; if late { unsure.store(true, std::sync::atomic::Ordering::Relaxed) } late };
+        // elements that differ only in what they add are looked at once
+        let one = std::sync::OnceLock::new();
+        let look = |k: usize| {
+            let p = steps.plan(k);
+            let l = (many > 2 && Arc::ptr_eq(p, steps.plan(0))).then(|| one.get_or_init(|| shade::Look::new(p, &here, [size.0, size.1])).as_ref()).flatten();
+            l.map_or_else(|| shade::wrong(p, k, below, &here, [size.0, size.1]), |l| l.wrong(k, below))
+        };
         let wrong = crate::crew::all(many, |k| match card.wrong.get(k) {
             Some((p, v, w)) if Arc::ptr_eq(p, steps.plan(k)) && (v == view || near(v, numbers_work > crate::curves::HEAVY) || late()) => (*v, *w),
-            _ => (*view, shade::wrong(steps.plan(k), k, below, &here, [size.0, size.1])),
+            _ => (*view, look(k)),
         });
         card.unsure = unsure.into_inner();
         self.checked += start.elapsed().as_secs_f64() * 1e3;

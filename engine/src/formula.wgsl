@@ -341,6 +341,12 @@ fn formula(@builtin(position) position: vec4f) -> @location(0) u32 {
                 v = vec2f(v0, others[way]);
                 whole = abs(v.x - v.y);
                 least = min(abs(v.x), abs(v.y));
+                if (area.line.z == 1.0) {
+                    // only guessed
+                    out |= u32(round(clamp(guess(s, v), 0.0, 1.0) * 255.0)) << (2u + u32(way) * 9u);
+                    step = 7;
+                    continue;
+                }
             }
             // as `settle` in tiles.rs
             t = select((s.x + s.y) / 2.0, guess(s, v), step < 2);

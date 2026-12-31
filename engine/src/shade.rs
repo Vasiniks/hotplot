@@ -18,7 +18,7 @@ pub const MOST_OFF: f64 = 0.1;
 
 /// Where a formula can be cut in two: the one step that everything behind it needs of what is before it, and which steps hang on the number of the
 /// element. Elements that only differ behind it, as in `f(x, y) > [1...50]`, need the first part once for all of them. None: nowhere.
-fn cut(f: &Flat) -> Option<(u32, Vec<bool>)> {
+pub fn cut(f: &Flat) -> Option<(u32, Vec<bool>)> {
     let [out] = f.outs[..] else { return None };
     let mut own = vec![false; f.ops.len()];
     let (mut before, mut deep, mut many) = (None, 0, 0);
@@ -61,7 +61,7 @@ fn is_test(f: &Flat, r: u32) -> bool {
 }
 
 /// functions of extra.rs that take so many numbers, and what they are called in formula.wgsl
-const OF_EXTRA: &[(&str, u32, &str)] = &[
+pub const OF_EXTRA: &[(&str, u32, &str)] = &[
     ("sech", 1, "secant_h"), ("csch", 1, "cosecant_h"), ("coth", 1, "cotangent_h"), ("arcsinh", 1, "arcsinus_h"), ("arccosh", 1, "arccosinus_h"), ("arctanh", 1, "arctangent_h"),
     ("arcsech", 1, "arcsecant_h"), ("arccsch", 1, "arccosecant_h"), ("arccoth", 1, "arccotangent_h"), ("arcsec", 1, "arcsecant"), ("arccsc", 1, "arccosecant"), ("arccot", 1, "arccotangent"),
     ("erf", 1, "error"), ("factorial", 1, "factorial"), ("nCr", 2, "choices"), ("nPr", 2, "falling"), ("logbase", 2, "ln_to"), ("rtxsqpone", 1, "root_and_one"), ("rtxsqmone", 1, "root_less_one"),
@@ -88,14 +88,25 @@ pub fn source(f: &Flat) -> Option<Source> {
     let mut lines: Vec<usize> = vec![];
     // how many rounds each open loop has gone through in all, outermost first
     let mut open: Vec<u32> = vec![];
+    // a row of choices is left as soon as one is certain; then all of it is one part for `cut`
+    let row = f.leaves();
+    let row = row.as_ref();
     for (i, op) in f.ops.iter().enumerate() {
         lines.push(s.len());
+        if let Some(l) = row.filter(|l| i > l.ways[0].0 && i <= l.root) {
+            if l.early.contains(&i) { continue }
+            if l.is_way(i as u32) {
+                if i == l.root {
+                    let _ = writeln!(s, "c{i} = v{};\nbreak;\n}}\nlet v{i} = c{i};", l.rest);
+                }
+                continue;
+            }
+        }
         let y = match *op {
-            Op::Const(b) => literal(f64::from_bits(b)),
-            Op::Given(k) => format!("number(area.base + {k})"),
+            Op::Const(_) | Op::Given(_) => leaf_of(op),
             Op::Var(k) => if k < 2 { format!("x{k}") } else { "area.element".into() },
             // tables stand behind the numbers: first where each begins
-            Op::Row(t, 0) => format!("number(b{t})"),
+            Op::Row(_, 0) => leaf_of(op),
             Op::Row(t, level) => format!("number(b{t} + r{})", open[level as usize - 1]),
             Op::Pick(t, a) => format!("picked(b{t}, n{t}, v{a})"),
             Op::Un(op, a) => match op {
@@ -218,6 +229,17 @@ pub fn source(f: &Flat) -> Option<Source> {
             }
         };
         let _ = writeln!(s, "let v{i} = {y};");
+        if let Some(l) = row {
+            if i == l.ways[0].0 {
+                for &e in &l.early {
+                    let _ = writeln!(s, "let v{e} = {};", leaf_of(&f.ops[e]));
+                }
+                let _ = writeln!(s, "var c{} = 0.0;\nloop {{", l.root);
+            }
+            for (_, q, not, sure) in l.ways.iter().filter(|w| w.0 == i) {
+                let _ = writeln!(s, "if ({}v{q}) {{ c{} = {}; break; }}", if *not { "!" } else { "" }, l.root, if f.is_leaf(*sure) { leaf_of(&f.ops[*sure as usize]) } else { format!("v{sure}") });
+            }
+        }
     }
     // a complex value counts only if it is real
     let out = match f.outs[..] {
@@ -237,17 +259,22 @@ pub fn source(f: &Flat) -> Option<Source> {
     for l in 0..f.loops.len() {
         let _ = writeln!(head, "let m{l} = area.base + i32(number(area.base + {})); let w{l} = i32(number(area.base + {}));", at + 2 * l, at + 2 * l + 1);
     }
-    let cut = cut(f);
+    // (a row of choices is one part)
+    let cut = cut(f).filter(|(_, own)| !row.is_some_and(|l| own[l.ways[0].0..=l.root].contains(&true)));
     let (shared, own) = match &cut {
         None => (format!("{s}return {out};\n"), "return x;\n".to_string()),
         Some((at, own)) => {
-            let of = |keep: &dyn Fn(usize) -> bool| (0..f.ops.len()).filter(|&i| keep(i)).map(|i| &s[lines[i]..lines[i + 1]]).collect::<String>();
+            let of = |keep: &dyn Fn(usize) -> bool| (0..f.ops.len()).filter(|&i| keep(i))
+                .map(|i| if leaf(&f.ops[i]) { format!("let v{i} = {};\n", leaf_of(&f.ops[i])) } else { s[lines[i]..lines[i + 1]].to_string() }).collect::<String>();
             let behind = if own[f.outs[0] as usize] { of(&|i| own[i] || leaf(&f.ops[i]) && i != *at as usize) } else { String::new() };
-            (format!("{}return v{at};\n", of(&|i| !own[i])), format!("let v{at} = x;\n{tables}{behind}return {out};\n"))
+            (format!("{}return v{at};\n", (0..f.ops.len()).filter(|&i| !own[i]).map(|i| &s[lines[i]..lines[i + 1]]).collect::<String>()), format!("let v{at} = x;\n{tables}{behind}return {out};\n"))
         }
     };
     let text = format!("fn picked(start: i32, long: f32, at: f32) -> f32 {{\n    if (at >= 0.0 && at < long) {{ return number(start + i32(at)); }}\n    return nan();\n}}\nfn common_part(x0: f32, x1: f32) -> f32 {{\n{head}{shared}}}\nfn own(x: f32) -> f32 {{\n{own}}}\n");
     Some(Source { text, shares: cut.is_some() })
+}
+fn leaf_of(op: &Op) -> String {
+    match *op { Op::Const(b) => literal(f64::from_bits(b)), Op::Given(k) => format!("number(area.base + {k})"), Op::Row(t, _) => format!("number(b{t})"), _ => unreachable!() }
 }
 fn literal(x: f64) -> String {
     let y = x as f32;
@@ -276,19 +303,36 @@ pub fn numbers(f: &Flat, out: &mut Vec<f32>) {
 /// undefined and the other not. The second share counts only those that are off by some pixels: as long as the paper moves that is good enough.
 /// `below`: what is below nothing is filled.
 pub fn wrong(p: &Plan, k: usize, below: Option<bool>, grid: &Grid, size: [f64; 2]) -> [f64; 2] {
-    const OFF: [f64; 2] = [0.15, 4.0];
+    look(p, k, grid, size).map_or_else(|all| all, |l| l.wrong(0.0, below))
+}
+/// `wrong` for many elements: those that only add something of their own are worked out once
+pub struct Look { all: Result<Seen, [f64; 2]>, first: f64, own: crate::reader::Behind }
+impl Look {
+    pub fn new(p: &Plan, grid: &Grid, size: [f64; 2]) -> Option<Look> {
+        let own = crate::reader::Behind::of(&p.flat)?;
+        let first = own.adds(0);
+        first.is_finite().then(|| Look { all: look(p, 0, grid, size), first, own })
+    }
+    pub fn wrong(&self, k: usize, below: Option<bool>) -> [f64; 2] {
+        self.all.as_ref().map_or_else(|all| *all, |s| s.wrong(self.own.adds(k) - self.first, below))
+    }
+}
+const OFF: [f64; 2] = [0.15, 4.0];
+/// what some places give, in full and as the card does it
+struct Seen { places: usize, full: Vec<f64>, card: Vec<f64>, wide: usize, fine: [bool; 2] }
+fn look(p: &Plan, k: usize, grid: &Grid, size: [f64; 2]) -> Result<Seen, [f64; 2]> {
     // the places themselves have only 24 bits
     let far = |k: usize, ends: [f64; 2]| if grid.log[k] { grid.unit[k] / std::f64::consts::LN_10 } else { ends[0].abs().max(ends[1].abs()) * grid.unit[k] } * f32::EPSILON as f64;
     let (a, b) = (grid.at(0, 0), grid.at(size[0] as i32, size[1] as i32));
     let fine = OFF.map(|off| (0..2).all(|k| far(k, [a[k], b[k]]) < off));
     if !fine[1] {
-        return [1.0; 2];
+        return Err([1.0; 2]);
     }
     let at = spread(192, size);
     // a long formula is asked at fewer places: this is done between two pictures
     let work = p.work(&[&at.iter().take(16).map(|p| grid.between(p[0], p[1])[0]).collect::<Vec<_>>(), &at.iter().take(16).map(|p| grid.between(p[0], p[1])[1]).collect::<Vec<_>>(), &[k as f64; 16]], MOST_WORK);
     if work > MOST_WORK {
-        return [1.0; 2];
+        return Err([1.0; 2]);
     }
     let places = (192.0 * 1500.0 / work).clamp(12.0, 192.0) as usize;
     let at = &at[..places];
@@ -299,44 +343,52 @@ pub fn wrong(p: &Plan, k: usize, below: Option<bool>, grid: &Grid, size: [f64; 2
     let (mut full, mut card) = (vec![], vec![]);
     p.all(&mut p.desk(), &[&xs, &ys, &ks], &mut full);
     p.as_card(&[&xs[..places], &ys[..places], &ks[..places]], &mut card);
-    let value = |v: &[f64], n: usize| if wide == 2 && v[n * wide + 1] != 0.0 { f64::NAN } else { v[n * wide] };
-    let mut bad = [0; 2];
-    for n in 0..places {
-        let (v, c) = (value(&full, n), value(&card, n));
-        if v.is_nan() && c.is_nan() {
-            continue;
+    Ok(Seen { places, full, card, wide, fine })
+}
+impl Seen {
+    /// `more`: what this element adds to what was worked out
+    fn wrong(&self, more: f64, below: Option<bool>) -> [f64; 2] {
+        let Seen { places, full, card, wide, fine } = self;
+        let (places, wide) = (*places, *wide);
+        let value = |v: &[f64], n: usize| if wide == 2 && v[n * wide + 1] != 0.0 { f64::NAN } else { v[n * wide] + more };
+        let mut bad = [0; 2];
+        for n in 0..places {
+            let (v, c) = (value(full, n), value(card, n) as f32 as f64);
+            if v.is_nan() && c.is_nan() {
+                continue;
+            }
+            let [right, left, over, under] = [1, 2, 3, 4].map(|d| value(full, n + d * places));
+            // for a pixel
+            let slope = (right - left).hypot(over - under);
+            let slope = if slope.is_nan() { 0.0 } else { slope };
+            if v.is_nan() || !c.is_finite() {
+                // empty either way: nothing is filled where a number is too large for the card and on the wrong side
+                let there = if v.is_nan() { c } else { v };
+                // too large for the card, but on the side where it is, and so are the pixels around it
+                if c.is_infinite() && [v, right, left, over, under].iter().all(|x| x.signum() == c.signum() && !x.is_nan()) { continue }
+                let outside = |x: f64| below.is_some_and(|below| if below { x > 0.0 } else { x < 0.0 });
+                let empty = outside(there) && (there.abs() > 40.0 * slope || [right, left, over, under].iter().all(|x| x.is_nan() || outside(*x)));
+                bad.iter_mut().for_each(|b| *b += !empty as usize);
+                continue;
+            }
+            // Within this pixel the value goes up and down by as much as it is away from the border, as at the edge of a fractal: there is no border
+            // that could be in the wrong place.
+            let (across, along) = ((right + left - 2.0 * v).abs(), (over + under - 2.0 * v).abs());
+            let jumps = (right - v).abs() + (left - v).abs() + (over - v).abs() + (under - v).abs();
+            if !jumps.is_finite() || across + along > 0.5 * slope && v.abs() <= 2.0 * jumps {
+                continue;
+            }
+            // the card's own functions are a little worse than rounding
+            let off = (c - v).abs() * 3.0;
+            for (b, most) in bad.iter_mut().zip(OFF) {
+                // nothing changes here: only the wrong side would be wrong
+                *b += (off > most * slope && v.abs() <= off + 40.0 * slope) as usize;
+            }
         }
-        let [right, left, over, under] = [1, 2, 3, 4].map(|d| value(&full, n + d * places));
-        // for a pixel
-        let slope = (right - left).hypot(over - under);
-        let slope = if slope.is_nan() { 0.0 } else { slope };
-        if v.is_nan() || !c.is_finite() {
-            // empty either way: nothing is filled where a number is too large for the card and on the wrong side
-            let there = if v.is_nan() { c } else { v };
-            // too large for the card, but on the side where it is, and so are the pixels around it
-            if c.is_infinite() && [v, right, left, over, under].iter().all(|x| x.signum() == c.signum() && !x.is_nan()) { continue }
-            let outside = |x: f64| below.is_some_and(|below| if below { x > 0.0 } else { x < 0.0 });
-            let empty = outside(there) && (there.abs() > 40.0 * slope || [right, left, over, under].iter().all(|x| x.is_nan() || outside(*x)));
-            bad.iter_mut().for_each(|b| *b += !empty as usize);
-            continue;
-        }
-        // Within this pixel the value goes up and down by as much as it is away from the border, as at the edge of a fractal: there is no border
-        // that could be in the wrong place.
-        let (across, along) = ((right + left - 2.0 * v).abs(), (over + under - 2.0 * v).abs());
-        let jumps = (right - v).abs() + (left - v).abs() + (over - v).abs() + (under - v).abs();
-        if !jumps.is_finite() || across + along > 0.5 * slope && v.abs() <= 2.0 * jumps {
-            continue;
-        }
-        // the card's own functions are a little worse than rounding
-        let off = (c - v).abs() * 3.0;
-        for (b, most) in bad.iter_mut().zip(OFF) {
-            // nothing changes here: only the wrong side would be wrong
-            *b += (off > most * slope && v.abs() <= off + 40.0 * slope) as usize;
-        }
+        // one of a few says little
+        let share = bad.map(|b| if places < 100 { b.saturating_sub(1) } else { b } as f64 / places as f64);
+        [if fine[0] { share[0] } else { 1.0 }, share[1]]
     }
-    // one of a few says little
-    let share = bad.map(|b| if places < 100 { b.saturating_sub(1) } else { b } as f64 / places as f64);
-    [if fine[0] { share[0] } else { 1.0 }, share[1]]
 }
 /// places on so much paper, spread evenly and never in rows
 pub fn spread(n: usize, size: [f64; 2]) -> Vec<[f64; 2]> {
@@ -416,6 +468,27 @@ mod tests {
             let s = of(l);
             assert!(!s.shares, "{l:?}: {}", s.text);
         }
+    }
+    /// a point that is outside after three rounds of a fractal needs no more of them
+    #[test]
+    fn what_is_certain_is_left() {
+        let g = "g(u,v,n)=\\{u^2+v^2>4:n,n=0:0,g(u^2-v^2+x,2uv+y,n-1)\\}";
+        for (l, ways) in [(&[g, "g(0,0,30)>[1...19]"][..], 30), (&[g, "g(0,0,30)+5x>3.25+y"], 30), (&["\\{x<1:1,x<2:3,x<3:2.5,x<4:7,8\\}>y"], 4)] {
+            let f = layers(l, [-2.0, 2.0, -1.0, 1.0], 4).0.flat;
+            let row = f.leaves().unwrap_or_else(|| panic!("{l:?}: {:?}", f.ops));
+            assert!((ways - 1..=ways).contains(&row.ways.len()), "{l:?}: {row:?}");
+            let s = source(&f).unwrap();
+            crate::areas::check(&s.text);
+            assert_eq!(s.text.matches("break;").count(), row.ways.len() + 1, "{}", s.text);
+            // a circle is left at once, its middle never
+            if ways == 30 {
+                let p = Plan::new(f.clone());
+                let of = |x: f64| p.work(&[&[x; 16], &[0.1; 16], &[0.0; 16]], 1e9);
+                assert!(of(1.9) * 5.0 < f.work() && of(-0.2) > f.work() * 0.8, "{} {} {}", of(1.9), of(-0.2), f.work());
+            }
+            assert!(crate::reader::steps(&f).is_some(), "{l:?} {row:?} {:?}", f.outs);
+        }
+        assert_eq!(layers(&["\\{x<1:1,x<2:3,8\\}>y"], [-2.0, 2.0, -1.0, 1.0], 1).0.flat.leaves(), None);
     }
     #[test]
     fn places_in_a_row_are_those_of_the_grid() {

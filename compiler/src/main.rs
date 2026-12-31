@@ -268,5 +268,14 @@ fn import(from: &str, folder: &str, draft: bool) -> Done {
         }
     }
     made.said.iter().for_each(|m| say(m));
-    if made.wrong == 0 { Ok(()) } else { Err(End::Code(made.wrong)) }
+    if made.wrong != 0 {
+        return Err(End::Code(made.wrong));
+    }
+    // it works without the types, too
+    if let Ok(typed) = types_into(&folder, "") {
+        for (name, text, _) in typed {
+            write(&folder.0.join(&*name), text)?;
+        }
+    }
+    Ok(())
 }

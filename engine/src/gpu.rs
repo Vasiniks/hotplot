@@ -38,7 +38,7 @@ pub struct Gpu {
     #[cfg(target_arch = "wasm32")]
     told_when_done: bool,
     #[cfg(target_arch = "wasm32")]
-    asked: Option<(std::sync::Arc<std::sync::OnceLock<f64>>, f64)>,
+    asked: Option<(std::sync::Arc<std::sync::OnceLock<f64>>, f64, bool)>,
     #[cfg(target_arch = "wasm32")]
     clock: Option<Clock>,
     /// milliseconds until a page hears that the card is done, at the least
@@ -236,6 +236,9 @@ impl Gpu {
         let fine = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Float);
         let finer = if fine.allowed_usages.contains(wgpu::TextureUsages::RENDER_ATTACHMENT) && fine.flags.contains(wgpu::TextureFormatFeatureFlags::BLENDABLE) { wgpu::TextureFormat::Rgba16Float } else { format };
         let areas = crate::areas::Slots::new(crate::areas::Programs::new(&device, format, finer, SAMPLES));
+        // it takes the browser's driver a while, and the first area would wait for it
+        #[cfg(target_arch = "wasm32")]
+        areas.programs.begin(adapter.get_info().backend != wgpu::Backend::Gl);
         let mut g = Gpu {
             #[cfg(not(target_arch = "wasm32"))]
             sent: None,
@@ -402,9 +405,9 @@ impl Gpu {
             // the answer of a card that did nothing takes some milliseconds too: the shortest way there and back so far
             self.trip = self.trip.min(ms);
             let ms = match &self.clock { Some(c) => c.read(&self.queue), None => Some((ms - self.trip).max(0.1)) };
-            let did = self.asked.take().unwrap().1;
+            let (_, did, read) = self.asked.take().unwrap();
             if let Some(ms) = ms {
-                self.areas.programs.took(did, ms);
+                self.areas.programs.took(did, ms, read);
             }
         }
         let mut e = self.device.create_command_encoder(&Default::default());
@@ -508,7 +511,7 @@ impl Gpu {
             let took = std::sync::Arc::new(std::sync::OnceLock::new());
             // one at a time: those behind it would wait for it too
             if self.asked.is_none() {
-                self.asked = Some((took.clone(), did));
+                self.asked = Some((took.clone(), did, self.areas.programs.reading.load(std::sync::atomic::Ordering::Relaxed)));
                 let done = move || { let _ = took.set(start.elapsed().as_secs_f64() * 1e3); };
                 match &self.clock {
                     Some(c) => c.back.map_async(wgpu::MapMode::Read, .., move |_| done()),
@@ -525,7 +528,7 @@ impl Gpu {
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((start, did)) = self.sent.take() {
-            self.areas.programs.took(did, start.elapsed().as_secs_f64() * 1e3);
+            self.areas.programs.took(did, start.elapsed().as_secs_f64() * 1e3, self.areas.programs.reading.load(std::sync::atomic::Ordering::Relaxed));
         }
     }
 
