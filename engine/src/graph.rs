@@ -255,6 +255,10 @@ pub struct Graph {
     pub waits: Option<crate::run::Waits>,
     pub climbed: Option<crate::climb::Climbed>,
     pub rising: Option<Box<crate::abreast::Rising>>,
+    /// Until when a value may be worked out (`fresh_until`), what was stopped then (and what was done before it, for the same value), and that it was: the value that is worked out now will be wrong.
+    pub until: Option<web_time::Instant>,
+    pub halted: Vec<crate::abreast::Halted>,
+    pub halt: bool,
     pub known: HashMap<(u32, Vec<u64>), Val, crate::run::Quick>,
     /// room for such a key, used again and again
     pub key: Vec<u64>,
@@ -310,7 +314,7 @@ impl Graph {
             draw_places: vec![], writing: String::new(), own: vec![], functions: HashSet::new(), lost: HashSet::new(), defined: HashSet::new(), twice: HashSet::new(), columns: HashSet::new(), own_cells: HashMap::new(), fits: HashMap::new(), recursive: HashSet::new(), started: HashSet::new(), starts: vec![], kinds_changed: 0, said: vec![], ticker: None, min_step: None, dt: 0, index: 1, role: Role::Plain, graph: json["graph"].clone(), options: Json::Null, degrees: json["graph"]["degreeMode"] == true && json["graph"]["complex"] != true, viewport,
             size, shown: vec![], kept: HashMap::new(), slowly: HashMap::new(), close: None, near_enough: vec![], within: None, large: HashSet::new(), moving: false, live: false, tasks: HashMap::new(), busy: HashSet::new(), drawn: HashMap::new(), more: 0.0,
             number: NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed), now: 1, count: 0, reader: 0, reading: vec![], failed: None, slots: Vec::with_capacity(1 << 14), base: 0, ix: 0, trail: vec![], trail_from: 0, event: 0, plain: false, seed: json["randomSeed"].as_str().unwrap_or("").into(), by_params: json["includeFunctionParametersInRandomSeed"] == true, draws: 0,
-            depth: 0, too_deep: false, too_long: false, step: crate::run::STEP, around: 0, waits: None, climbed: None, rising: None, known: HashMap::default(), key: vec![], side: 0, known_for: 0, known_size: 0, shares: HashMap::default(),
+            depth: 0, too_deep: false, too_long: false, step: crate::run::STEP, around: 0, waits: None, climbed: None, rising: None, until: None, halted: vec![], halt: false, known: HashMap::default(), key: vec![], side: 0, known_for: 0, known_size: 0, shares: HashMap::default(),
             acting: false, drawn_slots: vec![], watch: false, slow: 0.0, compiling: 0.0, inside: 0 };
         for (w, v) in [(DT, f64::NAN), (INDEX, f64::NAN), ("\\width", size.0), ("\\height", size.1)] {
             let n = g.names.id(w);

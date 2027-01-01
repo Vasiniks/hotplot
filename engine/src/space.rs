@@ -103,6 +103,13 @@ struct Round {
     open: Option<(u64, [f64; 6], usize, usize, Vec<(u64, Arc<Body>)>)>,
     /// when one was overtaken by new values
     hurried: Option<Instant>,
+    /// milliseconds the open round has taken so far, and the last whole one, and when that was through
+    spent: f64,
+    cost: f64,
+    through: Option<Instant>,
+    /// until when a value may be worked out, and that one wasn't done by then
+    until: Option<Instant>,
+    stopped: bool,
 }
 struct Finer {
     functions: Functions,
@@ -329,6 +336,15 @@ impl Graph {
             return None;
         }
         let known = self.space.as_mut()?.known.remove(&i);
+        if let (Some(until), Some(k)) = (self.space.as_ref()?.round.until, &known) {
+            // what it reads has to be there first
+            if k.used.iter().any(|&d| (d as usize) < self.defs.len() && !self.fresh_until(d, until)) {
+                let s = self.space.as_mut()?;
+                s.round.stopped = true;
+                s.known.insert(i, known?);
+                return None;
+            }
+        }
         if let Some(mut k) = known.filter(|k| k.view == self.space.as_ref().unwrap().view && k.json == looks(&self.items[i].json)) {
             if !self.changed(&k.used, k.built) {
                 self.finer(i, &mut k);
@@ -339,7 +355,9 @@ impl Graph {
         }
         let mut used = vec![];
         self.space.as_mut()?.coarse = false;
-        let body = Arc::new(self.make_body(i, &mut used).unwrap_or_default());
+        let body = self.make_body(i, &mut used).unwrap_or_default();
+        if self.space.as_ref()?.round.stopped { return None }
+        let body = Arc::new(body);
         let finer = if self.space.as_ref()?.coarse { self.functions_in_space(i, &mut used).map(|f| Finer { nets: (0..f.many).map(|_| Net::new(FINE)).collect(), functions: f }) } else { None };
         used.sort_unstable();
         used.dedup();
@@ -352,7 +370,8 @@ impl Graph {
 
     /// What all items put into the box, for a window: after so many milliseconds the rest is left to the next picture, so that the page never stands still
     /// for all of them together. Until the round is through the box shows what it had before, or in a new graph what is there already. True: something is left.
-    /// Values that change meanwhile (a slider that plays) would begin it again and again: then, and for a while after, everything is done at once.
+    /// Values that change meanwhile (a slider that plays) would begin it again and again: then, and for a while after, everything is done at once, or if that
+    /// takes very long, now and then.
     pub fn bodies(&mut self, most: f64) -> (Vec<(u64, Arc<Body>)>, bool) {
         let (start, now, n) = (Instant::now(), self.now, self.items.len());
         let Some(s) = &mut self.space else { return (vec![], false) };
@@ -360,22 +379,32 @@ impl Graph {
         let (mut at, mut out, mut whole) = (0, vec![], s.round.hurried.is_some_and(|t| t.elapsed().as_millis() < 300));
         match s.round.open.take() {
             Some((was, box_, many, next, done)) if (was, box_, many) == (now, view, n) => (at, out) = (next, done),
-            Some(_) => (whole, s.round.hurried) = (true, Some(start)),
-            None => {}
+            Some(_) => {
+                let (cost, rest) = (s.round.cost.max(s.round.spent), s.round.through.map_or(f64::MAX, |t| t.elapsed().as_secs_f64() * 1e3));
+                s.round.spent = 0.0;
+                if cost < 300.0 || rest > 4.0 * cost { (whole, s.round.hurried) = (true, Some(start)) } else { s.round.hurried = None; whole = false }
+            }
+            None => s.round.spent = 0.0,
         }
         // (shapes for another box can't be shown in this one)
         whole |= s.round.last.as_ref().is_some_and(|l| l.0 != view);
+        let until = start + std::time::Duration::from_secs_f64(most.min(1e6) / 1e3);
+        self.space.as_mut().unwrap().round.until = (!whole).then_some(until);
         while at < n {
-            out.extend(self.body(at));
-            at += 1;
-            if !whole && at < n && start.elapsed().as_secs_f64() * 1e3 > most {
+            let one = self.body(at);
+            let stopped = std::mem::take(&mut self.space.as_mut().unwrap().round.stopped);
+            out.extend(one);
+            at += !stopped as usize;
+            if stopped || !whole && at < n && start.elapsed().as_secs_f64() * 1e3 > most {
                 let round = &mut self.space.as_mut().unwrap().round;
+                (round.until, round.spent) = (None, round.spent + start.elapsed().as_secs_f64() * 1e3);
                 let shown = round.last.as_ref().map_or_else(|| out.clone(), |l| l.1.clone());
                 round.open = Some((now, view, n, at, out));
                 return (shown, true);
             }
         }
         let round = &mut self.space.as_mut().unwrap().round;
+        (round.until, round.cost, round.through) = (None, round.spent + start.elapsed().as_secs_f64() * 1e3, Some(Instant::now()));
         if whole && start.elapsed().as_secs_f64() * 1e3 > most && round.hurried.is_some() { round.hurried = Some(Instant::now()) }
         round.last = Some((view, out.clone()));
         (out, false)
@@ -452,7 +481,15 @@ impl Graph {
         if !matches!(ty.element(), Ty::Point | Ty::Segment | Ty::Thing(Thing::Vector | Thing::Space | Thing::Stick | Thing::Arrow | Thing::Triangle | Thing::Globe)) {
             return None;
         }
-        self.fresh(d);
+        let until = self.space.as_ref()?.round.until;
+        match until {
+            Some(until) if !self.fresh_until(d, until) => {
+                self.space.as_mut()?.round.stopped = true;
+                return None;
+            }
+            Some(_) => {}
+            None => self.fresh(d),
+        }
         if self.defs[d as usize].failed.is_some() || self.defs[d as usize].error.is_some() {
             return None;
         }

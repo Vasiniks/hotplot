@@ -117,7 +117,7 @@ struct OnCard {
     sheet: Option<Shape>,
     spots: Option<wgpu::Buffer>,
     // small ones, and those whose corners would be seen
-    balls: [Vec<(wgpu::Buffer, u32)>; 2],
+    balls: [Vec<(wgpu::Buffer, u32)>; 4],
     rods: Vec<(wgpu::Buffer, u32)>,
     paint: Option<Painted>,
 }
@@ -141,6 +141,23 @@ impl Painted {
 }
 /// a ball that is larger than this (in halves of the box) is made of more triangles
 const LARGE: f32 = 0.1;
+/// ... and where there are many, those up to a few pixels of fewer, and those up to the whole box of not quite as many: thousands of them would be a hundred
+/// million triangles, and nobody could see them
+const TINY: f32 = 0.012;
+const BOX: f32 = 1.25;
+/// balls of so many parts each
+const ROUNDS: [u32; 4] = [ROUND / 2, ROUND, 2 * ROUND, 4 * ROUND];
+fn by_size(all: &[Ball]) -> [Vec<Ball>; 4] {
+    let size = |b: &Ball| b.size.iter().fold(0.0f32, |a, s| a.max(*s));
+    let large = all.iter().filter(|b| size(b) > LARGE).count();
+    let (few, many) = (large <= 64, all.len() - large > 2000);
+    let mut y = [const { vec![] }; 4];
+    for b in all {
+        let s = size(b);
+        y[if s > LARGE { if few || s > BOX { 3 } else { 2 } } else if many && s <= TINY { 0 } else { 1 }].push(*b);
+    }
+    y
+}
 /// as many as one buffer may hold
 fn portions<T: Pod>(card: &mut Card, all: &[T]) -> Vec<(wgpu::Buffer, u32)> {
     let most = (card.device.limits().max_buffer_size.min(1 << 28) as usize / size_of::<T>()).max(1);
@@ -200,7 +217,7 @@ pub struct Solids {
     /// a colour, words, the grid
     page: [wgpu::RenderPipeline; 3],
     laid: wgpu::RenderPipeline,
-    unit_balls: [Shape; 2],
+    unit_balls: [Shape; 4],
     first: wgpu::BindGroupLayout,
     numbers: wgpu::BindGroupLayout,
     tinted: std::collections::HashMap<String, Arc<Tinted>>,
@@ -407,7 +424,7 @@ impl Solids {
         let round = |n: u32| { let (p, t) = unit_ball(n); shape(device, &p, &t) };
         let (q, u) = unit_rod();
         let white = crate::gpu::Gpu::texture(device, queue, &pictures, &how, &Picture { width: 1, height: 1, pixels: vec![255; 4] }, false);
-        Solids { sheet, ball, rod, page, laid, unit_balls: [round(ROUND), round(4 * ROUND)], first, numbers, tinted: Default::default(), waits: vec![], unit_rod: shape(device, &q, &u), spare: Spare::default(), eye: (b, group), pictures, how, format, samples, bodies: Default::default(), written: vec![], canvas: None, white }
+        Solids { sheet, ball, rod, page, laid, unit_balls: ROUNDS.map(round), first, numbers, tinted: Default::default(), waits: vec![], unit_rod: shape(device, &q, &u), spare: Spare::default(), eye: (b, group), pictures, how, format, samples, bodies: Default::default(), written: vec![], canvas: None, white }
     }
 
     /// Draw the box into a picture of its own.
@@ -421,12 +438,11 @@ impl Solids {
         for (id, b) in &s.bodies {
             if self.bodies.contains_key(id) { continue }
             let paint = b.paint.as_ref().and_then(|p| self.painted(device, queue, p, [!b.triangles.is_empty(), !b.balls.is_empty()]));
-            let (large, small): (Vec<Ball>, Vec<Ball>) = b.balls.iter().partition(|b| b.size.iter().any(|s| *s > LARGE));
             let mut card = Card { device, queue, spare: &mut self.spare };
             self.bodies.insert(*id, OnCard {
                 sheet: (!b.triangles.is_empty()).then(|| card.shape(&b.corners, &b.triangles)),
                 spots: (!b.spots.is_empty()).then(|| card.buffer(bytemuck::cast_slice(&b.spots), wgpu::BufferUsages::VERTEX)),
-                balls: [portions(&mut card, &small), portions(&mut card, &large)],
+                balls: by_size(&b.balls).map(|l| portions(&mut card, &l)),
                 rods: portions(&mut card, &b.rods),
                 paint,
             });

@@ -224,6 +224,15 @@ enum Held {
 impl Graph {
     // ---------------------------------------------------------------- definitions
 
+    /// `fresh`, but what takes long is left off when the time is over, to go on from there the next time. False: it isn't done, and d has its earlier value.
+    pub fn fresh_until(&mut self, d: u32, until: web_time::Instant) -> bool {
+        self.until = Some(until);
+        self.fresh(d);
+        self.until = None;
+        let stopped = std::mem::take(&mut self.halt);
+        if !stopped { self.halted.clear() }
+        !stopped
+    }
     /// bring definition d up to date
     pub fn fresh(&mut self, d: u32) {
         let k = d as usize;
@@ -234,6 +243,13 @@ impl Graph {
             self.defs[k].checked = self.now;
             return;
         }
+        // (only the value that was asked for, not one that it reads)
+        let halts = (self.until.take(), std::mem::take(&mut self.halt));
+        self.renew_value(d, halts.0);
+        (self.until, self.halt) = (halts.0, self.halt || halts.1);
+    }
+    fn renew_value(&mut self, d: u32, until: Option<web_time::Instant>) {
+        let k = d as usize;
         self.ready(d);
         if !matches!(self.defs[k].val, Val::None) {
             let since = self.defs[k].checked;
@@ -263,7 +279,9 @@ impl Graph {
         let calls = (std::mem::take(&mut self.depth), std::mem::take(&mut self.too_deep), std::mem::take(&mut self.around), self.waits.take());
         self.reader = self.count;
         let start = self.watch.then(|| (web_time::Instant::now(), std::mem::take(&mut self.inside)));
+        self.until = until;
         let v = self.run(&code, &[]);
+        self.until = None;
         let failed = self.failed.take();
         let def = &mut self.defs[k];
         if let Some((s, before)) = start {
@@ -272,15 +290,19 @@ impl Graph {
             def.runs += 1;
             self.inside = before + all;
         }
-        let v = if failed.is_some() { Val::undefined(def.ty) } else { v };
-        if def.val != v || def.failed != failed {
-            def.val = v;
-            def.failed = failed;
-            def.changed = self.now;
+        if self.halt {
+            self.reading.truncate(before.2);
+        } else {
+            let v = if failed.is_some() { Val::undefined(def.ty) } else { v };
+            if def.val != v || def.failed != failed {
+                def.val = v;
+                def.failed = failed;
+                def.changed = self.now;
+            }
+            def.checked = self.now;
+            def.reads.clear();
+            def.reads.extend(self.reading.drain(before.2..));
         }
-        def.checked = self.now;
-        def.reads.clear();
-        def.reads.extend(self.reading.drain(before.2..));
         self.go_out(before.3);
         (self.reader, self.failed, self.acting, self.plain) = (before.0, before.1, before.4, before.5);
         (self.depth, self.too_deep, self.around, self.waits) = calls;

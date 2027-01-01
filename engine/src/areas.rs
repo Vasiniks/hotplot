@@ -373,8 +373,10 @@ impl Part {
     pub fn new(away: [f64; 2], size: (f64, f64), more: i32) -> Part {
         Part { from: away.map(|x| (x + 1e-6).floor() as i32 - AROUND - more), cells: [size.0, size.1].map(|s| s.ceil() as i32 + 2 * (AROUND + more) + 2) }
     }
-    pub fn holds(&self, away: [f64; 2], size: (f64, f64)) -> bool {
-        (0..2).all(|k| { let o = away[k] - self.from[k] as f64; o >= AROUND as f64 - 1e-6 && o + [size.0, size.1][k] + AROUND as f64 <= self.cells[k] as f64 - 1.0 })
+    /// `spare`: so much around it has to be there too
+    pub fn holds(&self, away: [f64; 2], size: (f64, f64), spare: f64) -> bool {
+        let around = AROUND as f64 + spare;
+        (0..2).all(|k| { let o = away[k] - self.from[k] as f64; o >= around - 1e-6 && o + [size.0, size.1][k] + around <= self.cells[k] as f64 - 1.0 })
     }
 }
 /// what the card reads for all elements that are made in one way: where the corners are, and the numbers of the formula
@@ -494,10 +496,10 @@ impl Area {
     pub fn same(&self, o: &Area) -> bool {
         self.id == o.id && self.as_before(o) && (self.offset, self.width, self.dash, self.sight, self.fill, self.line) == (o.offset, o.width, o.dash, o.sight, o.fill, o.line)
     }
-    /// the same on the same grid, but maybe worked out for another part of it
-    fn like(&self, o: &Area) -> bool {
+    /// the same on the same grid, but maybe worked out for another part of it. `dashes`: they have to begin in the same places too
+    fn like(&self, o: &Area, dashes: bool) -> bool {
         self.id == o.id && self.grid == o.grid && Arc::ptr_eq(&self.program, &o.program) && self.element == o.element && self.turn == o.turn && self.looks() == o.looks()
-            && (!self.dashed() || self.begin == o.begin) && (Arc::ptr_eq(&self.numbers, &o.numbers) || self.same_formula(o))
+            && (!dashes || !self.dashed() || self.begin == o.begin) && (Arc::ptr_eq(&self.numbers, &o.numbers) || self.same_formula(o))
     }
     /// the same for a picture with fewer pixels, its lines without dashes
     fn coarser(&self, every: i32) -> Area {
@@ -596,8 +598,8 @@ impl Image {
         [ends[0][0], ends[1][0], ends[0][1].max(ends[0][0]), ends[1][1].max(ends[1][0])]
     }
     /// it shows these areas as they have to be, moved by whole pixels at most
-    fn shows(&self, areas: &[Arc<Area>], scale: f32, inverted: bool, seen: [f32; 2]) -> bool {
-        self.scale == scale && self.inverted == inverted && self.areas.len() == areas.len() && self.areas.iter().zip(areas).all(|(a, b)| a.like(b))
+    fn shows(&self, areas: &[Arc<Area>], scale: f32, inverted: bool, seen: [f32; 2], dashes: bool) -> bool {
+        self.scale == scale && self.inverted == inverted && self.areas.len() == areas.len() && self.areas.iter().zip(areas).all(|(a, b)| a.like(b, dashes))
             && self.place(&areas[0], scale).is_some_and(|p| (0..2).all(|k| (p.from[k] - p.from[k].round()).abs() < 0.01 && p.from[k].round() >= 0.0 && p.from[k].round() + seen[k] as f64 <= self.size[k] as f64))
     }
 }
@@ -849,11 +851,13 @@ impl Slots {
             }
         }
         for (s, run) in stacks.iter_mut().zip(runs) {
-            let whole = |i: &Image| i.shows(run, scale, inverted, seen);
+            let whole = |i: &Image| i.shows(run, scale, inverted, seen, true);
+            // (its dashes may begin elsewhere: when nothing moves anymore that is no reason for another one, which would be seen as a jump)
+            let good = !self.at_once && s.front.as_ref().is_some_and(|i| i.shows(run, scale, inverted, seen, false));
             // nothing has moved: a coarse one from the last picture will do
             let stands = s.last.len() == run.len() && s.last.iter().zip(run).all(|(a, b)| a.same(b));
             s.rough = s.rough.take().filter(|r| stands && r.scale == scale && r.inverted == inverted && COARSE.iter().any(|c| r.size == Slots::coarse_size(seen, *c)));
-            if s.front.as_ref().is_some_and(whole) {
+            if s.front.as_ref().is_some_and(whole) || good && still {
                 s.work = None;
             } else {
                 // nothing moves anymore, or something else is wanted at once: what was begun for another view isn't waited for
@@ -891,12 +895,12 @@ impl Slots {
                     let new = s.work.take().unwrap().to;
                     s.spare = s.front.replace(new).map(|i| (i.size, i.view));
                 }
-                self.behind |= !s.front.as_ref().is_some_and(whole);
+                self.behind |= !good && !s.front.as_ref().is_some_and(whole);
             }
             s.last = run.clone();
             s.show.clear();
             let (wide, high) = (seen[0] as u32, seen[1] as u32);
-            let front = s.front.as_ref().and_then(|i| i.place(&run[0], scale).map(|p| (i, i.covers(&p, seen), i.shows(run, scale, inverted, seen), p)));
+            let front = s.front.as_ref().and_then(|i| i.place(&run[0], scale).map(|p| (i, i.covers(&p, seen), i.shows(run, scale, inverted, seen, false), p)));
             let all = front.as_ref().is_some_and(|(_, c, whole, _)| *whole || *c == [0, 0, wide, high]);
             let mut show = |desk: &mut Desk, i: &Image, p: &Place, within| {
                 let exact = p.by == [1.0; 2] && p.from.iter().all(|f| (f - f.round()).abs() < 0.01);

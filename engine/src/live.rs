@@ -28,6 +28,8 @@ const PATIENCE: Duration = Duration::from_millis(120);
 pub const STILL: Duration = Duration::from_millis(100);
 /// ... and long enough for the processor to begin where the card's numbers aren't good enough: nobody should see that for long
 const RESTS: Duration = Duration::from_millis(15);
+/// (while it moves a new one is begun when half of what is there beyond the edges is used up)
+const ALL_OF_IT: f64 = 1.9;
 
 pub struct Job {
     card: Option<wgpu::Device>,
@@ -167,7 +169,7 @@ impl Default for Card {
 impl Item {
     /// what is there was made for a paper that moves, and doesn't reach over the one that is seen now
     fn coarse(&self) -> bool {
-        self.made.as_ref().is_some_and(|m| m.more > 0.0 && !self.at.as_ref().is_some_and(|a| m.holds(&a.0, self.scale)))
+        self.made.as_ref().is_some_and(|m| m.more > 0.0 && !self.at.as_ref().is_some_and(|a| m.holds(&a.0, self.scale * ALL_OF_IT)))
     }
     /// the last picture isn't what it should be
     pub fn behind(&self) -> bool {
@@ -290,6 +292,11 @@ impl Item {
     }
     fn take_back(&mut self, g: &mut Graph, i: usize, mut j: Box<Job>) {
         g.busy.remove(&i);
+        // The paper has come to rest, and what is shown reaches everywhere: the new one would only have its dashes elsewhere, and come late.
+        if self.rests() && !j.on_card && !self.coarse() && self.made.as_ref().is_some_and(|m| m.more > 0.0 && !m.old && m.style == j.style && m.holds(&self.at.as_ref().unwrap().0, self.scale * ALL_OF_IT) && !g.changed(&m.used, m.built)) {
+            self.took = Some(j.took);
+            return;
+        }
         g.large.remove(&i);
         let kept = j.kept.take();
         self.large = (j.over && j.on_card).then_some(j.view);
@@ -306,6 +313,10 @@ impl Item {
         self.took = Some(j.took);
         self.made = Some(Made { mesh: j.mesh, style: j.style, view: j.view, more: j.more, built: j.built, used, old: false });
         crate::crew::away(old);
+    }
+    /// the paper hasn't moved for some pictures
+    fn rests(&self) -> bool {
+        self.at.as_ref().is_some_and(|a| a.1.elapsed() >= RESTS)
     }
     fn ask(&mut self, g: &mut Graph, i: usize, left: &mut f64) {
         let Some(mut j) = self.asking.take() else { return };
@@ -470,7 +481,7 @@ impl Item {
             self.ask(g, i, left);
         }
         let moving = self.at.as_ref().unwrap().1.elapsed() < STILL;
-        let enough = (moving || self.made.as_ref().is_some_and(|m| m.more > 0.0)) && !g.items[i].hidden && g.items[i].curve.is_some() && self.made.as_ref().is_some_and(|m| !m.old && m.holds(&view, view.width / g.size.0) && !g.changed(&m.used, m.built) && m.style.as_ref().is_some_and(|s| style(g, s.each.len()).as_ref() == Some(s)));
+        let enough = (moving || self.made.as_ref().is_some_and(|m| m.more > 0.0)) && !g.items[i].hidden && g.items[i].curve.is_some() && self.made.as_ref().is_some_and(|m| !m.old && m.holds(&view, view.width / g.size.0 * if self.rests() { ALL_OF_IT } else { 1.0 }) && !g.changed(&m.used, m.built) && m.style.as_ref().is_some_and(|s| style(g, s.each.len()).as_ref() == Some(s)));
         if self.running.is_none() && self.asking.is_none() && !enough {
             let rough = self.coarse() && self.at.as_ref().unwrap().1.elapsed() >= STILL;
             if rough {

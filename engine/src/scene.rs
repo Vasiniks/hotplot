@@ -481,8 +481,9 @@ impl Scene {
     fn solid(&mut self, g: &mut Graph) -> crate::solid::Solid {
         // (while it turns most of a picture's time is for the turning)
         let s = g.space.as_mut().unwrap();
-        s.left = if s.grab.is_some() || s.speed != 0.0 { 8.0 } else { 13.0 };
-        let (bodies, waits) = if self.live { g.bodies(16.0) } else { ((0..g.items.len()).filter_map(|i| g.body(i)).collect(), false) };
+        let moves = s.grab.is_some() || s.speed != 0.0;
+        s.left = if moves { 8.0 } else { 13.0 };
+        let (bodies, waits) = if self.live { g.bodies(if moves { 10.0 } else { 30.0 }) } else { ((0..g.items.len()).filter_map(|i| g.body(i)).collect(), false) };
         let mut out = crate::solid::Solid { bodies, ..Default::default() };
         self.coarse = waits || g.coarse();
         let space = g.space.as_ref().unwrap();
@@ -1180,7 +1181,8 @@ impl Scene {
         });
         let part = match card.part {
             // (it stays when the paper stops: made anew its dashes would begin elsewhere)
-            Some(p) if card.wide && p.holds(away, g.size) => p,
+            // (while it moves a new one is begun before the edge of this one comes into sight)
+            Some(p) if card.wide && p.holds(away, g.size, if card.loose { MORE / 2.0 } else { 0.0 }) => p,
             _ => { card.sights.clear(); card.wide = card.loose; Part::new(away, g.size, if card.loose { MORE as i32 } else { 0 }) }
         };
         card.part = Some(part);

@@ -172,6 +172,12 @@ impl Cols {
     fn undefined(ty: Ty) -> Cols {
         match ty { Ty::Point => Cols::Point(NO_POINT.map(Col::One)), SPACE => Cols::Space([NAN; 3].map(Col::One)), _ => Cols::Num(Col::One(NAN)) }
     }
+    /// the same numbers to the last bit
+    fn same(&self, o: &Cols) -> bool {
+        let (a, b) = match (self, o) { (Cols::Num(_), Cols::Num(_)) | (Cols::Point(_), Cols::Point(_)) | (Cols::Space(_), Cols::Space(_)) => (self.parts(), o.parts()), _ => return false };
+        let bits = |n: &Num| (n.v().to_bits(), n.is_plain());
+        a.iter().zip(b).all(|x| match x { (Col::One(a), Col::One(b)) => bits(a) == bits(b), (Col::Many(a, _), Col::Many(b, _)) => a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| bits(a) == bits(b)), _ => false })
+    }
     /// its numbers, side by side
     fn parts(&self) -> &[Col] {
         match self { Cols::Num(c) => std::slice::from_ref(c), Cols::Point(p) => p, Cols::Space(p) => p, _ => &[] }
@@ -224,6 +230,19 @@ pub struct Rising {
     code: u32,
     was: Option<Cols>,
     asked: bool,
+}
+/// A function on its way up that was stopped because the time of a picture was over: everything that is needed to go on from there.
+pub struct Halted {
+    now: u64,
+    code: u32,
+    bound: Vec<(u32, Cols)>,
+    begin: f64,
+    n: f64,
+    y: Cols,
+    all: Vec<Vec<Num>>,
+    /// the places by the n they ask for, and how many of them have it
+    order: Vec<usize>,
+    at: usize,
 }
 impl Rising {
     fn last(&mut self, rows: &[usize]) -> Cols {
@@ -574,6 +593,10 @@ impl Graph {
     /// n would take all the steps below it again. What was reached last is kept, and the next list goes on from there. None: f isn't of this kind.
     fn rise(&mut self, k: u32, code: &Rc<Code>, bound: &[(u32, Cols)], many: usize) -> Option<Cols> {
         let place = code.rises? as usize;
+        // (this value isn't wanted anymore: it is worked out again in the next picture)
+        if self.halt {
+            return Some(Cols::undefined(code.tys[code.root as usize]));
+        }
         // (through another one it could ask for something else than the last n)
         if code.nodes.iter().any(|x| matches!(x, Node::Call(j, _) if *j != k && self.codes[*j as usize].again)) {
             return None;
@@ -632,28 +655,44 @@ impl Graph {
             let y = g.cols(&mut Frame { c: code, around: None, rows: &rows, bound, steps: vec![] }, code.root);
             (!g.too_long && !g.rising.as_ref().unwrap().asked).then_some(y)
         };
-        let begun = stood.or_else(|| begins.iter().take(6).find_map(|&b| go(self, b, None).map(|y| (b, b, y))));
-        let done = begun.filter(|b| !self.too_long && ends.1 - b.0 < crate::run::DEEPEST as f64 - 2.0).and_then(|(begin, mut n, mut y)| {
-            let wide = y.parts().len();
-            let mut all = vec![vec![NAN; many]; wide];
+        let want = match &bound[place].1 { Cols::Num(c) => c, _ => unreachable!() };
+        self.halted.retain(|h| h.now == self.now);
+        let halted = self.halted.iter().position(|h| h.code == k && h.bound.len() == bound.len() && h.bound.iter().zip(bound).all(|(a, b)| a.0 == b.0 && a.1.same(&b.1))).map(|i| self.halted.swap_remove(i));
+        let begun = halted.or_else(|| {
+            let (begin, n, y) = stood.or_else(|| begins.iter().take(6).find_map(|&b| go(self, b, None).map(|y| (b, b, y))))?;
             let mut order: Vec<usize> = (0..many).collect();
-            let want = match &bound[place].1 { Cols::Num(c) => c, _ => unreachable!() };
             order.sort_by(|&a, &b| want.at(a).v().total_cmp(&want.at(b).v()));
-            let mut next = order.into_iter().peekable();
+            let all = vec![vec![NAN; many]; y.parts().len()];
+            Some(Halted { now: self.now, code: k, bound: vec![], begin, n, y, all, order, at: 0 })
+        });
+        let done = begun.filter(|b| !self.too_long && ends.1 - b.begin < crate::run::DEEPEST as f64 - 2.0).and_then(|mut h| {
             loop {
-                while let Some(i) = next.next_if(|&i| want.at(i).v() == n) {
-                    for (to, from) in all.iter_mut().zip(y.parts()) { to[i] = from.at(of[i]) }
+                while let Some(&i) = h.order.get(h.at).filter(|&&i| want.at(i).v() == h.n) {
+                    for (to, from) in h.all.iter_mut().zip(h.y.parts()) { to[i] = from.at(of[i]) }
+                    h.at += 1;
                 }
-                if n >= ends.1 { break }
-                n += 1.0;
-                y = go(self, n, Some(y))?;
+                if h.n >= ends.1 { break }
+                h.n += 1.0;
+                h.y = go(self, h.n, Some(h.y))?;
+                if h.n < ends.1 && self.until.is_some_and(|t| web_time::Instant::now() >= t) && self.failed.is_none() && self.draws == outer.3 {
+                    h.bound = bound.to_vec();
+                    // (as if numbers were drawn: nobody remembers what comes of it)
+                    (self.halt, self.draws) = (true, self.draws + 1);
+                    self.halted.push(h);
+                    return None;
+                }
             }
-            Some((begin, n, y, Cols::of_parts(ty, all.into_iter().map(Col::of))))
+            let y = (h.begin, h.n, h.y.clone(), Cols::of_parts(ty, h.all.iter().map(|l| Col::of(l.clone()))));
+            if self.until.is_some() {
+                h.bound = bound.to_vec();
+                self.halted.push(h);
+            }
+            Some(y)
         });
         self.rising = before;
         #[cfg(test)]
         ROSE.set(ROSE.get() + done.is_some() as usize);
-        let fine = self.failed.is_none() && self.draws == outer.3;
+        let fine = self.failed.is_none() && (self.draws == outer.3 || self.halt);
         if let Some((begin, n, y, _)) = done.as_ref().filter(|_| fine) {
             for (i, key) in keys.into_iter().enumerate() {
                 let size = key.len() + 5;
@@ -666,6 +705,9 @@ impl Graph {
         self.tell(&mut s, &new);
         if fine {
             self.shares.insert(k, s);
+        }
+        if self.halt {
+            return Some(Cols::undefined(ty));
         }
         done.map(|d| d.3)
     }
@@ -1056,6 +1098,29 @@ mod tests {
         }
     }
     /// f(n,p) for many n and p goes up from where f begins: the same as going down from each n, also after what it hangs on changed
+    #[test]
+    fn stopped_and_gone_on() {
+        let lines = ["a=0.3", "T=\\left[1...40\\right]", "f\\left(n,x\\right)=f\\left(n-1,x\\right)+a\\sin\\left(f\\left(n-1,x\\right)\\right)", "f\\left(1,x\\right)=x", "q=\\operatorname{total}\\left(f\\left(300,T\\right)\\right)",
+            "A=f\\left(n,x\\right)\\operatorname{for}n=\\left[20,300,170\\right],x=T", "B=\\left[f\\left(200,x\\right)+q+f\\left(90,x+1\\right)\\operatorname{for}x=T\\right]", "C=f\\left(400,a\\right)+q"];
+        let list: Vec<serde_json::Value> = lines.iter().enumerate().map(|(i, l)| json!({ "type": "expression", "id": i.to_string(), "latex": l })).collect();
+        let load = || Graph::load(&json!({ "version": 11, "expressions": { "list": list }, "graph": { "viewport": { "xmin": -10, "xmax": 10, "ymin": -10, "ymax": 10 } } }), (800.0, 600.0)).unwrap();
+        let (mut whole, mut bit) = (load(), load());
+        (whole.step, bit.step) = (150, 150);
+        let bits = |v: &Val| -> Vec<u64> { match v { Val::Num(n) => vec![n.v().to_bits()], v => v.nums().iter().map(|n| n.v().to_bits()).collect() } };
+        let mut stops = 0;
+        for a in [0.3, 0.7, 0.3] {
+            for g in [&mut whole, &mut bit] { let d = g.items[0].def.unwrap(); g.write(vec![(d, Val::Num(num::float(a)))]) }
+            for i in [5, 6, 7, 4] {
+                let d = whole.items[i].def.unwrap();
+                whole.fresh(d);
+                while !bit.fresh_until(d, web_time::Instant::now()) { stops += 1; assert!(stops < 100_000) }
+                let (x, y) = (&whole.defs[d as usize], &bit.defs[d as usize]);
+                assert!(x.failed.is_none() && x.error.is_none() && y.failed.is_none(), "{i} {:?}", x.error);
+                assert!(!bits(&x.val).is_empty() && bits(&x.val) == bits(&y.val), "a={a}, {}", lines[i]);
+            }
+        }
+        assert!(stops > 1000, "{stops}");
+    }
     #[test]
     fn counting_down_goes_up() {
         let names = ["a=0.3", "b=1", "j=0", "T=\\left[1...40\\right]", "Q=\\left(T,1-T,\\sin\\left(T\\right)\\right)", "R=\\left(\\frac{T}{40},0.2\\right)",
