@@ -2,7 +2,7 @@
 use crate::fragile::is_fragile;
 
 /// options that go from here to there: `parametricDomain: 0 to 2pi`
-pub const RANGES: [&str; 3] = ["domain", "parametricDomain", "polarDomain"];
+pub const RANGES: [&str; 7] = ["domain", "parametricDomain", "polarDomain", "parametricDomain3Du", "parametricDomain3Dv", "parametricDomain3Dr", "parametricDomain3Dphi"];
 
 /// the functions of Desmos (sorted, as all of these)
 #[rustfmt::skip]
@@ -18,10 +18,10 @@ pub const BUILTINS: [&str; 110] = [
 ];
 /// functions of Desmos, too, but no reserved words: what a program itself calls so comes first (load.rs, given_back)
 #[rustfmt::skip]
-pub const YIELDS: [&str; 38] = [
+pub const YIELDS: [&str; 39] = [
     "anglebisector", "angles", "arccoth", "arccsch", "arcsech", "chisqdist", "chisqgof", "chisqtest", "columns", "conf", "derivative", "det",
     "directedangles", "discretedist", "dof", "estimate", "geodist", "glider", "lower", "nthroot", "null", "parallel", "perpendicular", "pleft", "pright",
-    "rank", "rows", "rref", "score", "stderr", "supplement", "trace", "transpose", "tscore", "ttest", "upper", "zproptest", "ztest",
+    "rank", "rows", "rref", "score", "sphere", "stderr", "supplement", "trace", "transpose", "tscore", "ttest", "upper", "zproptest", "ztest",
 ];
 /// values Desmos has a word for
 #[rustfmt::skip]

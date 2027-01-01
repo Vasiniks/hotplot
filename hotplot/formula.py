@@ -32,12 +32,12 @@ The tree: tuples whose first entry says what they are.
 """
 import re
 
-from .signs import LETTER, read_greek
+from .signs import IN_GRAPH, read_greek, read_objects
 from .tree import own_theta
 
 TOKEN = re.compile(rf"""
     (?P<space>\s+|\\\ )
-  | (?P<name>[{LETTER}]_\{{[A-Za-z0-9]+\}}|[{LETTER}]_[A-Za-z0-9])
+  | (?P<name>[{IN_GRAPH}]_\{{[A-Za-z0-9]+\}}|[{IN_GRAPH}]_[A-Za-z0-9])
   | (?P<begin>\\begin\{{bmatrix\}}) | (?P<finish>\\end\{{bmatrix\}}) | (?P<row>\\\\) | (?P<root>\\sqrt\[)
   | (?P<open>\\left(?:\(|\[|\\\{{|\|))
   | (?P<close>\\right(?:\)|\]|\\\}}|\|))
@@ -45,7 +45,7 @@ TOKEN = re.compile(rf"""
   | (?P<cmd>\\[a-zA-Z]+)
   | (?P<dots>\.\.\.)
   | (?P<num>\d+\.\d+|\d+\.(?!\.)|\d+|\.\d+)
-  | (?P<letter>[{LETTER}])
+  | (?P<letter>[{IN_GRAPH}])
   | (?P<sign>[-+=<>,:;&.^'{{}}_\]!])
 """, re.X)
 FUNCTIONS = {"max", "min", "sin", "cos", "tan", "arctan", "arcsin", "arccos", "log", "ln", "exp", "csc", "sec",
@@ -597,7 +597,7 @@ SHOW = {
     "with": show_loops,
 }
 
-DEFINE = re.compile(r"(?:\\ |\s)*(NAME)(?:\\left\((OWN(?:,OWN)*)\\right\))?=(?!=)(.*)$".replace("OWN", r"(?:NAME|\\theta\s*)").replace("NAME", rf"[{LETTER}](?:_\{{[A-Za-z0-9]+\}})?"), re.S)
+DEFINE = re.compile(r"(?:\\ |\s)*(NAME)(?:\\left\((OWN(?:,OWN)*)\\right\))?=(?!=)(.*)$".replace("OWN", r"(?:NAME|\\theta\s*)").replace("NAME", rf"[{IN_GRAPH}](?:_\{{[A-Za-z0-9]+\}})?"), re.S)
 THETA = re.compile(r"\\theta(?![A-Za-z])\s*")
 
 
@@ -653,6 +653,7 @@ def same_bones(new, old):
 
 def raw(text):
     """a formula kept as it is, with the names in it marked"""
+    text = read_objects(text)
     parts, at, plain = [], 0, ""
     while at < len(text):
         m = TOKEN.match(text, at)

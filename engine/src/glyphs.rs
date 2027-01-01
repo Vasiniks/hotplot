@@ -40,6 +40,8 @@ pub enum Ink {
     Sign { icon: Icon, size: f32 },
     /// the same, turned by so many degrees to the right
     Turned { icon: Icon, size: f32, by: u16 },
+    /// parts written while the program runs (tokens.rs), in a square so wide; its upper left corner is the place
+    Drawing { which: u16, round: u16, size: f32 },
     /// the same, cut to the coloured circle it stands in
     InCircle { icon: Icon },
     Box { w: f32, h: f32 },
@@ -217,6 +219,7 @@ const SHAPES: u8 = 254;
 pub(crate) const CORNERS: u8 = 253;
 pub(crate) const SHADOWS: u8 = 252;
 const THUMBS: u8 = 251;
+const DRAWINGS: u8 = 250;
 
 type Fonts = Vec<Option<AnyFont>>;
 fn fonts() -> &'static Fonts {
@@ -380,6 +383,8 @@ impl Glyphs {
             boxes::corner(size, key.tall as f32 / 4.0)
         } else if key.font == SHADOWS {
             boxes::shadow(size, key.tall as f32 / 4.0)
+        } else if key.font == DRAWINGS {
+            crate::tokens::drawn(key.glyph, key.tall).and_then(|p| icons::draw_text(&p, size, [(key.part % 4) as f32 / 4.0, (key.part / 4) as f32 / 4.0]))
         } else if key.font == THUMBS {
             self.thumbs.get(key.glyph as usize).and_then(|(w, h, p)| boxes::thumb(*w, *h, p, size, part * 4.0))
         } else {
@@ -469,6 +474,10 @@ impl Glyphs {
                         (px, part) = (px + 1.0, 0);
                     }
                     (Key { font, glyph: glyph.0, size: (size * s * 4.0).round() as u16, part, tall: (tall * 64.0).round() as u16 }, px, my.round())
+                }
+                Ink::Drawing { which, round, size } => {
+                    let ((px, right), (py, lower)) = (quarter(mx), quarter(my));
+                    (Key { font: DRAWINGS, glyph: which, size: (size * s * 4.0).round() as u16, part: (right + 4 * lower) as u8, tall: round }, px, py)
                 }
                 Ink::InCircle { icon } => {
                     let size = (35.0 * s).round();

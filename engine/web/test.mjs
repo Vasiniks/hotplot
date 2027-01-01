@@ -14,7 +14,8 @@ const args = process.argv.slice(2);
 const option = name => { const i = args.indexOf(name); return i < 0 ? null : args.splice(i, 2)[1]; };
 const only = option('--only'), game = option('--game');
 const here = path.dirname(fileURLToPath(import.meta.url)), out = path.join(os.tmpdir(), 'hotplot-web-test');
-const exe = path.join(here, '../target/release/hotplot-engine' + (process.platform === 'win32' ? '.exe' : ''));
+// (HOTPLOT_PROGRAMS: the folder of programs that were built elsewhere)
+const exe = path.join(process.env.HOTPLOT_PROGRAMS ?? path.join(here, '../target/release'), 'hotplot-engine' + (process.platform === 'win32' ? '.exe' : ''));
 for (const f of [exe, path.join(here, 'dist/engine_bg.wasm')]) if (!fs.existsSync(f)) throw new Error(`${f} is missing: build it first`);
 fs.mkdirSync(out, { recursive: true });
 
@@ -34,6 +35,9 @@ const CASES = {
   },
   wide: { graph: graph(['y=\\frac{1}{x}', 'c=\\left\\{x>0:1,2\\right\\}']), scale: 1.5, steps: [{ press: 'Graph Settings' }, { move: [600, 500] }] },
 };
+// graphs of the other calculators, recorded on their pages
+for (const name of ['space', 'geometry-tools']) CASES[name] = { graph: JSON.parse(fs.readFileSync(path.join(here, `../../tests/graphs/${name}.json`), 'utf8')) };
+CASES.space.steps = [{ mouse: [[620, 420], [700, 380]] }, { wheel: [700, 300, 2] }];
 if (game) CASES.game = { file: game, size: [1300, 800], steps: [{ tick: 16, times: 60 }] };
 
 // ---------------------------------------------------------------- the page
@@ -140,7 +144,8 @@ const TESTS = {
       check(again, `${name}: state, load, state`);
       const s = await e.stats();
       check(card === 'webgl' ? /\(gl\)/.test(s.drawnWith) : /webgpu/.test(s.drawnWith), `${name}: drawn with ${s.drawnWith.trim()}`);
-      same(await e.told(), 0, `${name}: nobody changed it by hand`);
+      // (how a graph in space is turned belongs to it)
+      same(await e.told(), name === 'space' ? 1 : 0, `${name}: nobody else changed it by hand`);
       await e.close();
     }
   },

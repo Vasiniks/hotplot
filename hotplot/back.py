@@ -7,13 +7,12 @@ import re
 import tempfile
 
 from .build import compile_project
-from .formula import TOKEN, split_define
-from .graphs import normal_state, said
+from .formula import TOKEN, read, split_define
+from .graphs import CONSTRUCTION, normal_state, object_of, said, whole
 from .importer import Taker
-from .names import desmos
+from .names import desmos, guess
 from .project import Project, lay_out
-from .signs import NOT_FORMULA, read_greek, write_greek
-from .graphs import whole
+from .signs import NOT_FORMULA, OBJECT, read_greek, write_greek
 from .short import shorten_all
 from .syntax import FRAGILE, RESERVED, SYNTAX, SourceError, lines_of, write_one
 
@@ -123,10 +122,15 @@ def exact_names(state, names):
     """{name in the graph: name in the source}, also for what is new there: a whole graph taken over may get nicer names, a line written
     back has to make just the name it has"""
     out, taken = dict(names), set(names.values())
+    defined = {n: (params, b) for n, params, b in (split_define(e.get("latex") or "") for e in state["expressions"]["list"]) if n}
+    objects = {n: read(b) for n, (_, b) in defined.items() if n[0] == OBJECT}
     for e in state["expressions"]["list"]:
         n = split_define(e.get("latex") or "")[0]
         own = n and n.replace("_{", "").replace("}", "")
-        if n and n not in out and desmos(own) == n and own not in taken and own not in RESERVED and own not in FRAGILE:
+        if n in objects:                                      # a new object: point12
+            what = object_of(objects[n], objects, {k: defined[k][0] for k in objects})
+            own = guess(n, "move" if defined[n][0] is not None else what if isinstance(what, str) else "object")
+        if n and n not in out and (n in objects or desmos(own) == n) and own not in taken and own not in RESERVED and own not in FRAGILE:
             out[n] = own
             taken.add(own)
     return out
@@ -157,7 +161,6 @@ class Back:
                 out[e["id"]] = found[0]
         ticker, run = taker.state["expressions"].get("ticker") or {}, None
         if ticker.get("handlerLatex"):
-            from .formula import read
             step = taker.told("ticker", read(ticker.get("minStepLatex", "0"), taker.fns))
             run = {"kind": "every", "fields": {} if step == ("num", "0") else {"minStep": step}, "body": taker.doing("ticker", read(ticker["handlerLatex"], taker.fns))}
             out["ticker"] = run
@@ -166,19 +169,38 @@ class Back:
 
     def work(self):
         for i, e in self.now.items():
+            if i == CONSTRUCTION:                             # it stands in the code when there is something in it
+                continue
             if i not in self.was:
                 self.attempt(i, self.add)
             elif {k: v for k, v in e.items() if k != "folderId"} != {k: v for k, v in self.was[i].items() if k != "folderId"}:
                 self.attempt(i, self.change)
             elif e.get("folderId") != self.was[i].get("folderId"):
                 self.left.append({"id": i, "why": "it moved to another folder; the code keeps its own order"})
-        for i in self.was:
-            if i not in self.now:
+        late = self.objects_left()
+        while late:                                           # an object can come when what it needs stands there: that may be further down
+            self.left = [x for x in self.left if x["id"] not in late]
+            for i in late:
+                self.attempt(i, self.add)
+            late, tried = self.objects_left(), len(late)
+            if len(late) == tried:
+                break
+        gone, before = [i for i in self.was if i not in self.now and i != CONSTRUCTION], len(self.left)
+        while gone:                                           # a point can go when what needs it has gone
+            for i in gone:
                 self.attempt(i, self.remove)
+            still = [x["id"] for x in self.left[before:]]
+            if not still or len(still) == len(gone):
+                break
+            gone = still
+            del self.left[before:]
         run = [s["expressions"].get("ticker") or {} for s in (self.before, self.after)]
         if any(run[0].get(k) != run[1].get(k) for k in ("handlerLatex", "minStepLatex")):
             self.attempt("ticker", self.ticker)
         return {"files": self.source.files, "ids": self.ids, "left": self.left, "lines": self.lines}
+
+    def objects_left(self):
+        return [x["id"] for x in self.left if x["id"] not in self.was and self.now[x["id"]].get("folderId") == CONSTRUCTION]
 
     def pictures(self, text):
         """the files of the pictures a text speaks of"""
@@ -215,7 +237,7 @@ class Back:
             want = normal_state(self.after)["expressions"].get("ticker") or {}
             return None if all(same(made.get(k), want.get(k)) for k in ("handlerLatex", "minStepLatex")) and new.items == old.items else "the code can't say this ticker"
         mine = next((k for k, a in new.at.items() if a == at and k not in new.shared), None) if i in self.now else None
-        rest = lambda items, but: {k: v for k, v in items.items() if k != but}  # noqa: E731
+        rest = lambda items, but: {k: v for k, v in items.items() if k not in (but, CONSTRUCTION)}  # noqa: E731
         if rest(new.items, mine) != rest(old.items, i):
             return "it would change other parts of the graph"
         if i not in self.now:
@@ -326,7 +348,11 @@ class Back:
         return file, "\n".join(rows), block.first
 
     def remove(self, i):
-        yield self.cut(*self.place(i))
+        file, line = self.place(i)
+        heading = self.source.at.get(CONSTRUCTION)
+        if heading and heading[0] == file and self.was[i].get("folderId") == CONSTRUCTION and [x.number for x in Block(self.source.files[file], heading[1]).under] == [line]:
+            line = heading[1]                                 # the last one in it
+        yield self.cut(file, line)
 
     def add(self, i):
         e = self.now[i]
@@ -357,6 +383,9 @@ class Back:
             text = self.source.files[file]
             at = len(text.rstrip("\n").split("\n")) if text.strip() else 0
         rows = text.split("\n")
+        if home == CONSTRUCTION and home not in self.source.at:      # its first object
+            rows, indent = [*rows[:at], *[""] * (at > 0), "construction"], STEP
+            at = len(rows)
         new = write_one({**d, "items": []} if d["kind"] == "folder" else d, indent).split("\n")
         tall = len(new) > 1 or d["kind"] in ("folder", "note") or at > 0 and re.match(r" *#|\s{5,}", rows[at - 1]) is not None
         gap = [""] if at and rows[at - 1].strip() and tall and above != home else []

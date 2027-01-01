@@ -284,7 +284,7 @@ impl Graph {
         [(self.viewport[1] - self.viewport[0]) / self.size.0 / 2.0, (self.viewport[3] - self.viewport[2]) / self.size.1 / 2.0]
     }
     /// an item says something else at this key, and all that hangs on it follows
-    fn type_in(&mut self, i: usize, key: &'static str, text: &str) {
+    pub fn type_in(&mut self, i: usize, key: &'static str, text: &str) {
         self.now += 1;
         self.items[i].json[key] = text.into();
         let d = if key == "latex" { self.items[i].def } else { self.part(i, key) };
@@ -308,7 +308,7 @@ impl Graph {
 }
 
 /// \left(1,b\right) with other numbers in it; what isn't changed stays as it was written
-fn with_numbers(latex: &str, now: [Option<Num>; 2]) -> Option<String> {
+pub fn with_numbers(latex: &str, now: [Option<Num>; 2]) -> Option<String> {
     let open = latex.find('(')? + 1;
     let (mut deep, mut comma, mut end) = (0, None, None);
     for (k, c) in latex.char_indices().skip_while(|p| p.0 < open) {

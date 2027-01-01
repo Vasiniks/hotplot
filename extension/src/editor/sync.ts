@@ -2,8 +2,8 @@
 // only if the code then makes exactly that graph. One thing at a time: everything passes through one queue.
 import type { Files, Program, Told, WrittenBack } from '../compiler/client.ts';
 import type { Graph } from '../shared/graph.ts';
-import { blank, changes, equal, SETTING, settled } from '../shared/graph.ts';
-import { changedSettings, FILE, legible, rewritten, settingsOf, withSettings } from '../shared/settings.ts';
+import { blank, changes, CONSTRUCTION, empty, equal, SETTING, settled } from '../shared/graph.ts';
+import { changedSettings, FILE, legible, productOf, rewritten, settingsOf, withSettings } from '../shared/settings.ts';
 
 export interface Loose { id: string; why: string }
 export type Status =
@@ -71,6 +71,12 @@ export class Sync {
     return renamed(g, id => back.get(id) ?? id);
   }
 
+  /** the program for the compiler: without its settings, it would be one for another calculator of Desmos */
+  private program(): Files {
+    const files = this.code.files(), product = this.base && productOf(this.base);
+    return FILE in files || !product ? files : { ...files, [FILE]: `product: "${product}"\n` };
+  }
+
   // ---- another graph
   opened(graph: Graph, saved: Saved | null) { return this.then(() => this.open(graph, saved)); }
 
@@ -80,16 +86,16 @@ export class Sync {
     this.hooks.status({ is: 'working' }, []);
     // blank lines of the graph are nothing the code would know
     this.base = graph = { ...graph, expressions: { ...graph.expressions, list: graph.expressions.list.filter(e => !blank(e)) } };
-    const ids = new Set(graph.expressions.list.map(e => e.id));
-    if (saved && (saved.base.expressions.list.some(e => ids.has(e.id)) || !ids.size && !saved.base.expressions.list.length)) {
+    const ids = new Set(graph.expressions.list.map(e => e.id).filter(id => id !== CONSTRUCTION));
+    if (saved && (saved.base.expressions.list.some(e => ids.has(e.id)) || !ids.size && empty(saved.base))) {
       this.code.open(FILE in saved.files ? saved.files : { ...saved.files, [FILE]: rewritten('', legible(graph)) });
       this.names = new Map(saved.names); this.base = saved.base;
-      const r = await this.compiler.compile(this.code.files());
+      const r = await this.compiler.compile(this.program());
       if ('mistakes' in r) { this.hooks.status({ is: 'mistakes', mistakes: r.mistakes }, []); this.later = { graph, selected: null }; return; }
       this.applied = r.graph; this.hooks.compiled(r);
       return this.edit(graph, null);
     }
-    if (graph.expressions.list.every(blank) && !graph.expressions.ticker?.handlerLatex) this.code.open({ [FILE]: rewritten('', legible(graph)) });
+    if (empty(graph) && !graph.expressions.ticker?.handlerLatex) this.code.open({ [FILE]: rewritten('', legible(graph)) });
     else {
       try { this.code.open(await this.compiler.import(graph)); }
       catch (e) {
@@ -98,7 +104,7 @@ export class Sync {
         return this.hooks.status({ is: 'apart', why: this.apart }, []);
       }
     }
-    const r = await this.compiler.compile(this.code.files());
+    const r = await this.compiler.compile(this.program());
     if ('mistakes' in r) { this.apart = 'The code made from this graph has mistakes'; return this.hooks.status({ is: 'mistakes', mistakes: r.mistakes }, []); }
     this.applied = r.graph; this.hooks.compiled(r);
     this.fine(r);
@@ -117,7 +123,7 @@ export class Sync {
   restart() { clearTimeout(this.due); this.due = undefined; this.apart = null; return this.then(() => this.run(true)); }
 
   private async run(all: boolean) {
-    const edits = this.edits, r = await this.compiler.compile(this.code.files());
+    const edits = this.edits, r = await this.compiler.compile(this.program());
     if (edits !== this.edits) return;                         // typed on: the next one is coming
     if ('mistakes' in r) { this.hooks.status({ is: 'mistakes', mistakes: r.mistakes }, this.told()); return this.save(); }
     this.hooks.compiled(r);
@@ -170,7 +176,7 @@ export class Sync {
     if (!items && !set.length) { if (this.applied) this.hooks.status({ is: 'same', items: this.applied.expressions.list.length }, this.told()); return this.save(); }
     if (this.due !== undefined || !this.applied) { this.later = { graph, selected }; return; }
     if (!items) return this.setInGraph(now, set);
-    const files = this.code.files(), check = await this.compiler.compile(files);
+    const files = this.program(), check = await this.compiler.compile(files);
     if ('mistakes' in check) { this.later = { graph, selected }; return this.hooks.status({ is: 'mistakes', mistakes: check.mistakes }, this.told()); }
     this.hooks.status({ is: 'working' }, this.told());
     const edits = this.edits, after = { ...now, expressions: { ...now.expressions, list: now.expressions.list.filter(e => !empty.has(e.id)) } };
@@ -188,7 +194,7 @@ export class Sync {
     this.base = after;
     if (set.length) r.files = { ...r.files, [FILE]: this.settingsFile(r.files[FILE], after, set) };
     if (!equal(r.files, files)) this.code.write(r.files);
-    const program = await this.compiler.compile(this.code.files());
+    const program = await this.compiler.compile(this.program());
     if ('mistakes' in program) return this.hooks.status({ is: 'mistakes', mistakes: program.mistakes }, this.told());
     this.applied = program.graph;
     this.hooks.compiled(program);

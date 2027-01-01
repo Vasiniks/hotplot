@@ -3,6 +3,7 @@
 use crate::row::Row;
 use crate::complex;
 use crate::num::{float, int, Num, ZERO};
+use crate::shapes;
 use crate::things::{self, Chance, Spread};
 use crate::value::{Point, Thing, Ty, Val, NO_POINT};
 use std::f64::consts::PI;
@@ -41,8 +42,26 @@ pub fn fits(letter: u8, name: &str, ty: Ty) -> bool {
         b'z' => one == Ty::Thing(Thing::Complex),
         b'Z' => ty == Ty::Things(Thing::Complex),
         b's' => one == Ty::Thing(Thing::Space),
+        // a point of the 3D calculator, also one on its xy plane
+        b'w' => matches!(one, Ty::Point | Ty::Thing(Thing::Space)),
         b'S' => ty == Ty::Things(Thing::Space),
+        // of the 3D calculator: a segment, a vector, an object
+        b'|' => one == Ty::Thing(Thing::Stick),
+        b'^' => one == Ty::Thing(Thing::Arrow),
+        b'#' => crate::value::is_solid(one),
         b'a' => one == Ty::Thing(Thing::Angle),
+        // of the geometry calculator: a line in the wide sense, a vector, a circle or arc, what has a length, a segment, an angle, one with a
+        // direction, what can cross, what can be moved; K: a list of points as a whole
+        b'l' => shapes::is_line(one),
+        b'v' => one == Ty::Thing(Thing::Vector),
+        b'e' => shapes::is_round(one),
+        b'h' => matches!(one, Ty::Segment | Ty::Thing(Thing::Vector | Thing::Arc)),
+        b'q' => one == Ty::Segment,
+        b'k' => shapes::is_corner(one),
+        b'u' => one == Ty::Thing(Thing::Turning),
+        b'x' => shapes::is_line(one) || shapes::is_round(one),
+        b'o' => shapes::is_object(one),
+        b'K' => ty == Ty::Points,
         _ => matches!(one, Ty::Thing(t) if things::tells(name, t)),
     }
 }
@@ -81,6 +100,58 @@ fn beside(v: &[Val], f: impl Fn(Num, Num) -> Num) -> Val {
     let (a, b) = (v[0].space(), v[1].space());
     Val::of_space([0, 1, 2].map(|k| f(a[k], b[k])))
 }
+/// corners and numbers one after the other
+fn solid(what: Thing, v: &[Val]) -> Val {
+    let facts = v.iter().flat_map(|v| match v { Val::Point(p) => vec![p[0], p[1], ZERO], Val::Num(n) => vec![*n], v => v.space().to_vec() });
+    Val::Thing(std::rc::Rc::new(crate::value::Data::Facts(what, facts.map(crate::value::Fact::One).collect())))
+}
+/// how long a way in space is: to the last digit what the 3D calculator says (first y with z, then with x; measured)
+fn long_in_space(p: [f64; 3]) -> f64 {
+    let two = |a: f64, b: f64| { let (a, b) = (a.abs().max(b.abs()), a.abs().min(b.abs())); if a == 0.0 || a.is_infinite() { a } else { a * (1.0 + (b / a) * (b / a)).sqrt() } };
+    if p.iter().any(|x| x.is_nan()) { f64::NAN } else { two(p[0], two(p[1], p[2])) }
+}
+/// made k times as large, seen from (0,0,0), and moved by `to`
+fn solid_moved(v: &Val, k: Num, to: [Num; 3]) -> Val {
+    let Val::Thing(d) = v else { return Val::None };
+    let crate::value::Data::Facts(what, facts) = &**d else { return Val::None };
+    let (round, arrow) = (*what == Thing::Globe, *what == Thing::Arrow);
+    if arrow {
+        // it stays where it starts
+        let (a, w) = (solid_end(v, false), way(v));
+        return arrow_from(a, w.map(|x| x.mul(k)));
+    }
+    let facts = (0..facts.len()).map(|i| { let n = d.fact(i).mul(k); if round && i == 3 { n } else { n.add(to[i % 3]) } });
+    Val::Thing(std::rc::Rc::new(crate::value::Data::Facts(*what, facts.map(crate::value::Fact::One).collect())))
+}
+fn arrow_from(a: [Num; 3], way: [Num; 3]) -> Val {
+    solid(Thing::Arrow, &[Val::of_space(a), Val::of_space([0, 1, 2].map(|k| a[k].add(way[k])))])
+}
+/// two vectors: what comes of it starts where the first one does
+fn arrows(v: &[Val], f: impl Fn([Num; 3], [Num; 3]) -> [Num; 3]) -> Val {
+    arrow_from(solid_end(&v[0], false), f(way(&v[0]), way(&v[1])))
+}
+/// ... the same on the plane
+fn flat_arrows(a: &Val, f: impl Fn(Point) -> Point) -> Val {
+    let p = shapes::points(a);
+    let w = f([p[1][0].sub(p[0][0]), p[1][1].sub(p[0][1])]);
+    shapes::through(Thing::Vector, &[p[0], [p[0][0].add(w[0]), p[0][1].add(w[1])]])
+}
+fn flat_way(v: &Val) -> Point {
+    let p = shapes::points(v);
+    [p[1][0].sub(p[0][0]), p[1][1].sub(p[0][1])]
+}
+/// the way from the first point of a segment or vector to the second
+fn way(v: &Val) -> [Num; 3] {
+    let Val::Thing(d) = v else { return [ZERO; 3] };
+    [0, 1, 2].map(|k| d.fact(k + 3).sub(d.fact(k)))
+}
+fn solid_end(v: &Val, last: bool) -> [Num; 3] {
+    let Val::Thing(d) = v else { return [ZERO; 3] };
+    [0, 1, 2].map(|k| d.fact(k + 3 * last as usize))
+}
+fn inner(a: [Num; 3], b: [Num; 3]) -> Num {
+    a[0].mul(b[0]).add(a[1].mul(b[1])).add(a[2].mul(b[2]))
+}
 fn in_all(l: &Val) -> [Num; 3] {
     (0..l.len()).map(|i| l.at(i).space()).fold([ZERO; 3], |a, b| [0, 1, 2].map(|k| a[k].add(b[k])))
 }
@@ -117,11 +188,26 @@ const TONE: Option<Ty> = Some(Ty::Thing(Thing::Tone));
 const Z: Option<Ty> = Some(Ty::Thing(Thing::Complex));
 const SP: Option<Ty> = Some(Ty::Thing(Thing::Space));
 const ZS: Option<Ty> = Some(Ty::Things(Thing::Complex));
+const LINE: Option<Ty> = Some(Ty::Thing(Thing::Line));
+const RAY: Option<Ty> = Some(Ty::Thing(Thing::Ray));
+const VECTOR: Option<Ty> = Some(Ty::Thing(Thing::Vector));
+const CIRCLE: Option<Ty> = Some(Ty::Thing(Thing::Circle));
+const ARC: Option<Ty> = Some(Ty::Thing(Thing::Arc));
+const CORNER: Option<Ty> = Some(Ty::Thing(Thing::Corner));
+const TURNING: Option<Ty> = Some(Ty::Thing(Thing::Turning));
+const PS: Option<Ty> = Some(Ty::Points);
+const SS: Option<Ty> = Some(Ty::Segments);
+const CORNERS: Option<Ty> = Some(Ty::Things(Thing::Corner));
+const TURNINGS: Option<Ty> = Some(Ty::Things(Thing::Turning));
 const RANGE: Option<Ty> = Some(Ty::Thing(Thing::Interval));
 
 macro_rules! all {
     ($($name:literal $takes:literal $least:literal $gives:ident $work:expr;)*) => { pub static ALL: &[Extra] = &[$(Extra { name: $name, takes: $takes, least: $least, gives: $gives, work: $work }),*]; };
 }
+const STICK: Option<Ty> = Some(Ty::Thing(Thing::Stick));
+const ARROW: Option<Ty> = Some(Ty::Thing(Thing::Arrow));
+const TRIANGLE: Option<Ty> = Some(Ty::Thing(Thing::Triangle));
+const GLOBE: Option<Ty> = Some(Ty::Thing(Thing::Globe));
 const SAME: Option<Ty> = None;
 all! {
     // numbers
@@ -317,7 +403,7 @@ all! {
     " sx" "s" 1 N |v| Ok(Val::Num(v[0].space()[0]));
     " sy" "s" 1 N |v| Ok(Val::Num(v[0].space()[1]));
     " sz" "s" 1 N |v| Ok(Val::Num(v[0].space()[2]));
-    " snorm" "s" 1 N |v| { let p = v[0].space().map(|a| a.v()); y(p[0].hypot(p[1]).hypot(p[2])) };
+    " snorm" "s" 1 N |v| { let p = v[0].space().map(|a| a.v()); y(long_in_space(p)) };
     " stotal" "S" 1 SP |v| Ok(Val::of_space(in_all(&v[0])));
     " smean" "S" 1 SP |v| { let n = int(v[0].len()); Ok(Val::of_space(in_all(&v[0]).map(|a| a.div(n)))) };
 
@@ -405,6 +491,82 @@ all! {
     " zgcd" "zz" 2 Z |v| Ok(complex::val(complex::gcd(complex::of(&v[0]), complex::of(&v[1]))));
     " zlcm" "zz" 2 Z |v| Ok(complex::val(complex::lcm(complex::of(&v[0]), complex::of(&v[1]))));
 
+    // the 3D calculator (space.rs): code.rs finds them by their name with " solid " before it
+    " solid segment" "pp" 2 S |v| Ok(shapes::segment(v[0].point(), v[1].point()));
+    " solid vector" "pp" 2 VECTOR |v| Ok(shapes::through(Thing::Vector, &[v[0].point(), v[1].point()]));
+    " solid vector" "nn" 2 VECTOR |v| Ok(shapes::through(Thing::Vector, &[[ZERO; 2], [v[0].num(), v[1].num()]]));
+    " solid vector" "p" 1 VECTOR |v| Ok(shapes::through(Thing::Vector, &[[ZERO; 2], v[0].point()]));
+    " solid vector" "nnn" 3 ARROW |v| Ok(solid(Thing::Arrow, &[Val::of_space([ZERO; 3]), Val::of_space([0, 1, 2].map(|k| v[k].num()))]));
+    " solid vector" "s" 1 ARROW |v| Ok(solid(Thing::Arrow, &[Val::of_space([ZERO; 3]), v[0].clone()]));
+    " solid times" "#n" 2 SAME |v| Ok(solid_moved(&v[0], v[1].num(), [ZERO; 3]));
+    " solid plus" "#s" 2 SAME |v| Ok(solid_moved(&v[0], crate::num::ONE, v[1].space()));
+    " solid length" "|" 1 N |v| { let w = way(&v[0]).map(|a| a.v()); y(long_in_space(w)) };
+    " solid length" "^" 1 N |v| { let w = way(&v[0]).map(|a| a.v()); y(long_in_space(w)) };
+    " solid length" "h" 1 N |v| y(shapes::length(&v[0]));
+    " solid midpoint" "|" 1 SP |v| { let (a, b) = (solid_end(&v[0], false), solid_end(&v[0], true)); Ok(Val::of_space([0, 1, 2].map(|k| a[k].add(b[k]).mul(float(0.5))))) };
+    " solid midpoint" "q" 1 P |v| Ok(Val::Point(shapes::glider(&v[0], float(0.5))));
+    " solid start" "^" 1 SP |v| Ok(Val::of_space(solid_end(&v[0], false)));
+    " solid start" "v" 1 P |v| Ok(Val::Point(shapes::points(&v[0])[0]));
+    " solid end" "^" 1 SP |v| Ok(Val::of_space(solid_end(&v[0], true)));
+    " solid end" "v" 1 P |v| Ok(Val::Point(shapes::points(&v[0])[1]));
+    " solid v+v" "^^" 2 ARROW |v| Ok(arrows(v, |a, b| [0, 1, 2].map(|k| a[k].add(b[k]))));
+    " solid v-v" "^^" 2 ARROW |v| Ok(arrows(v, |a, b| [0, 1, 2].map(|k| a[k].sub(b[k]))));
+    " solid vxv" "^^" 2 ARROW |v| Ok(arrows(v, |a, b| [0, 1, 2].map(|k| { let (i, j) = ((k + 1) % 3, (k + 2) % 3); a[i].mul(b[j]).sub(a[j].mul(b[i])) })));
+    " solid flat+flat" "vv" 2 VECTOR |v| { let b = flat_way(&v[1]); Ok(flat_arrows(&v[0], |a| [a[0].add(b[0]), a[1].add(b[1])])) };
+    " solid flat-flat" "vv" 2 VECTOR |v| { let b = flat_way(&v[1]); Ok(flat_arrows(&v[0], |a| [a[0].sub(b[0]), a[1].sub(b[1])])) };
+    " solid flat times" "vn" 2 VECTOR |v| { let k = v[1].num(); Ok(flat_arrows(&v[0], |a| [a[0].mul(k), a[1].mul(k)])) };
+    " solid dot" "^^" 2 N |v| Ok(Val::Num(inner(way(&v[0]), way(&v[1]))));
+    " solid segment" "ww" 2 STICK |v| Ok(solid(Thing::Stick, v));
+    " solid vector" "ww" 2 ARROW |v| Ok(solid(Thing::Arrow, v));
+    " solid triangle" "www" 3 TRIANGLE |v| Ok(solid(Thing::Triangle, v));
+    " solid sphere" "wn" 2 GLOBE |v| Ok(solid(Thing::Globe, v));
+    // the geometry calculator (shapes.rs): code.rs finds them by their name with " geo " before it
+    " geo segment" "pp" 2 S |v| Ok(shapes::segment(v[0].point(), v[1].point()));
+    " geo line" "pp" 2 LINE |v| Ok(shapes::through(Thing::Line, &[v[0].point(), v[1].point()]));
+    " geo ray" "pp" 2 RAY |v| Ok(shapes::through(Thing::Ray, &[v[0].point(), v[1].point()]));
+    " geo vector" "pp" 2 VECTOR |v| Ok(shapes::through(Thing::Vector, &[v[0].point(), v[1].point()]));
+    " geo vector" "nn" 2 VECTOR |v| Ok(shapes::through(Thing::Vector, &[[ZERO; 2], [v[0].num(), v[1].num()]]));
+    " geo dot" "vv" 2 N |v| { let ([a, b], [c, d]) = ([0, 1].map(|i| shapes::points(&v[0])[i]), [0, 1].map(|i| shapes::points(&v[1])[i])); let side = |k: usize| b[k].sub(a[k]).mul(d[k].sub(c[k])); Ok(Val::Num(side(0).add(side(1)))) };
+    " geo vector" "p" 1 VECTOR |v| Ok(shapes::through(Thing::Vector, &[[ZERO; 2], v[0].point()]));
+    " geo vector" "pv" 2 VECTOR |v| { let (p, w) = (v[0].point(), shapes::points(&v[1])); Ok(shapes::through(Thing::Vector, &[p, plus(p, [w[1][0].sub(w[0][0]), w[1][1].sub(w[0][1])])])) };
+    " geo circle" "pn" 2 CIRCLE |v| Ok(shapes::circle(v[0].point(), v[1].num()));
+    " geo circle" "pp" 2 CIRCLE |v| Ok(shapes::circle(v[0].point(), float(shapes::length(&shapes::segment(v[0].point(), v[1].point())))));
+    " geo circle" "pq" 2 CIRCLE |v| Ok(shapes::circle(v[0].point(), float(shapes::length(&v[1]))));
+    " geo arc" "ppp" 3 ARC |v| Ok(shapes::through(Thing::Arc, &[v[0].point(), v[1].point(), v[2].point()]));
+    " geo angle" "ppp" 3 CORNER |v| Ok(shapes::corner(Thing::Corner, v[0].point(), v[1].point(), v[2].point()));
+    " geo directedangle" "ppp" 3 TURNING |v| Ok(shapes::corner(Thing::Turning, v[0].point(), v[1].point(), v[2].point()));
+    " geo start" "v" 1 P |v| Ok(Val::Point(shapes::points(&v[0])[0]));
+    " geo end" "v" 1 P |v| Ok(Val::Point(shapes::points(&v[0])[1]));
+    " geo center" "e" 1 P |v| Ok(Val::Point(shapes::center(&v[0])));
+    " geo radius" "e" 1 N |v| Ok(Val::Num(shapes::radius(&v[0])));
+    " geo length" "h" 1 N |v| y(shapes::length(&v[0]));
+    " geo midpoint" "q" 1 P |v| Ok(Val::Point(shapes::glider(&v[0], float(0.5))));
+    " geo perimeter" "g" 1 N |v| y(shapes::perimeter(corners(&v[0])));
+    " geo area" "g" 1 N |v| y(shapes::area(corners(&v[0])));
+    " geo vertices" "g" 1 PS |v| Ok(Val::Points(Row::new(corners(&v[0]).to_vec())));
+    " geo segments" "g" 1 SS |v| Ok(shapes::sides(corners(&v[0])));
+    " geo angles" "g" 1 CORNERS |v| Ok(shapes::angles(corners(&v[0]), Thing::Corner));
+    " geo directedangles" "g" 1 TURNINGS |v| Ok(shapes::angles(corners(&v[0]), Thing::Turning));
+    " geo coterminal" "k" 1 SAME |v| Ok(shapes::coterminal(&v[0]));
+    " geo supplement" "u" 1 SAME |v| Ok(shapes::supplement(&v[0]));
+    " geo anglebisector" "k" 1 RAY |v| Ok(shapes::halved(&v[0]));
+    " geo measure" "k" 1 A |v| Ok(things::angle(float(shapes::measure(&v[0]))));
+    " geo glider" "xn" 2 P |v| Ok(Val::Point(shapes::glider(&v[0], v[1].num())));
+    " geo glider" "gn" 2 P |v| { let p = corners(&v[0]); if p.is_empty() { return Ok(Val::Point(NO_POINT)); } let t = x(v, 1).clamp(0.0, p.len() as f64); let i = t.floor(); let (a, b, k) = (p[i as usize % p.len()], p[(i as usize + 1) % p.len()], float(t - i)); let one = |j: usize| a[j].add(b[j].sub(a[j]).mul(k)); Ok(Val::Point([one(0), one(1)])) };
+    " geo intersection" "xx" 2 P |v| Ok(Val::Point(shapes::crossing(&v[0], &v[1], &[])));
+    " geo intersection" "xxK" 3 P |v| Ok(Val::Point(shapes::crossing(&v[0], &v[1], if let Val::Points(l) = &v[2] { l } else { &[] })));
+    " geo strictintersection" "xx" 2 P |v| Ok(Val::Point(shapes::strict_crossing(&v[0], &v[1], &[])));
+    " geo strictintersection" "xxK" 3 P |v| Ok(Val::Point(shapes::strict_crossing(&v[0], &v[1], if let Val::Points(l) = &v[2] { l } else { &[] })));
+    " geo parallel" "lp" 2 LINE |v| Ok(shapes::beside(&v[0], v[1].point(), false));
+    " geo perpendicular" "lp" 2 LINE |v| Ok(shapes::beside(&v[0], v[1].point(), true));
+    " geo translate" "opp" 3 SAME |v| Ok(shapes::moved(&v[0], &shapes::shifted(v[1].point(), v[2].point())));
+    " geo translate" "ov" 2 SAME |v| { let w = shapes::points(&v[1]); Ok(shapes::moved(&v[0], &shapes::shifted(w[0], w[1]))) };
+    " geo rotate" "opa" 3 SAME |v| Ok(shapes::moved(&v[0], &shapes::rotated(v[1].point(), things::degrees(&v[2]).v())));
+    " geo dilate" "opn" 3 SAME |v| Ok(shapes::moved(&v[0], &shapes::stretched(v[1].point(), v[2].num())));
+    " geo reflect" "ol" 2 SAME |v| Ok(shapes::moved(&v[0], &shapes::mirrored(&v[1])));
+    " geo times" "on" 2 SAME |v| Ok(shapes::moved(&v[0], &shapes::stretched([ZERO; 2], v[1].num())));
+    " geo plus" "op" 2 SAME |v| Ok(shapes::moved(&v[0], &shapes::shifted([ZERO; 2], v[1].point())));
+
     // colours
     "okhsv" "nnn" 3 C |v| Ok(color(crate::colour::okhsv(x(v, 0), x(v, 1), x(v, 2))));
     "oklab" "nnn" 3 C |v| Ok(color(crate::colour::oklab(x(v, 0), x(v, 1), x(v, 2))));
@@ -414,6 +576,11 @@ all! {
     "oklch" "nnn" 3 C |v| { let (c, h) = (x(v, 1).max(0.0), x(v, 2).to_radians()); Ok(color(crate::colour::oklab(x(v, 0), c * h.cos(), c * h.sin()))) };
 }
 
+/// sine and cosine of an angle in degrees
+pub fn exactly_turned(x: f64) -> (f64, f64) {
+    let (s, c, _) = turned(x);
+    (s, c)
+}
 /// sine, cosine and tangent of an angle in degrees
 fn turned(x: f64) -> (f64, f64, f64) {
     let r = x * (PI / 180.0);

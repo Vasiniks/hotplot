@@ -4,27 +4,28 @@
 //! One that has a project.json and a names.txt (names.rs) gets those names and folders; what they leave out is told.
 //! Building the result gives the graph back exactly; that is checked at the end.
 use crate::arrange::{Arranger, Dot, Slot, each_slot};
-use crate::build::{Builder, Refused, compile_with, field_of, is_complex, roomy};
+use crate::build::{without_page, Builder, Refused, compile_with, field_of, is_complex, roomy};
 use crate::bytes::{base64, from_base64, sha1_hex};
 use crate::check::{Actions, is_free, rings, sets_of};
 use crate::declaration::{Decl, Field, Fields, Kind, Var};
 use crate::differ::differences;
 use crate::formula::{raw, read, show, split_define};
 use crate::fragile::is_fragile;
-use crate::graphs::{FORMULAS, Kinds, MOVES, functions, is_odd, is_truthy, items, labels, picture_in, spots, text_of, ticker_spots};
+use crate::graphs::{CONSTRUCTION, FORMULAS, Kinds, MOVES, Makes, ONLY_THERE, Product, SURFACE, functions, is_odd, is_truthy, items, labels, letters, object_of, picture_in, product, spots, text_of, ticker_spots, tint};
 use crate::json::{self, Object, dump, dump_ascii, dump_indented};
 use crate::load::load;
 use crate::parts::all_of;
-use crate::names::{NameTable, Place, desmos, guess, guess_local};
+use crate::names::{NameTable, Place, desmos, guess, guess_local, guess_object};
 use crate::project::{Memory, Project, Texts, data_address};
 use crate::python::repr;
 use crate::settings;
+use crate::signs::{OBJECT, write_objects};
 use crate::shorten::{sayable, shorten_all};
 use crate::short::{actions_of, expand_all};
 use crate::steps::{endless, late};
 use crate::syntax::{self, BUILTINS, COLORS, RANGES, is_block, is_reserved, write, yields};
 use crate::texts::{in_note, to_braces};
-use crate::tree::{self, Bound, Names, Node, Piece, Str, Tree, any, bound_in, each, is_action, is_constant, name, names_in, num, rename, sum_of, transposed, word};
+use crate::tree::{self, Bound, Names, Node, Piece, Str, Tree, any, bound_in, called, each, is_action, is_constant, name, names_in, num, rename, sum_of, transposed, word};
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -60,6 +61,9 @@ pub struct Taker<'a> {
     /// its functions
     fns: Names,
     complex: bool,
+    space: bool,
+    /// letters that mean something in this product only, like z in space
+    letters: Vec<&'static str>,
     /// what is missing in the table of names, and what isn't as it should be but can be told
     pub problems: Vec<String>,
     pub remarks: Vec<String>,
@@ -153,6 +157,7 @@ impl<'a> Taker<'a> {
     fn with_plain(project: &'a Project<'a>, state: Object, known: HashMap<Str, Str>, mut plain: HashSet<Str>) -> Result<Self> {
         plain.extend(items(&state).iter().filter_map(Value::as_object).filter(|e| is_row(e) && is_odd(e)).map(|e| Str::from(text_of(e, "id"))));
         let table = project.text("names.txt").map(|text| NameTable::read(&text, &project.place("names.txt"))).transpose()?;
+        let defined: Names = items(&state).iter().filter_map(Value::as_object).filter_map(|e| split_define(text_of(e, "latex")).name).collect();
         let mut out = Taker {
             project,
             table,
@@ -160,6 +165,8 @@ impl<'a> Taker<'a> {
             plain,
             fns: functions(&state, None),
             complex: is_complex(&state),
+            space: product(&state) == Some(Product::Space),
+            letters: letters(&state, |n| defined.contains(n)),
             state,
             problems: vec![],
             remarks: vec![],
@@ -187,7 +194,7 @@ impl<'a> Taker<'a> {
 
     /// does a name mean something to Desmos by itself in this graph?
     fn is_free(&self, n: &str) -> bool {
-        is_free(n) || self.complex && n == "i"
+        is_free(n) || self.complex && n == "i" || self.letters.contains(&n)
     }
 
     pub fn items(&self) -> Vec<Object> {
@@ -207,6 +214,10 @@ impl<'a> Taker<'a> {
                 let d = split_define(formula);
                 let (mut n, mut params) = (d.name, d.params);
                 let mut tree = None;
+                if self.space && n.as_ref().is_some_and(|n| ONLY_THERE.contains(&&**n)) {
+                    self.body.insert(id, (None, None, read(formula, &self.fns))); // z = x * y: a surface
+                    continue;
+                }
                 if n.as_ref().is_some_and(|n| self.is_free(n) && !self.fns.contains(n)) {
                     (n, params) = (None, None); // i=3 among complex numbers, r(t)=t beside r=2: they define nothing
                     tree = Some(latex(formula));
@@ -280,7 +291,7 @@ impl<'a> Taker<'a> {
             self.actions.extend(more);
         }
         let params = self.params.iter().map(|(n, own)| (n.clone(), own.clone().unwrap_or_default())).collect();
-        self.kinds = Kinds::new(self.trees.iter().map(|(n, x)| (n.clone(), x.clone())).collect(), params);
+        self.kinds = Kinds::new(self.trees.iter().map(|(n, x)| (n.clone(), x.clone())).collect(), params, self.space);
         for e in items {
             let own = self.body.get(text_of(e, "id"));
             for (spot, s) in crate::graphs::formulas_of(e) {
@@ -324,6 +335,7 @@ impl<'a> Taker<'a> {
             }
             let action = n.strip_prefix("A_{").filter(|_| self.actions.contains(n)).and_then(|s| s.chars().next().map(|c| (c, &s[c.len_utf8()..])));
             let mut name = match action {
+                _ if n.starts_with(OBJECT) => self.object_name(n, &taken),
                 Some((first, rest)) if first.is_ascii_alphabetic() => format!("{}{}", first.to_ascii_lowercase(), rest.strip_suffix('}').unwrap_or(rest)),
                 _ => guess(n),
             };
@@ -362,6 +374,30 @@ impl<'a> Taker<'a> {
         if let Some(table) = &self.table {
             let gone = table.new.keys().filter(|n| !self.defined.contains_key(*n));
             self.problems.extend(gone.map(|n| format!("names.txt names {n}, which the graph no longer defines")));
+        }
+    }
+
+    /// a name for an object of a construction: its label if that can be one, else what it is and its number: circle12
+    fn object_name(&self, n: &Str, taken: &Names) -> String {
+        let id = &self.defined[n];
+        let e = items(&self.state).iter().filter_map(Value::as_object).find(|e| text_of(e, "id") == &**id);
+        let label = e.filter(|e| is_truthy(e.get("showLabel"))).map_or("", |e| text_of(e, "label"));
+        let can_be = !label.is_empty() && label.bytes().all(|b| b.is_ascii_alphabetic());
+        if can_be && !(taken.contains(label) || self.is_free(label) || is_reserved(label) || yields(label) || is_fragile(label)) {
+            return label.into();
+        }
+        guess_object(n, &self.what(n))
+    }
+
+    /// "point", "circle", "rotate" ...: what an object is
+    fn what(&self, n: &Str) -> String {
+        let x = called(&self.trees[n]);
+        if self.params.get(n).is_some_and(Option::is_some) {
+            return if let Node::Builtin(f, ..) = &*x { f.to_string() } else { "move".into() };
+        }
+        match object_of(&x, &self.kinds.trees, &self.kinds.params, &[]) {
+            Some(Makes::Is(what)) => what.into(),
+            _ => "object".into(),
         }
     }
 
@@ -443,7 +479,7 @@ impl<'a> Taker<'a> {
                         out.push(Piece::Name(name(s)));
                         continue;
                     }
-                    n
+                    &Str::from(write_objects(n))
                 }
                 Piece::Text(s) if s.is_empty() => continue,
                 Piece::Text(s) => s,
@@ -510,7 +546,7 @@ impl<'a> Taker<'a> {
                 Piece::Text(s) => to_braces(s),
                 Piece::Name(n) => {
                     let n = n.own_name().cloned().unwrap_or_else(|| "".into());
-                    self.new.get(&n).map_or_else(|| n.to_string(), |s| format!("${{{s}}}"))
+                    self.new.get(&n).map_or_else(|| write_objects(&n), |s| format!("${{{s}}}"))
                 }
             }).collect();
         });
@@ -551,6 +587,16 @@ impl<'a> Taker<'a> {
         let mut keep = Object::new();
         let mut rest: Object = e.iter().filter(|(k, _)| !matches!(&***k, "type" | "id" | "folderId")).map(|(k, v)| (k.clone(), v.clone())).collect();
         let plain = matches!(kind, "image" | "expression") && self.plain.contains(id);
+        if id == CONSTRUCTION && rest.len() == 2 && text_of(&rest, "title") == "geometry" && rest.get("secret") == Some(&Value::Bool(true)) {
+            let is_in = |x: &Object| text_of(x, "folderId") == CONSTRUCTION && !text_of(x, "latex").is_empty();
+            if !items(&self.state).iter().filter_map(Value::as_object).any(is_in) {
+                return None; // every graph of Desmos Geometry has one
+            }
+            let mut d = blank(Kind::Folder);
+            (d.name, d.object) = (Some("geometry".into()), true);
+            keep.insert("title".into(), "geometry".into());
+            return Some((d, self.key_for("folder", CONSTRUCTION), keep));
+        }
         match kind {
             "folder" => {
                 let title = rest.shift_remove("title").unwrap_or_else(|| "".into());
@@ -678,6 +724,9 @@ impl<'a> Taker<'a> {
             if let Some(own) = self.memory.locals.shift_remove(&until) {
                 self.memory.locals.insert(key.clone(), own);
             }
+            d.surface = self.space
+                && !does
+                && matches!(d.body.as_deref(), Some(Node::Compare(left, rest)) if matches!(&**left, Node::Name(n) if SURFACE.contains(&&**n)) && rest.first().is_some_and(|(sign, _)| *sign == tree::Sign::Equal));
             if does && hidden {
                 keep.insert("hidden".into(), true.into());
             }
@@ -704,6 +753,13 @@ impl<'a> Taker<'a> {
         }
         let labelled = is_truthy(e.get("showLabel")) && is_truthy(e.get("label")) && !does;
         d.shown = labelled || !hidden && !does && self.kinds.draws(&x, params.as_deref(), self.complex);
+        if text_of(e, "folderId") == CONSTRUCTION {
+            // there everything is seen, and has the color of its kind
+            (d.object, d.shown) = (true, labelled || !hidden && params.is_none());
+            if !rest.contains_key("colorLatex") && rest.get("color").is_some_and(|c| c == tint(&n, &self.kinds.trees, &self.kinds.params)) {
+                rest.shift_remove("color");
+            }
+        }
         if d.shown && hidden {
             d.fields.insert("hidden".into(), Field::yes(true)); // only its label is seen
         }
@@ -1274,7 +1330,7 @@ fn try_over(project: &Project, state: &Object, draft: bool, rows: &HashMap<Str, 
         again.set.source_names = project.set.source_names;
         roomy(|| learn_spelling(memory, &items, &taker.state, &again))?;
         let mut made = compile_with(&again, memory.clone())?;
-        Ok(differences(&made.graph(&again, true)?, &taker.state))
+        Ok(differences(&made.graph(&again, true)?, &without_page(taker.state.clone())))
     })();
     done.different = match built {
         Ok(different) => different,

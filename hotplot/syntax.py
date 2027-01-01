@@ -23,9 +23,9 @@ vertices segments dilate rotate translate reflect start end unit intersection co
 erf""".split())
 YIELDS = set("""derivative nthroot arccsch arcsech arccoth det trace rref rank rows columns transpose chisqdist geodist discretedist ztest ttest zproptest
 chisqtest chisqgof tscore null pleft pright score dof stderr conf lower upper estimate
-parallel perpendicular anglebisector glider angles directedangles supplement""".split())      # functions of Desmos, too, but no reserved words: what a program itself calls so comes first (build.py, given_back)
+parallel perpendicular anglebisector glider angles directedangles supplement sphere""".split())      # functions of Desmos, too, but no reserved words: what a program itself calls so comes first (build.py, given_back)
 WORDS = {"pi", "tau", "theta", "infinity", "dt", "index", "width", "height"}
-RANGES = ("domain", "parametricDomain", "polarDomain")          # options that go from here to there
+RANGES = ("domain", "parametricDomain", "polarDomain", "parametricDomain3Du", "parametricDomain3Dv", "parametricDomain3Dr", "parametricDomain3Dphi")          # options that go from here to there
 SYNTAX = set("if then else for in with and or not match when enum table record layers sequence test var fcn draw action image "
              "folder include every raw latex json yes no to".split())
 RESERVED = BUILTINS | WORDS | SYNTAX | {"sum", "product", "integral"}
@@ -845,6 +845,7 @@ class File:
         self.groups = []
         self.top = lines_of(text, file, self.groups)
         self.given = ()                                       # the parameters of the part that is being read
+        self.building = False                                 # in a construction, where everything is seen unless it says `show: no`
         self.old_loops = []                                   # the lines with `for k in list`
         self.old_words = []                                   # [(line, "numbers")]: types as they were called before
 
@@ -884,6 +885,8 @@ class File:
         if [t[1] for t in x.tokens[:1]] == ["part"] and x.under and re.fullmatch(r"part [a-z]\w*", " ".join(t[1] for t in x.tokens)):
             n = x.tokens[1][1]
             self.fail(x, f'a part needs brackets, also when it takes no values: part {n}()   (a folder with this title: "part {n}")')
+        if [t[:2] for t in x.tokens] == [("name", "construction")] and x.under:
+            return self.construction(d, x)
         if is_title(x.tokens) and any(y.is_quote or [t[0] for t in y.tokens[:1]] != ["name"] or [t[1] for t in y.tokens[1:2]] != [":"] for y in x.under):
             said = x.tokens[0] if x.tokens[0][0] == "text" else (*token(TOKEN.match('"' + " ".join(t[1] for t in x.tokens) + '"')), x.number)
             x.tokens = [("name", "folder", x.number), said]   # a title with things under it: folder "title"
@@ -1017,6 +1020,10 @@ class File:
                     self.fail(y.under[0], "nothing can stand indented here")
             else:
                 rest.append(y)
+        if self.building:
+            d["object"] = True
+            if d["kind"] == "define" and d.get("params") is None:
+                d["fields"].setdefault("show", ("json", True))
         show = d["fields"].get("show")
         if show and show[0] == "name" and show[1] in self.given and d["kind"] in ("define", "draw", "image"):
             d["later"] = d["shown"] = True                    # show: visible   with a parameter of the part: each use says it
@@ -1280,6 +1287,18 @@ class File:
             word, binds = r.bindings()
             x = (word, x, binds)
         return x
+
+    def construction(self, d, x):
+        """the objects of Desmos Geometry: a folder of its own there, which can hold nothing else"""
+        self.building = True
+        items = self.declarations(x.under)
+        self.building = False
+        for y, line in zip(items, x.under):
+            if y["kind"] == "draw":
+                self.fail(line, "an object of a construction needs a name: shape side = segment(P, Q)")
+            if y["kind"] not in ("define", "note", "raw"):
+                self.fail(line, "only objects stand in a construction, like `point P = (1, 2)` or `shape side = segment(P, Q)`")
+        return {**d, "kind": "folder", "name": "geometry", "built": True, "fields": {}, "items": items}
 
     @staticmethod
     def defines(r):
@@ -2097,6 +2116,15 @@ def is_curve(tokens):
     return second == "=" and (first in ("x", "y") or first == "r" and any(t[1] == "theta" for t in tokens))
 
 
+def surfaces(decls, letters):
+    """z = x * y: in a graph in space that is a surface, and no definition of z. Changes decls"""
+    for d in decls:
+        if d["kind"] == "define" and d["name"] in letters and d.get("bare") and d.get("params") is None and not d.get("enum"):
+            d.update(kind="draw", name=None, surface=True, body=("compare", [("name", d["name"]), "=", d["body"]]))
+            for k in ("bare", "var"):
+                d.pop(k, None)
+
+
 def stands_alone(text):
     """can a drawing without a title stand as it is, or would it be read as something else?"""
     ts = lines_of(text.strip(), "")[0].tokens
@@ -2128,6 +2156,13 @@ def written_one(d, at):
     if hidden or k == "define" and d.get("shown"):
         said = {} if hidden and k == "define" and d.get("shown") else {"show": ("json", not hidden)}
         d = {**d, "fields": {**said, **{a: v for a, v in d.get("fields", {}).items() if a != "hidden"}}}
+    if d.get("object") and k == "define" and d.get("params") is None:  # seen goes without saying there
+        if d["fields"].get("show") == ("json", True):
+            d = {**d, "fields": {a: v for a, v in d["fields"].items() if a != "show"}}
+        elif not d.get("shown") or hidden:
+            d = {**d, "fields": {"show": ("json", False), **{a: v for a, v in d["fields"].items() if a != "show"}}}
+    if d.get("built"):
+        return f"{pad}construction" + ("\n" + write(d["items"], at + STEP).rstrip("\n") if d["items"] else "")
     if k in ("enum", "record", "table", "when"):
         return write_group(d, at)
     if k in ("part", "use", "sequence"):
@@ -2145,7 +2180,7 @@ def written_one(d, at):
     elif k == "action":
         s = "action " + (quote(d["name"]) if d.get("nameless") else d["name"]) + params
     elif k == "draw":
-        head = quote(d["name"] or "") + ": " if d["name"] is not None or not stands_alone(equation(d["body"]) or flat(d["body"])) else ""
+        head = quote(d["name"] or "") + ": " if d["name"] is not None or not d.get("surface") and not stands_alone(equation(d["body"]) or flat(d["body"])) else ""
         s = head + (equation(d["body"]) or show(d["body"], 0, at, at + len(head)))
     else:
         if d["body"][0] == "match" and written(d):

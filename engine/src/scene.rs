@@ -16,6 +16,8 @@ use crate::flat::Plan;
 use crate::areas::Program;
 use crate::value::Val;
 use crate::words::{Text, Words};
+#[path = "objects.rs"]
+pub mod objects;
 use lyon_tessellation::math::point;
 use lyon_tessellation::path::{Path, Polygon};
 use lyon_tessellation::{BuffersBuilder, FillOptions, FillTessellator, FillVertex, LineCap, LineJoin, StrokeOptions, StrokeTessellator, StrokeVertex, VertexBuffers};
@@ -193,6 +195,8 @@ pub struct Sheet {
     pub forms: Vec<(usize, Arc<Vec<Drawn>>, Style, View)>,
     /// pixels of the screen for one of the graph's
     pub scale: f64,
+    /// a graph of the 3D calculator: only this is drawn
+    pub solid: Option<crate::solid::Solid>,
     pub paper: [f64; 3],
     /// everything comes out in the opposite colours
     pub inverted: bool,
@@ -327,6 +331,8 @@ pub struct Scene {
     /// steps of formulas for areas on the card, of this picture and the last one
     work: [f64; 2],
     pub exported: Vec<([f64; 4], String)>,
+    /// for the 3D calculator
+    cube: Option<crate::cube::Cube>,
 }
 
 /// view, size and look
@@ -455,7 +461,7 @@ const QUICK: f64 = 100.0;
 impl Scene {
     /// `pictures`: for each item the numbers of its pictures
     pub fn new(g: &Graph, (pictures, sizes): (Vec<[Option<usize>; 3]>, Vec<(u32, u32)>), scale: f64) -> Scene {
-        Scene { pictures, sizes, order: g.order(), words: Words::new(), known: vec![], dark: HashMap::new(), look: Look::of(&g.options), sheet: None, placed: HashMap::new(), fill: FillTessellator::new(), stroke: StrokeTessellator::new(), count: 0, scale, marks: Marks::default(), noted: vec![], exports: false, live: false, card: None, programs: None, card_first: false, room: 0, corners: None, checked: 0.0, moved: None, work: [0.0; 2], curves: HashMap::new(), exported: vec![] }
+        Scene { pictures, sizes, order: g.order(), words: Words::new(), known: vec![], dark: HashMap::new(), look: Look::of(&g.options), sheet: None, placed: HashMap::new(), fill: FillTessellator::new(), stroke: StrokeTessellator::new(), count: 0, scale, marks: Marks::default(), noted: vec![], exports: false, live: false, card: None, programs: None, card_first: false, room: 0, corners: None, checked: 0.0, moved: None, work: [0.0; 2], curves: HashMap::new(), exported: vec![], cube: None }
     }
 
     /// pictures for a window: they don't wait for curves, and the card draws areas itself
@@ -467,6 +473,15 @@ impl Scene {
     /// the graph has other items: letters that are ready are kept
     pub fn renew(&mut self, g: &Graph, (pictures, sizes): (Vec<[Option<usize>; 3]>, Vec<(u32, u32)>)) {
         (self.pictures, self.sizes, self.order) = (pictures, sizes, g.order());
+    }
+    /// what is in the box of the 3D calculator, and what stands around it
+    fn solid(&mut self, g: &mut Graph) -> crate::solid::Solid {
+        let mut out = crate::solid::Solid { bodies: (0..g.items.len()).filter_map(|i| g.body(i)).collect(), ..Default::default() };
+        let space = g.space.as_ref().unwrap();
+        let [w, h] = [g.size.0.max(1.0), g.size.1.max(1.0)];
+        out.eye = space.look((w, h));
+        self.cube.get_or_insert_with(Default::default).draw(space, (w, h), self.scale, &self.look, &mut out);
+        out
     }
     pub fn draw(&mut self, g: &mut Graph, sheet: &mut Sheet) {
         self.count += 1;
@@ -489,6 +504,11 @@ impl Scene {
         let paper = self.look.paper;
         sheet.inverted = self.look.inverted;
         sheet.paper = [paper[0] as f64, paper[1] as f64, paper[2] as f64];
+        sheet.solid = None;
+        if g.space.is_some() {
+            sheet.solid = Some(self.solid(g));
+            return;
+        }
         let view = View::new(g, self.scale);
         if self.moved.as_ref().is_none_or(|m| m.0 != view) {
             // (the first picture isn't a movement)
@@ -496,6 +516,9 @@ impl Scene {
             g.moving = self.live && before.is_some();
         } else if self.moved.as_ref().unwrap().1.elapsed() >= STILL {
             g.moving = false;
+        }
+        if g.names.geometry {
+            self.order = objects::order(g);
         }
         let mut paper_done = false;
         // points that can be moved lie over everything else, also those of a table
@@ -535,6 +558,7 @@ impl Scene {
                 What::Polygons(_) if view.log != [false; 2] => {}
                 What::Polygons(all) => self.polygons(g, i, &view, sheet, all),
                 What::Curves(all) => self.curves(g, i, &view, sheet, all),
+                What::Objects(all) => self.objects(g, i, &view, sheet, all),
                 What::Points(all) => {
                     if g.holds(i).is_some() {
                         above.push(i);
@@ -1472,6 +1496,10 @@ impl Scene {
         let scale = self.scale;
         let mut todo = vec![];
         for i in 0..g.items.len() {
+            if matches!(g.shown[i].as_ref().map(|s| &s.what), Some(What::Objects(_))) {
+                todo.extend(self.object_labels(g, i, v));
+                continue;
+            }
             let e = &g.items[i].json;
             if e["showLabel"] != true || g.items[i].kind == Kind::Image {
                 continue;

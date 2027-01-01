@@ -80,7 +80,10 @@ impl Row<'_, '_> {
         }
     }
     fn named(&self, what: &str) -> String {
-        format!("{what}: {} {}", self.kind(), self.i + 1)
+        format!("{what}: {} {}", self.kind(), self.number())
+    }
+    fn number(&self) -> usize {
+        crate::tokens::number(self.doc, self.i)
     }
     fn place(&self, path: &str) -> Place {
         Place { id: self.id.clone(), path: path.into() }
@@ -88,6 +91,13 @@ impl Row<'_, '_> {
 
     /// writes it; how high it is
     pub fn write(&mut self) -> f32 {
+        if self.g.names.geometry {
+            if self.doc.id(self.i) == crate::scene::objects::FOLDER {
+                return crate::tokens::pane(&mut self.pen, self.g, self.doc, self.w, &mut self.used);
+            }
+            let texts = [&self.json()["latex"], &self.json()["clickableInfo"]["latex"]].map(|t| t.as_str().unwrap_or("").to_string());
+            for t in &texts { crate::tokens::learn(self.g, t, &mut self.used) }
+        }
         let inside = self.doc.folder(self.i).is_some();
         let x = if inside { INDENT } else { 0.0 };
         // what is behind comes first: room is left for it
@@ -142,11 +152,11 @@ impl Row<'_, '_> {
         } else if inside {
             self.pen.rect([56.0, 6.0, 1.0, h - 11.0], grey(206));
         }
-        let number = (self.i + 1).to_string();
+        let number = self.number().to_string();
         self.pen.text(Face::Plain, &number, 10.4, if sel { WHITE } else { ink(0.65) }, 2.0, 2.0 + foot(11.0, 10.4));
         // hits that were set for the row's own things lie over these
         let own = std::mem::take(&mut self.pen.hits);
-        let name = format!("{} {}", self.kind(), self.i + 1);
+        let name = format!("{} {}", self.kind(), self.number());
         self.pen.hit([GUTTER, 0.0, w - GUTTER, h], Act::Row(id.clone()), name);
         self.pen.hit([0.0, 0.0, GUTTER, h], Act::Grip(id.clone()), "");
         self.pen.hits.last_mut().unwrap().cursor = Cursor::Grab;
@@ -636,21 +646,25 @@ impl Row<'_, '_> {
             None => self.mark(),
         };
         let mut y = b;
-        if let Some(c) = self.g.items[i].curve.as_ref().map(|c| c.shape) {
-            if let Some((path, name, or)) = match c {
-                Shape::Polar => Some(("polarDomain", "θ", ["0", "12π"])),
-                Shape::Path => Some(("parametricDomain", "t", ["0", "1"])),
-                _ => None,
-            } {
-                let (min, max) = (format!("{path}/min"), format!("{path}/max"));
-                let get = |s: &Self, k: &str| s.json()[path][k].as_str().or(s.json()["domain"][k].as_str()).unwrap_or("").to_string();
-                let or = if c == Shape::Polar { self.turns() } else { or.map(String::from) };
-                let (a, z) = (get(self, "min"), get(self, "max"));
-                let to = left + self.small(&min, &a, &or[0], left, y, 37.0, "Domain Minimum");
-                let to = self.between(name, to, y);
-                self.small(&max, &z, &or[1], to, y, 37.0, "Domain Maximum");
-                y += 24.2;
-            }
+        for (path, name, or) in self.domains() {
+            let (min, max) = (format!("{path}/min"), format!("{path}/max"));
+            let get = |s: &Self, k: &str| s.json()[path][k].as_str().or(s.json()["domain"][k].as_str()).unwrap_or("").to_string();
+            let (a, z) = (get(self, "min"), get(self, "max"));
+            let to = left + self.small(&min, &a, &or[0], left, y, 37.0, "Domain Minimum");
+            let to = self.between(name, to, y);
+            self.small(&max, &z, &or[1], to, y, 37.0, "Domain Maximum");
+            y += 24.2;
+        }
+        if self.may_rise() {
+            // a curve on the plane can go up and down through the whole box
+            let on = self.json()["extendTo3D"] == true;
+            if y > b { y += 9.0 }
+            let (box_, size, line) = (self.z(14.08, 17.59), self.z(14.0, 17.5), self.z(17.0, 20.0));
+            self.pen.check(left, y + 1.5, box_, on);
+            let to = self.pen.line("Extend to 3D", size, ink(0.6), left + box_ + 6.0, y + 0.5, line);
+            let act = Act::Put(self.id.clone(), "extendTo3D", if on { Json::Null } else { json!(true) });
+            self.pen.hit([left, y, to - left, line + 1.0], act, "Extend to 3D");
+            y += 22.0;
         }
         let run = self.on_click(left, right, y);
         y += run;
@@ -660,7 +674,7 @@ impl Row<'_, '_> {
         }
         let domain = y > b && !names;
         // points can have a label
-        let points = matches!(self.ty(), Some(Ty::Point | Ty::Points));
+        let points = self.g.space.is_none() && matches!(self.ty(), Some(Ty::Point | Ty::Points));
         if points && run > 0.0 {
             y += 9.0;
         }
@@ -745,10 +759,58 @@ impl Row<'_, '_> {
         })
     }
 
+    /// the fields for how far the free variables go: where it is written, the variable, what holds if nothing is written
+    fn domains(&mut self) -> Vec<(&'static str, &'static str, [String; 2])> {
+        let to = |a: &str, b: &str| [a.to_string(), b.to_string()];
+        if let Some(form) = self.g.space.as_ref().and_then(|s| s.forms.get(&self.i)).map(|d| d.form.clone()) {
+            use crate::space::Form;
+            return match form {
+                Form::Path => vec![("parametricDomain", "t", to("0", "1"))],
+                Form::Sheet => vec![("parametricDomain3Du", "u", to("0", "1")), ("parametricDomain3Dv", "v", to("0", "1"))],
+                Form::Polar => {
+                    let v = self.g.space.as_ref().unwrap().view;
+                    let reach = v[..4].iter().map(|v| v.abs()).fold(0.0, f64::max);
+                    vec![("parametricDomain3Dr", "r", [String::from("0"), evaluated(reach, 8)]), ("polarDomain", "θ", to("0", "2\\pi"))]
+                }
+                Form::Tube => vec![("polarDomain", "θ", to("0", "2\\pi"))],
+                Form::Globe => vec![("polarDomain", "θ", to("0", "2\\pi")), ("parametricDomain3Dphi", "ϕ", to("0", "\\pi"))],
+                _ => vec![],
+            };
+        }
+        match self.g.items[self.i].curve.as_ref().map(|c| c.shape) {
+            Some(Shape::Polar) => vec![("polarDomain", "θ", if self.g.space.is_some() { to("0", "2\\pi") } else { self.turns() })],
+            Some(Shape::Path) => vec![("parametricDomain", "t", to("0", "1"))],
+            _ => vec![],
+        }
+    }
+    /// is it a curve (or an area) on the xy plane of the 3D calculator that is, or could be, extended?
+    fn may_rise(&self) -> bool {
+        let Some(s) = &self.g.space else { return false };
+        self.json()["extendTo3D"] == true && s.forms.contains_key(&self.i) || self.g.items[self.i].curve.as_ref().is_some_and(|c| c.shape != Shape::Path)
+    }
+
     fn mark(&mut self) -> Mark {
         let i = self.i;
         let e = self.json().clone();
         let color = color(self.g, i, &mut self.used);
+        if let Some(s) = &self.g.space {
+            // in space nothing has a style of its own, and nothing is dragged
+            let round = self.g.items[i].curve.as_ref().is_some_and(|c| c.shape == Shape::Polar);
+            let form = s.forms.get(&i).map(|d| d.form == crate::space::Form::Path).or(round.then_some(false));
+            let sign = match (form, self.ty()) {
+                (Some(true), _) => Some(Icon::Curve),
+                (Some(false), _) | (None, Some(Ty::Thing(Thing::Globe) | Ty::Things(Thing::Globe))) => Some(Icon::Surface),
+                (None, Some(Ty::Thing(Thing::Stick | Thing::Arrow) | Ty::Things(Thing::Stick | Thing::Arrow))) => Some(Icon::Curve),
+                (None, Some(Ty::Thing(Thing::Triangle) | Ty::Things(Thing::Triangle))) => Some(Icon::Polygon),
+                (None, Some(Ty::Point | Ty::Thing(Thing::Space))) => Some(Icon::Point),
+                (None, Some(Ty::Points | Ty::Things(Thing::Space))) => Some(Icon::Points),
+                _ => None,
+            };
+            if let Some(sign) = sign {
+                let size = match sign { Icon::Point => 19.25, Icon::Points => 23.8, _ => 35.0 };
+                return if e["hidden"] == true { Mark::Hidden } else { Mark::Color(color, sign, size) };
+            }
+        }
         let style = |solid: Icon, dashed: Icon, dotted: Icon| match e["lineStyle"].as_str() { Some("DASHED") => dashed, Some("DOTTED") => dotted, _ => solid };
         let hidden = e["hidden"] == true;
         if let Some(c) = &self.g.items[i].curve {
@@ -1079,7 +1141,7 @@ pub fn field(pen: &mut Pen, ui: &mut Ui, place: Place, latex: &str, size: f32, c
             [l.set.height, x + l.set.end]
         }
         _ => {
-            let set = pen.still_with(latex, size, color, room, &place.words());
+            let set = pen.still_with(latex, size, color, room, &[place.words(), ui.words.clone()].concat());
             pen.put(&set, x, y);
             [set.height, x + set.end]
         }

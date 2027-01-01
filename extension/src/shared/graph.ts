@@ -1,6 +1,6 @@
 // The JSON of a Desmos graph, as far as the extension looks into it.
 
-import { settingsOf, withSettings } from './settings.ts';
+import { productOf, settingsOf, withSettings } from './settings.ts';
 
 /** among the ids of what changed: `setting showGrid` */
 export const SETTING = 'setting ';
@@ -80,6 +80,10 @@ export function settled(before: Graph, now: Graph, selected: string | null): Gra
 /** an item that says nothing: Desmos keeps one in an empty graph */
 export const blank = (e: Item) => e.type === 'expression' && !e.latex?.replace(/\\ /g, '').trim();
 
+/** the folder in which Desmos Geometry keeps what its tools make: it is always there, so alone it says nothing either */
+export const CONSTRUCTION = '**dcg_geo_folder**';
+export const empty = (graph: Graph) => graph.expressions.list.every(e => blank(e) || e.id === CONSTRUCTION);
+
 /** What another extension keeps in the graph for itself: DesModder's pins and settings, in a hidden note. No line of the program. */
 const foreign = (e: Item) => e.id.startsWith('dsm-');
 /** the graph without that, for the code */
@@ -90,8 +94,13 @@ const dense = <T extends object>(o: T) => Object.fromEntries(Object.entries(o).f
 
 /** the running graph with the changed items of the program in it; everything else keeps the values it has now */
 export function merged(running: Graph, program: Graph, changed: Set<string> | 'all'): Graph {
+  if (productOf(running) !== productOf(program)) throw new Error(`this page is for ${productOf(running) ? `product: "${productOf(running)}"` : 'a graph without `product`'} in graph.settings`);
   const others = running.expressions.list.filter(foreign);
-  if (changed === 'all') return { ...withSettings({ ...running, ...program, graph: running.graph }, settingsOf(program)), expressions: { ...program.expressions, list: [...program.expressions.list, ...others] } };
+  if (changed === 'all') {
+    const all = withSettings({ ...running, ...program, graph: running.graph }, settingsOf(program)), ends = program.graph.__v12ViewportLatexStash;
+    if (ends) all.graph.__v12ViewportLatexStash = ends;       // an end of the view can be a formula: only this says so
+    return { ...all, expressions: { ...program.expressions, list: [...program.expressions.list, ...others] } };
+  }
   const now = byId(running);
   const list = program.expressions.list.map(e => {
     const live = now.get(e.id);

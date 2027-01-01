@@ -171,7 +171,10 @@ With the slider a of the first moving: GLesmos 31 and 374 (16 pictures in 2 seco
 drawn and a picture that can't be had are named too. A mistake that Desmos
 reports as well ("Cannot add a point and a number") is no such error: the definition is in error, as it is there.
 
-Not there: simulations, points in space, `numberToString`, `directedAngleMarker`, `polygonInteriorDirectedAngles`,
+Graphs of Desmos Geometry and Desmos 3D (`"product"` in the file) are worked out and drawn, too: the objects of Geometry's tools can be dragged, not made,
+and a graph in space is turned, moved and zoomed with the mouse. What isn't measured or isn't there: [TODO-pages.md](../TODO-pages.md).
+
+Not there: simulations, `numberToString`, `directedAngleMarker`, `polygonInteriorDirectedAngles`,
 `polygonInteriorUndirectedAngles`, `distanceThreeD`. What is known to come out differently is in [values.md](engine/values.md).
 
 What the window doesn't have is named in the four lists above; tracing a curve by ear, Braille and the website's own parts (accounts, sharing) are left out on purpose.
@@ -221,6 +224,12 @@ doesn't list (`hotplot`'s hidden functions), statistics and chances (`quantile`,
 | `field.rs` | a formula that is typed: the cursor in the tree, every key, the mouse |
 | `keypad.rs` | the keypad on the screen |
 | `icons.rs` | the small signs of the buttons |
+| `shapes.rs`, `objects.rs` | the objects of Desmos Geometry: worked out, and drawn |
+| `space.rs`, `verdict.rs` | Desmos 3D: surfaces, curves, points and solids as triangles; what the page makes of each line |
+| `tokens.rs` | Geometry's list: the small signs of its objects, their count and their rows |
+| `spin.rs`, `cube.rs`, `menus3.rs` | how it is turned and zoomed; the box, the axes and the plane; its menu |
+| `solid.rs`, `solid.wgsl` | these on the graphics card, with their light |
+| `tint.rs`, `tint.wgsl`, `spell.rs` | colours that hang on x, y, z, u or v, as a program of the card |
 | `glyphs.rs` | letters and signs in one picture on the graphics card, so that the whole list is one draw |
 
 Found by asking the API (v1.13), and copied:

@@ -14,8 +14,9 @@ pub const FORMULAS: [&str; 15] = ["center", "width", "height", "angle", "opacity
     "pointOpacity", "pointSize", "movablePointSize", "labelSize", "labelAngle"];
 /// formulas one level further down
 #[rustfmt::skip]
-pub const INSIDE: [(&str, &[&str]); 7] = [("clickableInfo", &["latex"]), ("slider", &["min", "max", "step", "animationPeriod"]), ("domain", &["min", "max"]),
-    ("parametricDomain", &["min", "max"]), ("polarDomain", &["min", "max"]), ("cdf", &["min", "max"]), ("vizProps", &["binAlignment", "breadth", "axisOffset"])];
+pub const INSIDE: [(&str, &[&str]); 11] = [("clickableInfo", &["latex"]), ("slider", &["min", "max", "step", "animationPeriod"]), ("domain", &["min", "max"]),
+    ("parametricDomain", &["min", "max"]), ("polarDomain", &["min", "max"]), ("parametricDomain3Du", &["min", "max"]), ("parametricDomain3Dv", &["min", "max"]),
+    ("parametricDomain3Dr", &["min", "max"]), ("parametricDomain3Dphi", &["min", "max"]), ("cdf", &["min", "max"]), ("vizProps", &["binAlignment", "breadth", "axisOffset"])];
 
 /// has it something no graph of Desmos has: a slider that is a number, a formula that is a list?
 pub fn is_odd(e: &Object) -> bool {
@@ -309,14 +310,116 @@ impl What {
     }
 }
 
+/// what Desmos calls the products a graph belongs to
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Product {
+    Geometry,
+    Space,
+}
+
+/// None: the graphing calculator
+pub fn product(state: &Object) -> Option<Product> {
+    match state.get("graph")?.get("product")?.as_str()? {
+        crate::settings::GEOMETRY => Some(Product::Geometry),
+        crate::settings::SPACE => Some(Product::Space),
+        _ => None,
+    }
+}
+
+/// the folder of the objects of a construction
+pub const CONSTRUCTION: &str = "**dcg_geo_folder**";
+/// z = x * y is a surface in space, as y = x^2 is a curve everywhere
+pub const SURFACE: [&str; 3] = ["z", "ρ", "r"];
+/// letters that mean something in space, and can't be defined there
+pub const ONLY_THERE: [&str; 3] = ["z", "ρ", "φ"];
+/// (u, v, u * v) is a surface, too, unless they are defined
+const OF_SURFACES: [&str; 2] = ["u", "v"];
+
+/// the letters that mean something by themselves in this product, beside those of every graph
+pub fn letters(rest: &Object, defined: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    if product(rest) != Some(Product::Space) {
+        return vec![];
+    }
+    ONLY_THERE.into_iter().chain(OF_SURFACES.into_iter().filter(|n| !defined(n))).collect()
+}
+
+/// what a function of a construction makes
+fn makes(f: &str) -> Option<&'static str> {
+    Some(match f {
+        "midpoint" | "glider" | "intersection" | "strictintersection" | "center" | "start" | "end" => "point",
+        "segment" => "segment",
+        "line" | "parallel" | "perpendicular" => "line",
+        "ray" | "anglebisector" => "ray",
+        "vector" => "vector",
+        "polygon" => "polygon",
+        "circle" => "circle",
+        "arc" => "arc",
+        "angle" | "directedangle" | "coterminal" | "supplement" => "angle",
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Makes {
+    /// "point", "segment", "circle" ...
+    Is(&'static str),
+    /// what the function is given at this place
+    Given(usize),
+}
+
+pub type Trees = HashMap<Str, Tree>;
+pub type Params = HashMap<Str, Vec<Str>>;
+
+/// what a formula of a construction makes. seen: the definitions this stands in
+pub fn object_of(x: &Tree, trees: &Trees, params: &Params, seen: &[Str]) -> Option<Makes> {
+    use Makes::*;
+    let _room = crate::room::enter()?;
+    let x = &called(x);
+    let given = seen.last().and_then(|n| params.get(n));
+    let takes = |n: &Str| params.get(n).is_some_and(|own| !own.is_empty());
+    let inner = |n: &Str| object_of(trees.get(n).filter(|_| !seen.contains(n))?, trees, params, &[seen, std::slice::from_ref(n)].concat());
+    match &**x {
+        Group(xs) => (xs.len() == 2).then_some(Is("point")),
+        Name(n) => match given.and_then(|own| own.iter().position(|p| p == n)) {
+            Some(place) => Some(Given(place)),
+            None => inner(n).filter(|_| !takes(n)),
+        },
+        Builtin(f, xs, _) => match (&**f, xs.first()) {
+            ("translate" | "rotate" | "dilate" | "reflect", Some(y)) => object_of(y, trees, params, seen), // gives what it is given, elsewhere
+            (f, _) => makes(f).map(Is),
+        },
+        Call(n, xs, _) => match inner(n)? {
+            Given(place) => object_of(xs.get(place)?, trees, params, seen),
+            made => Some(made),
+        },
+        Member(_, part) => makes(part).map(Is),
+        _ => None,
+    }
+}
+
+/// the color Desmos gives a new object of a construction
+pub fn tint(name: &Str, trees: &Trees, params: &Params) -> &'static str {
+    if params.get(name).is_some_and(|own| !own.is_empty()) {
+        return "#aaaaaa";
+    }
+    match trees.get(name).and_then(|x| object_of(x, trees, params, &[])) {
+        Some(Makes::Is("point")) => "#6042a6",
+        Some(Makes::Is("circle" | "arc")) => "#388c46",
+        Some(Makes::Is("angle")) => "#000000",
+        _ => "#2d70b3",
+    }
+}
+
 /// names that are no definitions: is it a list?
 pub type Lists = HashMap<Str, bool>;
 
 /// what the definitions are: numbers, points, actions ... or lists of them
 #[derive(Default)]
 pub struct Kinds {
-    trees: HashMap<Str, Tree>,
-    params: HashMap<Str, Vec<Str>>,
+    pub trees: Trees,
+    pub params: Params,
+    /// points have three parts
+    pub space: bool,
     known: HashMap<Str, What>,
     /// is a function's result a list, when these of its values are?
     given: HashMap<(Str, Vec<bool>), bool>,
@@ -334,9 +437,9 @@ fn first_decides(f: &str) -> bool {
 fn made_by(f: &str) -> Option<What> {
     Some(match f {
         "polygon" | "segment" | "line" | "ray" | "vector" | "circle" | "arc" | "triangle" | "histogram" | "dotplot" | "boxplot" | "rotate" | "dilate"
-        | "translate" | "reflect" => What::Shape,
+        | "translate" | "reflect" | "parallel" | "perpendicular" | "anglebisector" | "segments" | "sphere" => What::Shape,
         "rgb" | "hsv" | "okhsv" | "oklab" | "oklch" | "lab" => What::Color,
-        "midpoint" => What::Point,
+        "midpoint" | "glider" | "intersection" | "center" | "start" | "end" | "vertices" => What::Point,
         "transpose" | "rref" | "rows" | "columns" => What::Matrix,
         _ => return None,
     })
@@ -351,14 +454,24 @@ fn makes_one(f: &str) -> bool {
     )
 }
 
+/// a part of an object: ball.center
+fn is_part(f: &str) -> bool {
+    matches!(f, "center" | "start" | "end" | "vertices" | "segments")
+}
+
+/// parts of a polygon, a list
+fn is_piece(f: &str) -> bool {
+    matches!(f, "vertices" | "segments" | "angles" | "directedangles")
+}
+
 /// a list of matrices
 fn makes_matrices(f: &str) -> bool {
     matches!(f, "rows" | "columns")
 }
 
 impl Kinds {
-    pub fn new(trees: HashMap<Str, Tree>, params: HashMap<Str, Vec<Str>>) -> Self {
-        Kinds { trees, params, ..Kinds::default() }
+    pub fn new(trees: Trees, params: Params, space: bool) -> Self {
+        Kinds { trees, params, space, ..Kinds::default() }
     }
 
     pub fn of(&mut self, name: &Str) -> What {
@@ -405,13 +518,13 @@ impl Kinds {
             }
             Matrix(_) | Grid(_) => What::Matrix,
             At(_, xs) if let Some(Cell(rows, columns)) = xs.first().map(|x| &**x) && [rows, columns].iter().all(|ys| matches!(&ys[..], [y] if !self.several(y, own))) => What::Number,
-            Member(_, part) if made_by(part) == Some(What::Matrix) => What::Matrix,
+            Member(_, part) if is_part(part) || made_by(part) == Some(What::Matrix) => made_by(part).unwrap_or(What::Matrix),
             Neg(a) | At(a, _) | For(a, _) | With(a, _) => self.kind(a, own),
             List(xs) => xs.first().map_or(What::Number, |x| self.kind(x, own)),
             Group(xs) => {
                 if xs.iter().any(|y| self.kind(y, own) == What::Action) {
                     What::Action
-                } else if xs.len() == 2 {
+                } else if xs.len() == 2 || self.space && xs.len() == 3 {
                     What::Point
                 } else {
                     What::Number
@@ -464,7 +577,7 @@ impl Kinds {
                 ("gcd" | "lcm", [_]) => false,
                 ("random", [from]) => !self.many_in(from, own, seen), // random(list) picks one, random(3) and random(list, 1) make a list
                 ("random", [_, ..]) => true,
-                (f, _) => makes_matrices(f) || !makes_one(f) && self.any_many(xs, own, seen),
+                (f, _) => makes_matrices(f) || is_piece(f) || !makes_one(f) && self.any_many(xs, own, seen),
             },
             With(a, binds) => {
                 let mut inner = own.clone();
@@ -476,7 +589,7 @@ impl Kinds {
             }
             At(a, xs) => if matches!(xs.first().map(|x| &**x), Some(Cell(..))) { self.many_in(a, own, seen) } else { self.any_many(xs, own, seen) },
             Grid(_) => false,
-            Member(a, part) => makes_matrices(part) || !makes_one(part) && &**part != "random" && self.many_in(a, own, seen),
+            Member(a, part) => makes_matrices(part) || is_piece(part) || !makes_one(part) && &**part != "random" && self.many_in(a, own, seen),
             Op(..) => {
                 let (mut parts, mut at) = (vec![], x);
                 while let Op(_, a, b, _) = &**at {
@@ -537,6 +650,16 @@ impl Kinds {
     /// does Desmos draw this when it isn't hidden? Of functions those that make a number out of one number, whatever that is called
     pub fn draws(&mut self, x: &Tree, params: Option<&[Str]>, complex: bool) -> bool {
         let kind = self.kind(x, params.unwrap_or(&[]));
+        if params.is_none() && object_of(x, &self.trees, &self.params, &[]) == Some(Makes::Is("angle")) {
+            return true;
+        }
+        if self.space {
+            // functions of x, y or both are surfaces there; formulas behind a name are not
+            return match params {
+                Some(own) => kind == What::Number && !own.is_empty() && own.iter().all(|p| matches!(&**p, "x" | "y")),
+                None => matches!(kind, What::Point | What::Shape | What::Equation),
+            };
+        }
         match params {
             Some([p]) => kind == What::Number && (&**p == "x" || !complex) && !opens(x, p),
             Some(_) => false,

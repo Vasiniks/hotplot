@@ -212,6 +212,7 @@ def check(decls, builder=None, new_names=True):
     earlier graph gave. Returns [message]."""
     bad, defs = [], {}
     kept = builder.names if builder and not new_names else {}
+    space = builder and builder.space
     unit = builder and builder.complex                        # i is no name, but the unit of the complex numbers
 
     def say(d, message, what=None):
@@ -225,6 +226,8 @@ def check(decls, builder=None, new_names=True):
         for n in d["defines"] if k == "raw" else [d["name"]]:
             if n == "i" and unit and k != "raw":
                 say(d, "i is the imaginary unit here, this graph calculates with complex numbers (complex: yes in graph.settings): choose another name")
+            if n in ("z", "ρ", "φ") and space and k != "raw":
+                say(d, f"{n} means something to Desmos 3D by itself: choose another name (a surface is `z = ...`, without a type in front)")
             if n in ("x", "y", "e") and k != "raw":
                 say(d, f"{n} means something to Desmos by itself ({'2.718...' if n == 'e' else 'curves use it'}): choose another name")
             if n in defs:
@@ -268,7 +271,7 @@ def check(decls, builder=None, new_names=True):
                 say(d, f"there is no colour {x[1]}: {', '.join(COLORS)}, or rgb(255, 120, 0)", what)
                 continue
             bound = bound_in(x)
-            known = set(own) | {n for _, n in bound} | ({"i"} if unit else set())
+            known = set(own) | {n for _, n in bound} | (builder.free - FREE if builder else set())
             walk(x, act, d, known, defs, fns, actions, lambda m, d=d, what=what: say(d, m, what))
             if defs.get(d.get("name")) is d and what == "body":    # not a drawing whose title is the name of a definition
                 reads[d["name"]] = {n for n in names_in(x) if n in defs and n not in known} - set(
@@ -358,7 +361,7 @@ def slow(decls):
     s, out = Shapes(decls), []
     for d in decls:
         x = d.get("body")
-        if d["kind"] not in ("define", "draw") or d.get("params") is not None or not x or x[0] != "call" or x[1][0] == "\\" or \
+        if d["kind"] not in ("define", "draw") or d.get("object") or d.get("params") is not None or not x or x[0] != "call" or x[1][0] == "\\" or \
                 x[1] not in s.defs or not s.is_shape(x, {}):
             continue
         out.append(f"{d['file']}:{d['line']}: slow: {d.get('name') or 'this drawing'} is nothing but a call of {x[1]}, which gives a point or a "

@@ -33,6 +33,8 @@ icons! {
     PlayOn ("arrow-infinite") "f M0.5 54.5 C0 42 5 34.8 14 34.8 C20.5 35 20.5 45.3 14 45.3 C8 45.3 6 48 0.5 54.5 Z|f O27 40 5.3 O40.3 40 5.3 O53.5 40 5.3|f R62 34.7 15 10.6 5.3|r2 M72.7 24.5 L88 40 L72.7 56 Z"
     Wrench ("wrench") "s27 M15 75 L45 45|f O63 27.5 27|x M85 7.5 L57 17.5 L55 30 L64 39 L91 30 L100 20 Z|x O15 75 5"
     Gear ("settings") "f O45 45 33|r4*8 M38.5 2.5 L51.5 2.5 L55 16 L35 16 Z|x O45 45 16"
+    // of the engine's own: a triangle with its corners
+    Objects "s7 M16 72 L48 16 L76 60 Z|f O16 72 10 O48 16 10 O76 60 10"
     Plus ("plus") "f R0.7 35.5 89 19 5 R35.5 0.7 19 89 5"
     Minus ("minus") "f R0.7 35.5 89 19 5"
     Clear ("remove") "f@45 R-9 35.5 108 19 4 R35.5 -9 19 108 4"
@@ -71,6 +73,10 @@ icons! {
     Polygon ("polygon-solid") "s5 M25 27.5 L65.5 49.5 L36.5 63.5 Z"
     PolygonDashed ("polygon-dashed") "s5 M26 27.5 L28 29 M35.5 34 L41 37 M49.5 41.5 L54.5 44 M62 48 L65 49.5 L62 51 M54 54.5 L47 58 M39 62 L36.5 63.5 L35.5 61.5 M33.5 54 L31.5 47 M29.5 41.5 L28 36"
     PolygonDotted ("polygon-dotted") "f O25.7 27.7 2.9 O33.3 32 2.9 O41 36.5 2.9 O48.7 41 2.9 O56.3 45.3 2.9 O64 49.5 2.9 O57 53 2.9 O50 56.5 2.9 O43 60 2.9 O36 63.7 2.9 O33.5 54.5 2.9 O31 45.7 2.9 O28.5 36.7 2.9"
+    Cube ("3d-cube") "b3.6 M3 19.3 L33.8 4 M33.8 4 L87 12 M87 12 L57.4 28 M57.4 28 L3 19.3 M3 78 L33.8 62 M33.8 62 L87 72 M87 72 L57.4 86.5 M57.4 86.5 L3 78 M3 19.3 L3 78 M33.8 4 L33.8 62 M87 12 L87 72 M57.4 28 L57.4 86.5"
+    Depth ("3d-perspective") "b3.2 M3.8 18.9 L31.4 15.4 M31.4 15.4 L65.1 18.9 M65.1 18.9 L50.2 22.4 M50.2 22.4 L3.8 18.9 M8.4 61.8 L31.4 47.2 M31.4 47.2 L61.4 54.8 M61.4 54.8 L47.1 76.5 M47.1 76.5 L8.4 61.8 M3.8 18.9 L8.4 61.8 M31.4 15.4 L31.4 47.2 M65.1 18.9 L61.4 54.8 M50.2 22.4 L47.1 76.5|s1.4 M3.8 18.9 L7.6 18.6 M10.7 18.4 L14.5 18.1 M17.6 17.9 L21.4 17.7 M24.5 17.4 L28.4 17.2 M31.5 17 L35.3 16.7 M38.4 16.5 L42.2 16.2 M45.3 16 L49.1 15.7 M52.3 15.5 L56.1 15.2 M59.2 15 L63 14.7 M66.1 14.5 L69.9 14.2 M73.1 14 L76.9 13.8 M80 13.5 L83.8 13.3 M65.1 18.9 L68.1 18.1 M70.6 17.4 L73.6 16.6 M76 16 L79 15.2 M81.5 14.5 L84.5 13.7 M50.2 22.4 L54.2 21.4 M57.5 20.5 L61.6 19.5 M64.9 18.7 L68.9 17.6 M72.2 16.8 L76.3 15.8 M79.6 14.9 L83.6 13.9 M31.4 47.2 L34.8 45.2 M37.6 43.5 L41 41.4 M43.8 39.6 L47.1 37.6 M49.9 35.8 L53.3 33.8 M56.1 32 L59.5 30 M62.3 28.2 L65.7 26.2 M68.4 24.5 L71.8 22.4 M74.6 20.6 L78 18.6 M80.8 16.9 L84.2 14.8 M61.4 54.8 L63.4 51.5 M65.1 48.8 L67.1 45.5 M68.7 42.8 L70.7 39.6 M72.4 36.9 L74.4 33.6 M76 30.9 L78 27.6 M79.6 25 L81.6 21.7 M83.3 19 L85.3 15.7"
+    Net "b5 M2.5 2.5 L87.5 2.5 L87.5 87.5 L2.5 87.5 Z|b6.5 M45 2.5 L45 87.5 M2.5 45 L87.5 45|b2.6 M16.7 2.5 L16.7 87.5 M2.5 16.7 L87.5 16.7 M30.8 2.5 L30.8 87.5 M2.5 30.8 L87.5 30.8 M59.2 2.5 L59.2 87.5 M2.5 59.2 L87.5 59.2 M73.3 2.5 L73.3 87.5 M2.5 73.3 L87.5 73.3"
+    Surface ("3d") "f M22 44.4 C25 36 31 27.1 36.5 27.1 C41 27.1 45 31 47.6 35 C41 40 36.5 48 34.5 57 C33 61 32 62.7 30.2 62.7 C26 62.7 23.5 54 22 44.4 Z|f M37 57.5 C38.5 47 45 35 55.4 35 C62 35 67.5 43 69.1 49.5 C68 55 65 60.2 61.6 60.2 C57.5 60.2 55 46.7 47.6 46.7 C43.5 46.7 40 52 37 57.5 Z"
     PolygonFilled ("polygon-filled") "f M26 28 L64.7 49.5 L37 63 Z"
     ShadeBelow ("shaded-inequality-shade2") "f M77 14.5 C95 34 93 62 76 77.5 C58 94 32 93 14.3 77.7 Z"
     ShadeLine ("shaded-inequality-dash") "b7.5 M11 79 L19 71 M29 61 L41 49 M49 41 L61 29 M68 22 L76 14"
@@ -154,14 +160,21 @@ pub type Drawn = ([f32; 2], [u32; 2], Vec<u8>);
 
 /// a sign in white on nothing; its square of `s` pixels begins at 0, 0
 pub fn draw(which: u16, s: f32, turned: u16, by: [f32; 2]) -> Option<Drawn> {
+    draw_parts(SHAPES.get(which as usize)?, s, Transform::from_rotate_at(turned as f32, 45.0, if which == Icon::Bar as u16 || which == Icon::BarEdge as u16 { 43.33 } else { 45.0 }), by)
+}
+/// the same for parts that are written while the program runs
+pub fn draw_text(parts: &str, s: f32, by: [f32; 2]) -> Option<Drawn> {
+    draw_parts(parts, s, Transform::identity(), by)
+}
+fn draw_parts(parts: &str, s: f32, turned: Transform, by: [f32; 2]) -> Option<Drawn> {
     let u = s / 90.0;
     // a little air, for what reaches out of the square
     let air = (s * 0.06).ceil().max(1.0);
     let side = (s + 2.0 * air + by[0].max(by[1])).ceil() as u32;
     let mut pixels = vec![0; (side * side * 4) as usize];
     let mut map = PixmapMut::from_bytes(&mut pixels, side, side)?;
-    let place = Transform::from_translate(air + by[0], air + by[1]).pre_scale(u, u).pre_concat(Transform::from_rotate_at(turned as f32, 45.0, if which == Icon::Bar as u16 || which == Icon::BarEdge as u16 { 43.33 } else { 45.0 }));
-    for part in SHAPES.get(which as usize)?.split('|').filter(|p| !p.is_empty()) {
+    let place = Transform::from_translate(air + by[0], air + by[1]).pre_scale(u, u).pre_concat(turned);
+    for part in parts.split('|').filter(|p| !p.is_empty()) {
         let (head, body) = part.split_once(' ').map(|(h, b)| if h.contains(['M', 'O', 'R']) { let k = h.find(['M', 'O', 'R']).unwrap(); (&part[..k], &part[k..]) } else { (h, b) })?;
         let path = path(body)?;
         let mut paint = Paint { anti_alias: true, ..Default::default() };

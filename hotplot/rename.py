@@ -6,8 +6,9 @@ import json
 import re
 
 from .formula import TOKEN, split_define
-from .graphs import formula_of, labels, spots, ticker_spots
+from .graphs import ONLY_THERE, SPACE, formula_of, labels, product, spots, ticker_spots
 from .names import Locals, desmos
+from .signs import OBJECT
 
 
 def replace_names(latex, f):
@@ -24,7 +25,7 @@ def rename(state, memory, prefix=None, extra=()):
     """state with new names. memory: names {new: old}, locals {key: {new: old}}, items [{key, id}]. prefix: how notes
     start that keep a definition; extra: [[pattern, name]] for names that tools made up"""
     state = json.loads(json.dumps(state))
-    glob = {old: desmos(new) for new, old in memory["names"].items()}
+    glob = {old: old if old[0] == OBJECT else desmos(new) for new, old in memory["names"].items()}
     key_of = {x["id"]: x["key"] for x in memory["items"]}
     own_of = {i: {old: new for new, old in memory["locals"].get(k, {}).items()} for i, k in key_of.items()}
     own_of["ticker"] = {old: new for new, old in memory["locals"].get("ticker", {}).items()}
@@ -39,7 +40,8 @@ def rename(state, memory, prefix=None, extra=()):
     items = state["expressions"]["list"]
     defined = {split_define(formula_of(e, prefix))[0]: e["id"] for e in items} | {
         split_define(c.get("latex", "") + "=")[0]: e["id"] for e in items for c in e.get("columns", [])}
-    defined.pop(None, None)
+    for n in {None} | (ONLY_THERE if product(state) == SPACE else set()):      # z = x * y defines nothing there
+        defined.pop(n, None)
     for n in defined:
         if n not in glob and made_up(n):
             glob[n] = desmos(made_up(n))

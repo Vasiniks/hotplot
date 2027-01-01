@@ -3,22 +3,24 @@
 compile       files, main   {"graph", "ids", "places", "said", "types", "parts", "hidden", "notes", "warnings", "count"} or {"mistakes"}
                             places: {file: {line: [first, last] item number}}, ids: {item id: [file, line, made together with others]}
 back          files, main, before, after    back.write_back: changes made in the graph, as changes of the program
-import        graph         {"files": {name: text}}, a program that makes this graph
+import        graph         {"files": {name: text}}, a program that makes this graph (or notebook)
 tidy          text, types (true, false or null: leave them)     {"text"} or {"error", "line"}
 from_desmos   text          {"text", "left"}
 explain       files, main, name     {"text"}
 words         {}            everything the language knows by itself, for colours, completing and explaining
+A notebook (notebook.py; one of its files is notebook.json) compiles to {"notebook", "count", "notes"} or {"mistakes"}.
 files is {name: text}; the text of pictures/cat.png is its address, data:image/png;base64,...
 A mistake is {"file", "line", "text"}; file and line may be null."""
 import contextlib
 import io
 import json
+import os
 import re
 import tempfile
 import traceback
 from pathlib import Path
 
-from . import syntax
+from . import notebook, syntax
 from .back import write_back
 from .build import compile_project, explain, roomy
 from .check import OPTIONS
@@ -42,15 +44,21 @@ def mistakes(said, folder, main):
     for x in dict.fromkeys(said.split("\n")):
         if re.fullmatch(r"\d+ mistakes?", x) or not x:
             continue
-        m = re.match(r"([^:\n]+\.plot|graph\.settings):(\d+): (.*)", x)
+        m = re.match(r"([^:\n]+\.plot|(?:[\w-]+/)?graph\.settings):(\d+): (.*)", x)
         out.append({"file": main if m[1] == "main.plot" else m[1], "line": int(m[2]), "text": m[3]} if m else
-                   {"file": None, "line": None, "text": x.replace(folder, "").replace("main.plot", "the program")})
+                   {"file": None, "line": None, "text": x.replace(folder + os.sep, "/").replace(folder, "").replace("main.plot", "the program")})
     return out
 
 
 def compiled(files, main="main.plot"):
     own = lambda f: main if f == "main.plot" else f  # noqa: E731
     with folder_of(files, main) as folder:
+        if notebook.is_notebook(folder):
+            try:
+                page, builders = notebook.compiled(folder)
+            except SystemExit as e:
+                return {"mistakes": mistakes(str(e), folder, main)}
+            return {"count": len(page["cells"]), "notebook": page, "notes": [mistakes(m, folder, main)[0] for m in notebook.notes(builders)]}
         try:
             _, finish, _, b = compile_project(Project(folder))
             graph = finish()
@@ -77,16 +85,19 @@ def taken_over(graph):
         file = Path(folder, "graph.txt")
         file.write_text(json.dumps(graph), "utf-8")
         with contextlib.redirect_stdout(io.StringIO()) as said:
-            take_over(str(file), str(Path(folder, "project")), True)
-            try:
-                types_into(str(Path(folder, "project")))
-            except (SystemExit, syntax.SourceError):          # it works without them, too
-                pass
+            if notebook.is_page(graph):
+                notebook.take_page(graph, str(Path(folder, "project")), True)
+            else:
+                take_over(str(file), str(Path(folder, "project")), True)
+                try:
+                    types_into(str(Path(folder, "project")))
+                except (SystemExit, syntax.SourceError):      # it works without them, too
+                    pass
         out = {}
         for p in sorted(Path(folder, "project").rglob("*")):
             if p.is_file():
                 name = p.relative_to(Path(folder, "project")).as_posix()
-                out[name] = data_address(name, p.read_bytes()) if name.startswith("pictures/") else p.read_text("utf-8")
+                out[name] = data_address(name, p.read_bytes()) if "pictures" in name.split("/")[:-1] else p.read_text("utf-8")
         return {"files": out, "said": said.getvalue()}
 
 

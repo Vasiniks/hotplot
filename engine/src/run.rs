@@ -929,7 +929,10 @@ impl Graph {
                     return self.one_of(c, m, i, |g, b| g.val(c, b)).unwrap_or(Val::undefined(ty));
                 }
                 let h = self.held(c, *l);
-                self.look(&h).at(i)
+                match self.look(&h).at(i) {
+                    Val::Polygon(p) if p.is_empty() && ty == Ty::Segment => Val::undefined(ty),
+                    v => v,
+                }
             }
             Node::MakePolygon(ps) => {
                 let mut v = Vec::with_capacity(ps.len());
@@ -1467,6 +1470,7 @@ pub fn choose(l: &Val, at: &[usize]) -> Val {
         Val::Points(l) => Val::Points(Row::new(at.iter().map(|&i| l.get(i).copied().unwrap_or(NO_POINT)).collect())),
         Val::Polygons(l) => Val::Polygons(Rc::new(at.iter().map(|&i| l.get(i).cloned().unwrap_or_default()).collect())),
         Val::Colors(_) => Val::collect(Ty::Color, at.iter().map(|&i| l.at(i))),
+        Val::Things(s) if s.first().is_some_and(|d| d.shape().is_some()) => Val::collect(Ty::Thing(s[0].shape().unwrap()), at.iter().map(|&i| l.at(i))),
         Val::Things(s) if s.first().is_some_and(|d| d.space().is_some()) => Val::collect(Ty::Thing(crate::value::Thing::Space), at.iter().map(|&i| l.at(i))),
         Val::Things(l) => Val::Things(Rc::new(at.iter().map(|&i| l.get(i).cloned().unwrap_or(Rc::new(crate::value::Data::None))).collect())),
         v => v.clone(),

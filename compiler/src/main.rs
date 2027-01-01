@@ -5,8 +5,9 @@ use hotplot_compiler::bytes::{base64, from_base64};
 use hotplot_compiler::differ::differences;
 use hotplot_compiler::graphs::{items, load, normal_state, save};
 use hotplot_compiler::importer::{rows_of, take_over};
-use hotplot_compiler::json::Object;
-use hotplot_compiler::project::{Files, Project, data_address};
+use hotplot_compiler::json::{Object, parse};
+use hotplot_compiler::notebook::{self, Part};
+use hotplot_compiler::project::{Files, Project, Settings, data_address};
 use hotplot_compiler::python::plain_line_ends;
 use hotplot_compiler::tidy::{retold, types_into};
 use std::io::Write;
@@ -162,6 +163,16 @@ fn graph(path: &str) -> Result<Object, End> {
 }
 
 fn check(folder: &Folder, strict: bool) -> Done {
+    if notebook::is_notebook(folder) {
+        let done = notebook::compiled(folder)?;
+        let missing = if strict { done.missing_types() } else { vec![] };
+        if !missing.is_empty() {
+            return Err(End::Said(format!("{}\n{} mistakes (hotplot tidy --types FILE or FOLDER writes the missing types)", missing.join("\n"), missing.len())));
+        }
+        done.notes().iter().for_each(|m| say(&format!("note: {m}")));
+        say(&done.told());
+        return Ok(());
+    }
     let project = Project::new(folder)?;
     let done = compile(&project)?;
     let missing = if strict { done.missing_types() } else { vec![] };
@@ -173,7 +184,24 @@ fn check(folder: &Folder, strict: bool) -> Done {
     Ok(())
 }
 
+/// where a graph or notebook goes, and what is told about it
+fn put_out(folder: &Folder, set: &Settings, out: Option<&str>, text: &str) -> Done {
+    let mut path = full(folder.0.join(&set.root)).join(&set.output);
+    if let Some(out) = out {
+        path = full(out).join(path.file_name().unwrap_or_default());
+    }
+    write(&path, text)?;
+    say(&format!("{}: {} KB", path.display(), text.len() / 1024));
+    Ok(())
+}
+
 fn build(folder: &Folder, out: Option<&str>, old_names: bool, only_graph: bool) -> Done {
+    if notebook::is_notebook(folder) {
+        let done = notebook::compiled(folder)?;
+        done.notes().iter().for_each(|m| say(m));
+        say(&done.told());
+        return put_out(folder, &done.set, out, &notebook::save(&done.page));
+    }
     let project = Project::new(folder)?;
     let mut done = compile(&project)?;
     if !project.set.builds.is_empty() && !only_graph {
@@ -185,22 +213,18 @@ fn build(folder: &Folder, out: Option<&str>, old_names: bool, only_graph: bool) 
     }
     let many = items(&done.graph(&project, true)?).len(); // without the folders that are new
     say(&format!("{} names, {many} items, {} folders: no mistakes", done.b.names.len(), done.folders()));
-    let mut path = full(folder.0.join(&project.set.root)).join(&project.set.output);
-    if let Some(out) = out {
-        path = full(out).join(path.file_name().unwrap_or_default());
-    }
-    let text = save(&done.graph(&project, old_names)?);
-    write(&path, &text)?;
-    say(&format!("{}: {} KB", path.display(), text.len() / 1024));
-    Ok(())
+    put_out(folder, &project.set, out, &save(&done.graph(&project, old_names)?))
 }
 
 fn types(folder: &Folder) -> Done {
-    let project = Project::new(folder)?;
-    for (d, word) in compile(&project)?.type_words() {
-        let Some(word) = word else { continue };
-        let params = d.params.as_ref().filter(|params| !params.is_empty()).map_or(String::new(), |params| format!("({})", params.join(", ")));
-        say(&format!("{}: {word} {}{params}", d.at, d.name()));
+    for name in notebook::folders(folder)? {
+        let part = Part { files: folder, name: &name };
+        let project = Project::new(&part)?;
+        for (d, word) in compile(&project)?.type_words() {
+            let Some(word) = word.filter(|_| !d.at.file.starts_with("../")) else { continue };
+            let params = d.params.as_ref().filter(|params| !params.is_empty()).map_or(String::new(), |params| format!("({})", params.join(", ")));
+            say(&notebook::placed(&name, &format!("{}: {word} {}{params}", d.at, d.name())));
+        }
     }
     Ok(())
 }
@@ -211,9 +235,12 @@ fn tidied(file: &str, types: Option<bool>) -> Done {
         if types != Some(true) {
             return Err(End::Said("a whole project: only with --types; else name the files".into()));
         }
-        for (name, text, many) in types_into(&project_in(&[file]), file)? {
-            write(&Path::new(file).join(&*name), text)?;
-            say(&format!("{name}: {many} lines"));
+        for part in notebook::folders(&project_in(&[file]))? {
+            let place = Path::new(file).join(&part);
+            for (name, text, many) in types_into(&Folder(full(&place)), &place.display().to_string())? {
+                write(&place.join(&*name), text)?;
+                say(&format!("{part}{}{name}: {many} lines", if part.is_empty() { "" } else { "/" }));
+            }
         }
         return Ok(());
     }
@@ -227,11 +254,23 @@ fn tidied(file: &str, types: Option<bool>) -> Done {
 }
 
 fn differ(a: &str, b: &str, normal: bool) -> Done {
+    let [as_page, bs_page] = [a, b].map(|path| read(path).ok().and_then(|text| page_of(&text)));
+    if let (Some(a), Some(b)) = (as_page, bs_page) {
+        return tell_found(notebook::differences(&a, &b));
+    }
     let (mut a, mut b) = (graph(a)?, graph(b)?);
     if normal {
         (a, b) = (normal_state(&a, None), normal_state(&b, None));
     }
-    let found = differences(&a, &b);
+    tell_found(differences(&a, &b))
+}
+
+/// the notebook in a file, if it is one
+fn page_of(text: &str) -> Option<Object> {
+    parse(text).ok()?.as_object().filter(|page| notebook::is_page(page)).cloned()
+}
+
+fn tell_found(found: Vec<String>) -> Done {
     found.iter().take(40).for_each(|m| say(m));
     say(&format!("{} differences", found.len()));
     if found.is_empty() { Ok(()) } else { Err(End::Code(1)) }
@@ -245,8 +284,58 @@ fn files_under(folder: &Path) -> Vec<PathBuf> {
     entries.into_iter().flat_map(|path| if is_folder(&path) { files_under(&path) } else { vec![path] }).collect()
 }
 
+/// what of a notebook an import may write anew: names with / between them
+fn sources(folder: &Folder) -> Result<Vec<String>, End> {
+    let mut out = vec![];
+    let known = notebook::known_files();
+    for part in notebook::folders(folder)? {
+        let place = folder.0.join(&part);
+        for path in files_under(&place) {
+            let name = path.strip_prefix(&place).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            if name.ends_with(".plot") || known.contains(&*name) || name.strip_prefix("pictures/").is_some_and(|name| !name.contains('/')) {
+                out.push(if part.is_empty() { name } else { format!("{part}/{name}") });
+            }
+        }
+    }
+    // (those of the page's own folder are also those of its graphs)
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+fn import_page(page: &Object, folder: &Folder, draft: bool) -> Done {
+    let before = sources(folder)?;
+    let rows_in = |part: &str| {
+        let is_source = |path: &PathBuf| path.extension().is_some_and(|end| end == "plot");
+        let read = |path: PathBuf| Some((path.file_name()?.to_string_lossy().into_owned(), plain_line_ends(&fs::read_to_string(path).ok()?)));
+        rows_of(&files_under(&folder.0.join(part)).into_iter().filter(is_source).filter_map(read).collect::<Vec<_>>())
+    };
+    let made = notebook::take_page(folder, page, draft, &rows_in)?;
+    if made.wrong != 1 {
+        let is_written = |name: &str| name.ends_with(".plot") || name.starts_with("pictures/") || name.contains("/pictures/");
+        // a graph that is gone from the page
+        let is_gone = |name: &str| name.split_once('/').is_some_and(|(part, rest)| rest == "memory.json" && !made.files.contains_key(&format!("{part}/memory.json")));
+        let gone: Vec<&str> = before.iter().filter(|name| is_gone(name)).filter_map(|name| Some(name.split_once('/')?.0)).collect();
+        let goes = |name: &str| !made.files.contains_key(name) && (is_written(name) || name.split_once('/').is_some_and(|(part, _)| gone.contains(&part)));
+        for name in before.iter().filter(|name| goes(name)) {
+            fs::remove_file(folder.0.join(name)).map_err(|e| End::Said(format!("{name}: {e}")))?;
+        }
+        for (name, text) in &made.files {
+            match text.split_once(',').filter(|_| name.starts_with("pictures/") || name.contains("/pictures/")) {
+                Some((_, data)) => write(&folder.0.join(name), from_base64(data).unwrap_or_default())?,
+                None => write(&folder.0.join(name), text)?,
+            }
+        }
+    }
+    made.said.iter().for_each(|m| say(m));
+    if made.wrong == 0 { Ok(()) } else { Err(End::Code(made.wrong)) }
+}
+
 fn import(from: &str, folder: &str, draft: bool) -> Done {
     let folder = project_in(&[folder]);
+    if let Some(page) = page_of(&read(from)?) {
+        return import_page(&page, &folder, draft);
+    }
     let state = graph(from)?;
     let (pictures, there) = (folder.0.join("pictures"), files_under(&folder.0));
     let is_source = |path: &&PathBuf| path.extension().is_some_and(|end| end == "plot");

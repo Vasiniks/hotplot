@@ -55,7 +55,7 @@ impl Graph {
         self.grow();
         self.connect();
         for i in 0..self.items.len() {
-            if !matches!(self.items[i].kind, Kind::Formula | Kind::NotYet(_)) {
+            if !matches!(self.items[i].kind, Kind::Formula | Kind::NotYet(_)) || self.space.as_ref().is_some_and(|s| s.forms.contains_key(&i) || s.verdicts.get(&i).is_some_and(|v| !v.drawn)) {
                 continue;
             }
             let Some(d) = self.items[i].def else { continue };
@@ -64,7 +64,8 @@ impl Graph {
             let on = |g: &mut Graph, a: &Ast, v: Name| {
                 let mut all = HashSet::new();
                 names_in(a, &mut vec![], &mut all);
-                free(g, v) && (all.contains(&v) || all.iter().any(|&n| g.hangs_on(n, v)))
+                // (a function that is called may give v a value where it is read)
+                free(g, v) && (all.contains(&v) || all.iter().any(|&n| g.hangs_on(n, v)) && g.free_names(a, &[]).contains(&v))
             };
             let minus = |a: &Ast, b: &Ast| Ast::Op(crate::parse::Op::Sub, Box::new(a.clone()), Box::new(b.clone()));
             // a=z^2 and y=z^2 are drawn over z, whatever that one free name is; lists only over x
@@ -107,7 +108,7 @@ impl Graph {
                     }
                     // of a chain only y or x between two bounds: 1<x+y<3 is refused
                     let solved = |g: &mut Graph| sides.len() == 3 && [x, y].into_iter().any(|n| named(&sides[1], n) && !on(g, &sides[0], n) && !on(g, &sides[2], n));
-                    if sides.len() > 2 && !solved(self) {
+                    if sides.len() > 2 && !solved(self) && (self.space.is_none() || how.contains(&Cmp::Eq)) {
                         continue;
                     }
                     match found {
@@ -351,6 +352,17 @@ impl Graph {
         if s.flat.rough && !(one && codes.len() == 1 && shape != Shape::Path && self.is_near(shape, &codes[0], &plans[0])) {
             return None;
         }
+        Some(Maker { plans, from: s.from })
+    }
+
+    /// the same for a form in space (space.rs); what is only nearly right isn't taken
+    pub fn maker_in_space(&mut self, codes: &[Rc<Code>], vars: usize, many: usize) -> Option<Maker> {
+        let s = self.stretches(codes, vars, many)?;
+        if s.flat.rough || s.from.is_empty() {
+            return None;
+        }
+        let wide = s.flat.outs.len() / s.from.len();
+        let plans = (0..s.from.len()).map(|n| Arc::new(Plan::new(s.flat.only(&(n * wide..(n + 1) * wide).collect::<Vec<_>>())))).collect();
         Some(Maker { plans, from: s.from })
     }
 

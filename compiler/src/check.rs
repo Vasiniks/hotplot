@@ -2,7 +2,7 @@
 use crate::build::Builder;
 use crate::declaration::{Decl, Field, Kind, Place, Var};
 use crate::fragile::FRAGILE;
-use crate::graphs::{FORMULAS, INSIDE};
+use crate::graphs::{FORMULAS, INSIDE, ONLY_THERE};
 use crate::names::desmos;
 use crate::python::close_matches;
 use crate::room;
@@ -372,6 +372,9 @@ pub fn check(decls: &mut [Decl], builder: &mut Builder, new_names: bool) -> Vec<
             if &**n == "i" && unit && !is_raw {
                 bad.push(d.told("i is the imaginary unit here, this graph calculates with complex numbers (complex: yes in graph.settings): choose another name"));
             }
+            if builder.space() && ONLY_THERE.contains(&&**n) && !is_raw {
+                bad.push(d.told(&format!("{n} means something to Desmos 3D by itself: choose another name (a surface is `z = ...`, without a type in front)")));
+            }
             if matches!(&**n, "x" | "y" | "e") && !is_raw {
                 let means = if &**n == "e" { "2.718..." } else { "curves use it" };
                 bad.push(d.told(&format!("{n} means something to Desmos by itself ({means}): choose another name")));
@@ -416,6 +419,7 @@ pub fn check(decls: &mut [Decl], builder: &mut Builder, new_names: bool) -> Vec<
             }
             let mut known: Names = d.params().iter().cloned().chain(bound_in(x).into_iter().map(|(_, n)| n)).collect();
             known.extend(unit.then(|| "i".into()));
+            known.extend(builder.letters().iter().map(|n| Str::from(*n)));
             let mut said = vec![];
             source.walk(x, act, d.params(), &known, &mut said);
             bad.extend(said.into_iter().map(|m| say(d, &what, &m)));
@@ -757,7 +761,7 @@ pub fn overwritten(decls: &[Decl]) -> Vec<String> {
 pub fn slow(decls: &[Decl]) -> Vec<String> {
     let defs = decls.iter().filter(|d| d.is(Kind::Define)).filter_map(|d| Some((d.name().clone(), (d.body.clone()?, d.params().to_vec())))).collect();
     let (mut shapes, mut out) = (Shapes { defs, known: HashMap::new() }, vec![]);
-    for d in decls.iter().filter(|d| matches!(d.kind, Kind::Define | Kind::Draw) && !d.has_params()) {
+    for d in decls.iter().filter(|d| matches!(d.kind, Kind::Define | Kind::Draw) && !d.has_params() && !d.object) {
         let Some(x) = &d.body else { continue };
         let Call(f, ..) = &**x else { continue };
         if shapes.defs.contains_key(f) && shapes.is_shape(x, &HashMap::new()) {

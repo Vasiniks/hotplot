@@ -82,6 +82,12 @@ pub fn size_of(text: &str, size: f64) -> [f64; 2] {
     [all.iter().map(|l| l.wide).fold(0.0, f64::max).ceil(), all.iter().map(|l| l.high).sum()]
 }
 
+/// the same to the nearest pixel, as the geometry calculator takes it for its objects
+pub fn round_size_of(text: &str, size: f64) -> [f64; 2] {
+    let all = lines(text, size);
+    [all.iter().map(|l| l.wide).fold(0.0, f64::max).round(), all.iter().map(|l| l.high).sum()]
+}
+
 /// The picture of a label, and where its upper left corner lies from the whole pixel the label's own corner is in. `t.size`: in pixels of the graph.
 /// a letter of a level label: its font and its place there, its size, and where its foot stands (down: on a whole pixel)
 pub struct Letter { pub font: u8, pub glyph: ab_glyph::GlyphId, pub size: f32, pub at: [f32; 2] }

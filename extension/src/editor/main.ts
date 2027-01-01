@@ -7,13 +7,13 @@ import { ask } from '../compiler/client.ts';
 import type { FromEditor, Shown, ToEditor } from '../shared/protocol.ts';
 import { line } from '../shared/line.ts';
 import type { Graph } from '../shared/graph.ts';
-import { blank } from '../shared/graph.ts';
+import { empty } from '../shared/graph.ts';
 import examples from './examples.json' with { type: 'json' };
 import { Decorations } from './decorate.ts';
 import { registerIntellisense, SHOW } from './intellisense.ts';
 import { registerLanguage } from './language.ts';
 import { registerSettings } from './settings.ts';
-import { FILE } from '../shared/settings.ts';
+import { FILE, productOf } from '../shared/settings.ts';
 import type { Entry } from './menu.ts';
 import { openMenu } from './menu.ts';
 import type { Block } from './outline.ts';
@@ -32,6 +32,9 @@ self.MonacoEnvironment = { getWorker: () => new Worker('monaco.worker.js', { typ
 
 interface Problem { level: 'error' | 'warning' | 'info'; text: string; file: string | null; line: number | null; id?: string }
 
+/** a graph without an address of its own: `new`, `geometry/new` */
+const isNew = (key: string) => /(^|\/)new$/.test(key);
+
 class Window {
   private readonly project = new Project();
   private readonly view: monaco.IStandaloneCodeEditor;
@@ -44,6 +47,7 @@ class Window {
   private values = new Map<string, Shown>();
   private key = 'new';
   private title = '';
+  private product: string | null = null;
   private asked = new Map<number, { done: (g: Graph) => void; failed: (e: Error) => void }>();
   private turn = 0;
   private status: Status = { is: 'working' };
@@ -93,9 +97,9 @@ class Window {
     if (m.type === 'opened') {
       this.engine = { on: m.engine }; this.title = m.title;
       const before = await kept(m.key);
-      if (m.key === 'new' && before && m.graph.expressions.list.every(blank) && Object.entries(before.files).some(([f, t]) => f !== FILE && t.trim())) await keep(LAST, before, before.title);
-      this.key = m.key;
-      await this.sync.opened(m.graph, m.key === 'new' && m.graph.expressions.list.every(blank) ? null : before);
+      if (isNew(m.key) && before && empty(m.graph) && Object.entries(before.files).some(([f, t]) => f !== FILE && t.trim())) await keep(LAST + (productOf(m.graph) ?? ''), before, before.title);
+      this.key = m.key; this.product = productOf(m.graph);
+      await this.sync.opened(m.graph, isNew(m.key) && empty(m.graph) ? null : before);
     } else if (m.type === 'edited') await this.sync.edited(m.graph, m.selected);
     else if (m.type === 'applied') {
       const w = this.asked.get(m.turn);
@@ -367,7 +371,7 @@ class Window {
   }
 
   private async more() {
-    const set = this.set, last = await kept(LAST), run = (id: string) => { this.view.focus(); void this.view.getAction(id)?.run(); };
+    const set = this.set, last = await kept(LAST + (this.product ?? '')), run = (id: string) => { this.view.focus(); void this.view.getAction(id)?.run(); };
     const entries: Entry[] = [
       { label: 'Commands', key: 'F1', run: () => run('editor.action.quickCommand') },
       { label: 'Go to name', key: 'Ctrl+Shift+O', run: () => run('editor.action.quickOutline') },
@@ -382,7 +386,7 @@ class Window {
       { label: 'Light, like Desmos', on: set.theme === 'light', run: () => this.change({ theme: 'light' }) },
       { label: 'Dark, like VS Code', on: set.theme === 'dark', run: () => this.change({ theme: 'dark' }) },
       'line', { head: 'Open an example' },
-      ...examples.map(e => ({ label: e.name, run: () => this.replace(e.files as Record<string, string>) })),
+      ...examples.filter(e => e.product === (this.product ?? '')).map(e => ({ label: e.name, run: () => this.replace(e.files as Record<string, string>) })),
       ...(last ? ['line' as const, { label: 'Open the last unsaved program', run: () => { this.show(last.files); void this.sync.restart(); } }] : []),
       'line', { label: 'Download the code', run: () => this.download() },
       { label: 'Language manual', run: () => window.open('manual.html') },
