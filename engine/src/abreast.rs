@@ -90,6 +90,7 @@ impl Col {
             Bin::Sub if plain => self.floats(b, |a, b| a - b),
             Bin::Mul if plain => self.floats(b, |a, b| a * b),
             Bin::Div if plain => self.floats(b, |a, b| a / b),
+            Bin::Pow if plain && matches!(b, Col::One(n) if n.v() == 2.0) => self.floats(b, num::power),
             Bin::Add => self.with(b, Num::add),
             Bin::Sub => self.with(b, Num::sub),
             Bin::Mul => self.with(b, Num::mul),
@@ -193,12 +194,24 @@ struct Look<'a> {
     /// the lists whose elements may stand here, each with the code it belongs to
     elements: Vec<(u32, u32)>,
     seen: Vec<(u32, Id)>,
+    /// functions that call themselves and are being looked at
+    within: Vec<u32>,
 }
 impl Look<'_> {
     fn all(&mut self, &(c, code, deep): &(&Code, u32, usize), l: &[Id]) -> bool {
         l.iter().all(|&x| self.goes(c, code, x, deep))
     }
+    /// what a round gives: that, or a point in space made of numbers
+    fn round(&mut self, c: &Code, n: Id) -> bool {
+        match in_space(c, n) {
+            Some(p) => p.iter().all(|&x| self.goes(c, ROOT, x, 0)),
+            None => !matches!(c.tys[n as usize], Ty::Thing(_)) && self.goes(c, ROOT, n, 0),
+        }
+    }
     fn goes(&mut self, c: &Code, code: u32, n: Id, deep: usize) -> bool {
+        if c.tall {
+            return false;
+        }
         if self.seen.contains(&(code, n)) {
             return true;
         }
@@ -238,8 +251,15 @@ impl Look<'_> {
             },
             Node::Call(k, args) => {
                 let of = self.g.codes[*k as usize].clone();
-                (single || list(c, n)) && !of.again && deep < DEEP && args.iter().all(|&a| matches!(c.tys[a as usize], Ty::Num | Ty::Point) || list(c, a))
-                    && self.all(&here, args) && self.goes(&of, *k, of.root, deep + 1)
+                let fine = (single || list(c, n)) && deep < DEEP && args.iter().all(|&a| matches!(c.tys[a as usize], Ty::Num | Ty::Point) || list(c, a)) && self.all(&here, args);
+                // one that calls itself: as long as some of the places need it
+                if of.again && self.within.contains(k) {
+                    return fine && single;
+                }
+                if of.again { self.within.push(*k) }
+                let y = fine && (!of.again || of.line && single) && self.goes(&of, *k, of.root, deep + 1);
+                if of.again { self.within.pop(); }
+                y
             }
             _ => false,
         };
@@ -249,6 +269,12 @@ impl Look<'_> {
         y
     }
 }
+/// the three numbers of a point in space, if that is what is made here
+fn in_space(c: &Code, n: Id) -> Option<&[Id]> {
+    match &c.nodes[n as usize] { Node::Extra(k, args) if crate::extra::ALL[*k].name == " space" => Some(args), _ => None }
+}
+/// So many calls of a function that calls itself may be open for many places: a browser has little room on its stack.
+const INSIDE: usize = 130;
 fn list(c: &Code, l: Id) -> bool {
     matches!(c.tys[l as usize], Ty::Nums | Ty::Points)
 }
@@ -260,7 +286,7 @@ impl Graph {
             return None;
         }
         let fits = m.abreast.get().unwrap_or_else(|| {
-            let y = Look { g: self, lazy: vec![], elements: m.sources.iter().map(|s| (ROOT, s.0)).collect(), seen: vec![] }.goes(c, ROOT, m.body, 0);
+            let y = Look { g: self, lazy: vec![], elements: m.sources.iter().map(|s| (ROOT, s.0)).collect(), seen: vec![], within: vec![] }.round(c, m.body);
             m.abreast.set(Some(y));
             y
         });
@@ -276,7 +302,7 @@ impl Graph {
             return None;
         }
         let fits = f.abreast.get().unwrap_or_else(|| {
-            let y = Look { g: self, lazy: f.lazy.clone(), elements: vec![], seen: vec![] }.goes(c, ROOT, f.body, 0);
+            let y = Look { g: self, lazy: f.lazy.clone(), elements: vec![], seen: vec![], within: vec![] }.round(c, f.body);
             f.abreast.set(Some(y));
             y
         });
@@ -301,6 +327,14 @@ impl Graph {
         self.abreast(c, a, n, |g, f| {
             let [x, y] = g.pair(f, body);
             all.extend((0..f.rows.len()).map(|i| [x.at(i), y.at(i)]));
+        }).then_some(all)
+    }
+    pub fn spaces_abreast(&mut self, c: &Code, a: &Around, n: usize, body: Id) -> Option<Vec<[Num; 3]>> {
+        let p = in_space(c, body)?;
+        let mut all = Vec::with_capacity(n);
+        self.abreast(c, a, n, |g, f| {
+            let y = [g.col(f, p[0]), g.col(f, p[1]), g.col(f, p[2])];
+            all.extend((0..f.rows.len()).map(|i| [y[0].at(i), y[1].at(i), y[2].at(i)]));
         }).then_some(all)
     }
     pub fn conds_abreast(&mut self, c: &Code, a: &Around, n: usize, body: Id) -> Option<Vec<bool>> {
@@ -331,7 +365,7 @@ impl Graph {
     /// the body of a sum or an integral for these values of its variable
     pub fn run_abreast(&mut self, c: &Code, b: &Run, at: Vec<Num>) -> Option<Vec<Num>> {
         let fits = !one_by_one() && b.abreast.get().unwrap_or_else(|| {
-            let y = Look { g: self, lazy: b.lazy.clone(), elements: vec![], seen: vec![] }.goes(c, ROOT, b.body, 0);
+            let y = Look { g: self, lazy: b.lazy.clone(), elements: vec![], seen: vec![], within: vec![] }.goes(c, ROOT, b.body, 0);
             b.abreast.set(Some(y));
             y
         });
@@ -439,9 +473,24 @@ impl Graph {
     }
     /// a function, for all rounds at once
     fn call_abreast(&mut self, f: &mut Frame, code: u32, args: &[Id]) -> Cols {
-        let bound = args.iter().enumerate().map(|(i, &a)| (i as u32, self.cols(f, a))).collect();
+        let mut bound: Vec<(u32, Cols)> = args.iter().enumerate().map(|(i, &a)| (i as u32, self.cols(f, a))).collect();
         let code = self.codes[code as usize].clone();
-        self.cols(&mut Frame { c: &code, around: None, rows: f.rows, bound, steps: vec![] }, code.root)
+        if !code.again {
+            return self.cols(&mut Frame { c: &code, around: None, rows: f.rows, bound, steps: vec![] }, code.root);
+        }
+        if self.too_long || self.side + self.depth >= INSIDE {
+            self.too_long = true;
+            return if code.tys[code.root as usize] == Ty::Point { Cols::Point(NO_POINT.map(Col::One)) } else { Cols::Num(Col::One(NAN)) };
+        }
+        // (as `called` in run.rs: inside it counts in floats only)
+        let plain = std::mem::replace(&mut self.plain, true);
+        bound.iter_mut().for_each(|b| b.1 = match std::mem::replace(&mut b.1, Cols::Still(Val::None)) { Cols::Num(c) => Cols::Num(c.plain()), Cols::Point(p) => Cols::Point(p.map(Col::plain)), v => v });
+        self.side += 1;
+        let y = self.cols(&mut Frame { c: &code, around: None, rows: f.rows, bound, steps: vec![] }, code.root);
+        self.side -= 1;
+        self.plain = plain;
+        if plain { return y }
+        match y { Cols::Num(c) => Cols::Num(c.each(Num::settled)), Cols::Point(p) => Cols::Point(p.map(|c| c.each(Num::settled))), v => v }
     }
     /// One of two ways for each round. Where few go a way that takes some steps, only they go it.
     fn either(&mut self, f: &mut Frame, q: Id, ways: [Id; 2]) -> (Option<Cond>, [Option<Cols>; 2]) {
@@ -736,6 +785,40 @@ mod tests {
         }
         // (only three numbers long)
         assert_eq!(not, ["S\\left(A\\right)"], "one by one");
+    }
+    /// functions that call themselves, for many places at once: the same as one after the other, also where a browser's stack is short
+    #[test]
+    fn what_calls_itself_goes_abreast() {
+        let names = ["f(c,n)=(X^2-Y^2,2XY)+c\\operatorname{with}X=f(c,n-1).x,Y=f(c,n-1).y", "f(c,0)=(0,0)", "g(x,n)=\\left\\{n\\le 0:x,0.5g(x+\\frac{1}{n},n-1)+1\\right\\}", "h(p,q,a,b,n)=\\left\\{p^2+q^2>4:n,n=0:0,h(p^2-q^2+a,2pq+b,a,b,n-1)\\right\\}",
+            "F(n)=\\left\\{n<2:n,F(n-1)+F(n-2)\\right\\}", "w(n)=\\left\\{n<1:0.3,w(n-1)+0.001w(n-1)^2\\right\\}", "A=[1...60]"];
+        // and whether they are tried (some are too deep, which is found out then)
+        let cases = [("f((t/40,0.3),20)\\operatorname{for}t=A", true), ("f((t/40,a/9),30).x\\operatorname{for}t=A,a=[1...9]", true), ("(a/40,b/9,f((a/40,b/9),12).x)\\operatorname{for}a=A,b=[1...9]", true), ("g(A,7)", true), ("g(t/7,t)\\operatorname{for}t=A", true),
+            ("h(0,0,t/30-1,0.2,50)\\operatorname{for}t=A", true), ("h(0,0,t/30-1,0.2,700)\\operatorname{for}t=A", true), ("F(A/4)", false), ("w(A)", true), ("w(200-A)", true), ("w(A+500)", true), ("a+f((a/50,0.1),50).y\\operatorname{for}a=A", true)];
+        // (`step`: a browser has room for 150 calls, and then some)
+        let with = move |one: bool, step: usize| cases.map(|(case, goes)| {
+            ONE_BY_ONE.set(one);
+            WENT.set(0);
+            let list: Vec<_> = names.iter().copied().chain([&*format!("L={case}")]).enumerate().map(|(i, l)| json!({ "type": "expression", "id": i.to_string(), "latex": l, "color": "#c74440" })).collect();
+            let mut g = Graph::load(&json!({ "expressions": { "list": list }, "graph": { "viewport": {}, "product": "graphing-3d" } }), (600.0, 600.0)).unwrap();
+            g.step = step;
+            let d = g.items.last().unwrap().def.unwrap_or_else(|| panic!("{case}"));
+            g.fresh(d);
+            let d = &g.defs[d as usize];
+            assert!(d.failed.is_none() && d.error.is_none(), "{case}: {:?} {:?}", d.failed, d.error.as_ref().map(|e| &e.text));
+            let v: Vec<Num> = match &d.val { Val::Things(l) => l.iter().flat_map(|d| d.space().unwrap()).collect(), v => numbers(v) };
+            assert!(v.len() > 50, "{case}: {}", v.len());
+            assert_eq!(WENT.get() > 0, goes && !one, "{case} with {step}");
+            (case, v)
+        });
+        let on = |room: usize, one: bool, step: usize| std::thread::Builder::new().stack_size(room).spawn(move || with(one, step)).unwrap().join().unwrap();
+        for (a, b) in [(on(1 << 26, true, 10_000), on(1 << 26, false, 10_000)), (on(1 << 20, true, 150), on(1 << 20, false, 150))] {
+            for ((case, a), (_, b)) in a.iter().zip(&b) {
+                assert_eq!(a.len(), b.len(), "{case}");
+                for (i, (a, b)) in a.iter().zip(b).enumerate() {
+                    assert!((a.n.to_bits() == b.n.to_bits() || a.n.is_nan() && b.n.is_nan()) && a.d.to_bits() == b.d.to_bits(), "{case} [{i}]: {a:?} one by one, {b:?} abreast");
+                }
+            }
+        }
     }
     /// formulas made by chance
     #[test]

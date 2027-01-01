@@ -52,7 +52,7 @@ pub struct Gpu {
     /// the list beside the graph: its triangles, and the picture with its letters; None until there is a list
     side: Option<(wgpu::Buffer, wgpu::Buffer, wgpu::Texture, wgpu::BindGroup)>,
     /// for the 3D calculator
-    solids: Option<crate::solid::Solids>,
+    pub solids: Option<crate::solid::Solids>,
     white: wgpu::BindGroup,
     pictures: Vec<wgpu::BindGroup>,
     words: Vec<Option<wgpu::BindGroup>>,

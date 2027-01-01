@@ -271,6 +271,7 @@ impl Sheet {
     }
     pub fn same(&self, o: &Sheet) -> bool {
         self.vertices == o.vertices && self.indices == o.indices && self.parts == o.parts && self.meshes.len() == o.meshes.len() && self.meshes.iter().zip(&o.meshes).all(|(a, b)| a.0.id == b.0.id && a.1 == b.1) && self.areas.len() == o.areas.len() && self.areas.iter().zip(&o.areas).all(|(a, b)| a.same(b)) && self.covers == o.covers && self.dots == o.dots && self.scale == o.scale && self.paper == o.paper && self.inverted == o.inverted
+            && match (&self.solid, &o.solid) { (None, None) => true, (Some(a), Some(b)) => a.same(b), _ => false }
     }
 }
 
@@ -328,6 +329,8 @@ pub struct Scene {
     checked: f64,
     /// the paper in the last picture, and when it came to be there
     moved: Option<(View, Instant)>,
+    /// a shape in the box is still coarse (space.rs)
+    coarse: bool,
     /// steps of formulas for areas on the card, of this picture and the last one
     work: [f64; 2],
     pub exported: Vec<([f64; 4], String)>,
@@ -461,7 +464,7 @@ const QUICK: f64 = 100.0;
 impl Scene {
     /// `pictures`: for each item the numbers of its pictures
     pub fn new(g: &Graph, (pictures, sizes): (Vec<[Option<usize>; 3]>, Vec<(u32, u32)>), scale: f64) -> Scene {
-        Scene { pictures, sizes, order: g.order(), words: Words::new(), known: vec![], dark: HashMap::new(), look: Look::of(&g.options), sheet: None, placed: HashMap::new(), fill: FillTessellator::new(), stroke: StrokeTessellator::new(), count: 0, scale, marks: Marks::default(), noted: vec![], exports: false, live: false, card: None, programs: None, card_first: false, room: 0, corners: None, checked: 0.0, moved: None, work: [0.0; 2], curves: HashMap::new(), exported: vec![], cube: None }
+        Scene { coarse: false, pictures, sizes, order: g.order(), words: Words::new(), known: vec![], dark: HashMap::new(), look: Look::of(&g.options), sheet: None, placed: HashMap::new(), fill: FillTessellator::new(), stroke: StrokeTessellator::new(), count: 0, scale, marks: Marks::default(), noted: vec![], exports: false, live: false, card: None, programs: None, card_first: false, room: 0, corners: None, checked: 0.0, moved: None, work: [0.0; 2], curves: HashMap::new(), exported: vec![], cube: None }
     }
 
     /// pictures for a window: they don't wait for curves, and the card draws areas itself
@@ -476,7 +479,9 @@ impl Scene {
     }
     /// what is in the box of the 3D calculator, and what stands around it
     fn solid(&mut self, g: &mut Graph) -> crate::solid::Solid {
+        g.space.as_mut().unwrap().left = 8.0;
         let mut out = crate::solid::Solid { bodies: (0..g.items.len()).filter_map(|i| g.body(i)).collect(), ..Default::default() };
+        self.coarse = g.coarse();
         let space = g.space.as_ref().unwrap();
         let [w, h] = [g.size.0.max(1.0), g.size.1.max(1.0)];
         out.eye = space.look((w, h));
@@ -1311,16 +1316,17 @@ impl Scene {
     }
     /// a picture of something that is still being worked out
     pub fn behind(&self) -> bool {
-        self.curves.values().any(|c| c.behind() || c.card.as_ref().is_some_and(|c| c.unsure))
+        self.coarse || self.curves.values().any(|c| c.behind() || c.card.as_ref().is_some_and(|c| c.unsure))
     }
     /// milliseconds until a curve has to be looked at again, if any
     pub fn due(&self) -> Option<f64> {
+        if self.coarse { return Some(1.0) }
         self.curves.values().filter_map(|c| if c.busy() || c.card.as_ref().is_some_and(|c| c.waits || c.unsure) { Some(1.0) } else { c.rough().map(|d| d.as_secs_f64() * 1e3) }).min_by(f64::total_cmp)
     }
     /// something that was worked out beside the pictures is there, or has to be begun
     pub fn arrived(&mut self) -> bool {
         // all of them are asked
-        self.curves.values_mut().fold(false, |any, c| c.arrived() | c.card.as_ref().is_some_and(|c| c.waits || c.unsure) | c.rough().is_some_and(|d| d.is_zero()) | any)
+        self.curves.values_mut().fold(false, |any, c| c.arrived() | c.card.as_ref().is_some_and(|c| c.waits || c.unsure) | c.rough().is_some_and(|d| d.is_zero()) | any) | self.coarse
     }
 
     fn curves(&mut self, g: &mut Graph, i: usize, v: &View, sheet: &mut Sheet, all: &[Drawn]) {

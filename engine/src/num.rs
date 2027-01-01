@@ -225,9 +225,10 @@ impl Num {
     }
 }
 
-/// e^x is asked as exp(x): the same number, but often another last digit
-fn power(a: f64, x: f64) -> f64 {
-    if a == std::f64::consts::E { crate::js::exp(x) } else { crate::js::pow(a, x) }
+/// e^x is asked as exp(x): the same number, but often another last digit. A square is the browser's to the last digit (tried with 20 million
+/// numbers), which isn't so for other powers.
+pub fn power(a: f64, x: f64) -> f64 {
+    if a == std::f64::consts::E { crate::js::exp(x) } else if x == 2.0 { a * a } else { crate::js::pow(a, x) }
 }
 
 fn whole_power(x: f64, k: i32) -> f64 {

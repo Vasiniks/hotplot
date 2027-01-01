@@ -98,6 +98,14 @@ pub struct Solid {
     pub papers: Vec<Paper>,
     pub eye: Eye,
 }
+impl Solid {
+    /// nothing in it would look different
+    pub fn same(&self, o: &Solid) -> bool {
+        let on = |a: &On, b: &On| match (a, b) { (On::Colour, On::Colour) | (On::Grid, On::Grid) => true, (On::Words(a), On::Words(b)) => Arc::ptr_eq(a, b), _ => false };
+        self.eye == o.eye && self.bodies.len() == o.bodies.len() && self.bodies.iter().zip(&o.bodies).all(|(a, b)| a.0 == b.0)
+            && self.papers.len() == o.papers.len() && self.papers.iter().zip(&o.papers).all(|(a, b)| a.pages == b.pages && on(&a.on, &b.on))
+    }
+}
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 struct Shape {
@@ -111,19 +119,73 @@ struct OnCard {
     // small ones, and those whose corners would be seen
     balls: [Vec<(wgpu::Buffer, u32)>; 2],
     rods: Vec<(wgpu::Buffer, u32)>,
-    paint: Option<(Arc<Tinted>, wgpu::BindGroup)>,
+    paint: Option<Painted>,
 }
-/// the program for a colour that hangs on the place: for sheets and for balls
-struct Tinted {
-    sheet: wgpu::RenderPipeline,
-    ball: wgpu::RenderPipeline,
+/// the program for a colour that hangs on the place: empty until it is there, None if the card doesn't take it
+type Tinted = std::sync::OnceLock<Option<wgpu::RenderPipeline>>;
+struct Painted {
+    sheet: Option<Arc<Tinted>>,
+    ball: Option<Arc<Tinted>>,
+    group: wgpu::BindGroup,
+}
+impl Painted {
+    /// its program, or the one without it; None: it isn't there yet
+    fn program<'a>(own: &'a Option<Arc<Tinted>>, plain: &'a wgpu::RenderPipeline) -> Option<(&'a wgpu::RenderPipeline, bool)> {
+        match own.as_ref()?.get()? { Some(p) => Some((p, true)), None => Some((plain, false)) }
+    }
 }
 /// a ball that is larger than this (in halves of the box) is made of more triangles
 const LARGE: f32 = 0.1;
 /// as many as one buffer may hold
-fn portions<T: Pod>(device: &wgpu::Device, all: &[T]) -> Vec<(wgpu::Buffer, u32)> {
-    let most = (device.limits().max_buffer_size.min(1 << 28) as usize / size_of::<T>()).max(1);
-    all.chunks(most).map(|l| (buffer(device, bytemuck::cast_slice(l), wgpu::BufferUsages::VERTEX), l.len() as u32)).collect()
+fn portions<T: Pod>(card: &mut Card, all: &[T]) -> Vec<(wgpu::Buffer, u32)> {
+    let most = (card.device.limits().max_buffer_size.min(1 << 28) as usize / size_of::<T>()).max(1);
+    all.chunks(most).map(|l| (card.buffer(bytemuck::cast_slice(l), wgpu::BufferUsages::VERTEX), l.len() as u32)).collect()
+}
+/// Room on the card that was used before and isn't any more. What moves by itself has new shapes in every picture: made anew each time they were a
+/// gigabyte in a second, which a browser only gives back when it gets to it, and the page broke down.
+#[derive(Default)]
+struct Spare {
+    /// with the pictures since it was used
+    all: Vec<(wgpu::Buffer, u32)>,
+}
+/// so many pictures is it kept
+const KEPT: u32 = 30;
+impl Spare {
+    fn take(&mut self, b: OnCard) {
+        let OnCard { sheet, spots, balls, rods, .. } = b;
+        let all = sheet.into_iter().flat_map(|s| [s.corners, s.triangles]).chain(spots).chain(balls.into_iter().flatten().chain(rods).map(|b| b.0));
+        self.all.extend(all.map(|b| (b, 0)));
+    }
+    /// what nobody wanted for long goes
+    fn age(&mut self) {
+        self.all.retain_mut(|b| { b.1 += 1; if b.1 > KEPT { b.0.destroy() } b.1 <= KEPT });
+    }
+}
+struct Card<'a> {
+    device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+    spare: &'a mut Spare,
+}
+impl Card<'_> {
+    fn buffer(&mut self, contents: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+        let (usage, need) = (usage | wgpu::BufferUsages::COPY_DST, contents.len().next_multiple_of(4).max(4) as u64);
+        // the smallest that is large enough, and not far too large
+        let fits = |b: &wgpu::Buffer| b.usage() == usage && b.size() >= need && b.size() <= 4 * need.max(1024);
+        let found = (0..self.spare.all.len()).filter(|&k| fits(&self.spare.all[k].0)).min_by_key(|&k| self.spare.all[k].0.size());
+        let b = match found {
+            Some(k) => self.spare.all.swap_remove(k).0,
+            None => {
+                // (a shape that moves needs a little more or less every time)
+                let most = self.device.limits().max_buffer_size;
+                self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (need + need / 4).next_multiple_of(256).min(most).max(need), usage, mapped_at_creation: false })
+            }
+        };
+        self.queue.write_buffer(&b, 0, contents);
+        b
+    }
+    fn shape<T: Pod>(&mut self, corners: &[T], triangles: &[u32]) -> Shape {
+        Shape { corners: self.buffer(bytemuck::cast_slice(corners), wgpu::BufferUsages::VERTEX), triangles: self.buffer(bytemuck::cast_slice(triangles), wgpu::BufferUsages::INDEX), many: triangles.len() as u32 }
+    }
 }
 
 pub struct Solids {
@@ -136,8 +198,11 @@ pub struct Solids {
     unit_balls: [Shape; 2],
     first: wgpu::BindGroupLayout,
     numbers: wgpu::BindGroupLayout,
-    tinted: std::collections::HashMap<String, Option<Arc<Tinted>>>,
+    tinted: std::collections::HashMap<String, Arc<Tinted>>,
+    /// those that are being made
+    waits: Vec<Arc<Tinted>>,
     unit_rod: Shape,
+    spare: Spare,
     eye: (wgpu::Buffer, wgpu::BindGroup),
     pictures: wgpu::BindGroupLayout,
     how: wgpu::Sampler,
@@ -215,38 +280,67 @@ fn pipeline(device: &wgpu::Device, m: &wgpu::ShaderModule, layout: &wgpu::Pipeli
 }
 
 impl Solids {
-    /// the program for a colour; None: the card doesn't take it
-    fn tinted(&mut self, device: &wgpu::Device, p: &Paint) -> Option<Arc<Tinted>> {
-        let key = format!("{}{}", p.own, p.text);
+    /// The program for a colour, for sheets or for balls. In a page it is made beside the pictures, where the browser can do that: its driver may read
+    /// a long one for seconds. Until it is there, what has that colour isn't drawn.
+    fn tinted(&mut self, device: &wgpu::Device, p: &Paint, ball: bool) -> Arc<Tinted> {
+        let key = format!("{}{ball}{}", p.own, p.text);
         if let Some(t) = self.tinted.get(&key) {
             return t.clone();
         }
         let formula = include_str!("formula.wgsl").split("fn state(").next().unwrap();
         let text = format!("{}\n{formula}\n{}\n{}", include_str!("solid.wgsl"), include_str!("tint.wgsl"), p.text);
-        #[cfg(not(target_arch = "wasm32"))]
-        let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let m = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(text.into()) });
-        let place = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&self.first), Some(&self.numbers)], immediate_size: 0 });
-        let own = [layout::<Corner>(&CORNER, false), layout::<V>(&SPOT, false)];
-        let new = Tinted {
-            sheet: pipeline(device, &m, &place, [if p.own { "named" } else { "sheet" }, "tinted"], if p.own { &own } else { &own[..1] }, None, Some(true), self.format, self.samples),
-            ball: pipeline(device, &m, &place, ["ball", "tinted"], &[layout::<V>(&UNIT, false), layout::<Ball>(&BALL, true)], None, Some(true), self.format, self.samples),
+        let (groups, format, samples, own, card) = ([self.first.clone(), self.numbers.clone()], self.format, self.samples, p.own, device.clone());
+        let work = move || {
+            let m = card.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(text.clone().into()) });
+            let place = card.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&groups[0]), Some(&groups[1])], immediate_size: 0 });
+            let named = [layout::<Corner>(&CORNER, false), layout::<V>(&SPOT, false)];
+            if ball {
+                pipeline(&card, &m, &place, ["ball", "tinted"], &[layout::<V>(&UNIT, false), layout::<Ball>(&BALL, true)], None, Some(true), format, samples)
+            } else {
+                pipeline(&card, &m, &place, [if own { "named" } else { "sheet" }, "tinted"], if own { &named } else { &named[..1] }, None, Some(true), format, samples)
+            }
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        let fine = match pollster::block_on(guard.pop()) {
-            Some(e) => { if cfg!(debug_assertions) || std::env::var_os("HOTPLOT_CARD").is_some() { crate::tell(&format!("a colour the card doesn't take: {e}")) } false }
-            None => true,
-        };
-        #[cfg(target_arch = "wasm32")]
-        let fine = true;
-        let new = fine.then(|| Arc::new(new));
+        let new = Arc::new(Tinted::default());
         self.tinted.insert(key, new.clone());
+        #[cfg(target_arch = "wasm32")]
+        {
+            if let Some(raw) = device.as_webgpu().map(|d| wasm_bindgen::JsValue::from(d.clone())) {
+                let (device, to) = (device.clone(), new.clone());
+                self.waits.push(new.clone());
+                wasm_bindgen_futures::spawn_local(async move {
+                    let (p, fine) = crate::web::beside(&raw, &device, work).await;
+                    let _ = to.set(fine.then_some(p));
+                });
+            } else {
+                let _ = new.set(Some(work()));
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let p = work();
+            let fine = match pollster::block_on(guard.pop()) {
+                Some(e) => { if cfg!(debug_assertions) || std::env::var_os("HOTPLOT_CARD").is_some() { crate::tell(&format!("a colour the card doesn't take: {e}")) } false }
+                None => true,
+            };
+            let _ = new.set(fine.then_some(p));
+        }
         new
     }
-    fn painted(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, p: &Paint) -> Option<(Arc<Tinted>, wgpu::BindGroup)> {
-        let t = self.tinted(device, p)?;
+    /// a program is still being made
+    pub fn waits(&self) -> bool {
+        !self.waits.is_empty()
+    }
+    /// one that was waited for is there: the picture has to be drawn again
+    pub fn arrived(&mut self) -> bool {
+        let before = self.waits.len();
+        self.waits.retain(|t| t.get().is_none());
+        self.waits.len() != before
+    }
+    fn painted(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, p: &Paint, [sheet, ball]: [bool; 2]) -> Option<Painted> {
         let high = p.numbers.len().div_ceil(1024).max(1);
         if high > device.limits().max_texture_dimension_2d as usize { return None }
+        let [sheet, ball] = [(sheet, false), (ball, true)].map(|(any, ball)| any.then(|| self.tinted(device, p, ball)));
         let mut all = p.numbers.clone();
         all.resize(high * 1024, 0.0);
         let texture = device.create_texture_with_data(queue, &wgpu::TextureDescriptor {
@@ -254,7 +348,7 @@ impl Solids {
             format: wgpu::TextureFormat::R32Float, usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[], texture_binding_view_dimension: None,
         }, wgpu::util::TextureDataOrder::LayerMajor, bytemuck::cast_slice(&all));
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.numbers, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&texture.create_view(&Default::default())) }] });
-        Some((t, group))
+        Some(Painted { sheet, ball, group })
     }
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, samples: u32) -> Solids {
         let m = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(include_str!("solid.wgsl").into()) });
@@ -297,7 +391,7 @@ impl Solids {
         let round = |n: u32| { let (p, t) = unit_ball(n); shape(device, &p, &t) };
         let (q, u) = unit_rod();
         let white = crate::gpu::Gpu::texture(device, queue, &pictures, &how, &Picture { width: 1, height: 1, pixels: vec![255; 4] }, false);
-        Solids { sheet, ball, rod, page, laid, unit_balls: [round(ROUND), round(4 * ROUND)], first, numbers, tinted: Default::default(), unit_rod: shape(device, &q, &u), eye: (b, group), pictures, how, format, samples, bodies: Default::default(), written: vec![], canvas: None, white }
+        Solids { sheet, ball, rod, page, laid, unit_balls: [round(ROUND), round(4 * ROUND)], first, numbers, tinted: Default::default(), waits: vec![], unit_rod: shape(device, &q, &u), spare: Spare::default(), eye: (b, group), pictures, how, format, samples, bodies: Default::default(), written: vec![], canvas: None, white }
     }
 
     /// Draw the box into a picture of its own.
@@ -305,21 +399,24 @@ impl Solids {
         let mut eye = s.eye;
         if inverted { eye.range[3] = -eye.range[3].abs() }
         queue.write_buffer(&self.eye.0, 0, bytemuck::bytes_of(&eye));
-        self.bodies.retain(|id, _| s.bodies.iter().any(|b| b.0 == *id));
+        self.spare.age();
+        let gone: Vec<u64> = self.bodies.keys().filter(|id| !s.bodies.iter().any(|b| b.0 == **id)).copied().collect();
+        for id in gone { let b = self.bodies.remove(&id).unwrap(); self.spare.take(b) }
         for (id, b) in &s.bodies {
             if self.bodies.contains_key(id) { continue }
-            let paint = b.paint.as_ref().and_then(|p| self.painted(device, queue, p));
+            let paint = b.paint.as_ref().and_then(|p| self.painted(device, queue, p, [!b.triangles.is_empty(), !b.balls.is_empty()]));
             let (large, small): (Vec<Ball>, Vec<Ball>) = b.balls.iter().partition(|b| b.size.iter().any(|s| *s > LARGE));
+            let mut card = Card { device, queue, spare: &mut self.spare };
             self.bodies.insert(*id, OnCard {
-                sheet: (!b.triangles.is_empty()).then(|| shape(device, &b.corners, &b.triangles)),
-                spots: (!b.spots.is_empty()).then(|| buffer(device, bytemuck::cast_slice(&b.spots), wgpu::BufferUsages::VERTEX)),
-                balls: [portions(device, &small), portions(device, &large)],
-                rods: portions(device, &b.rods),
+                sheet: (!b.triangles.is_empty()).then(|| card.shape(&b.corners, &b.triangles)),
+                spots: (!b.spots.is_empty()).then(|| card.buffer(bytemuck::cast_slice(&b.spots), wgpu::BufferUsages::VERTEX)),
+                balls: [portions(&mut card, &small), portions(&mut card, &large)],
+                rods: portions(&mut card, &b.rods),
                 paint,
             });
         }
         // programs nobody needs any more
-        if self.tinted.len() > 300 { self.tinted.retain(|_, t| t.as_ref().is_some_and(|t| Arc::strong_count(t) > 1)) }
+        if self.tinted.len() > 300 { self.tinted.retain(|_, t| Arc::strong_count(t) > 1) }
         self.written.retain(|w| s.papers.iter().any(|p| p.words().is_some_and(|q| Arc::ptr_eq(q, &w.0))));
         for p in s.papers.iter().filter_map(Paper::words) {
             if !self.written.iter().any(|w| Arc::ptr_eq(&w.0, p)) {
@@ -343,7 +440,7 @@ impl Solids {
             self.canvas = Some(([width, height], new(self.samples, self.format, wgpu::TextureUsages::empty()), new(self.samples, DEPTH, wgpu::TextureUsages::empty()), group, flat));
         }
         let pages: Vec<Page> = s.papers.iter().flat_map(|p| p.pages.iter().copied()).collect();
-        let corners = (!pages.is_empty()).then(|| buffer(device, bytemuck::cast_slice(&pages), wgpu::BufferUsages::VERTEX));
+        let corners = (!pages.is_empty()).then(|| Card { device, queue, spare: &mut self.spare }.buffer(bytemuck::cast_slice(&pages), wgpu::BufferUsages::VERTEX));
         let (_, smooth, depth, _, flat) = self.canvas.as_ref().unwrap();
         let mut pass = e.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
@@ -355,10 +452,11 @@ impl Solids {
         let all = || s.bodies.iter().filter_map(|b| self.bodies.get(&b.0));
         for b in all() {
             let Some(m) = &b.sheet else { continue };
-            pass.set_pipeline(b.paint.as_ref().map_or(&self.sheet, |p| &p.0.sheet));
-            if let Some(p) = &b.paint { pass.set_bind_group(1, &p.1, &[]) }
+            let Some((program, own)) = b.paint.as_ref().map_or(Some((&self.sheet, false)), |p| Painted::program(&p.sheet, &self.sheet)) else { continue };
+            pass.set_pipeline(program);
+            if let Some(p) = b.paint.as_ref().filter(|_| own) { pass.set_bind_group(1, &p.group, &[]) }
             pass.set_vertex_buffer(0, m.corners.slice(..));
-            if let (Some(l), Some(_)) = (&b.spots, &b.paint) { pass.set_vertex_buffer(1, l.slice(..)) }
+            if let (Some(l), true) = (&b.spots, own) { pass.set_vertex_buffer(1, l.slice(..)) }
             pass.set_index_buffer(m.triangles.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..m.many, 0, 0..1);
         }
@@ -366,8 +464,9 @@ impl Solids {
             pass.set_vertex_buffer(0, unit.corners.slice(..));
             pass.set_index_buffer(unit.triangles.slice(..), wgpu::IndexFormat::Uint32);
             for b in all().filter(|b| !b.balls[k].is_empty()) {
-                pass.set_pipeline(b.paint.as_ref().map_or(&self.ball, |p| &p.0.ball));
-                if let Some(p) = &b.paint { pass.set_bind_group(1, &p.1, &[]) }
+                let Some((program, own)) = b.paint.as_ref().map_or(Some((&self.ball, false)), |p| Painted::program(&p.ball, &self.ball)) else { continue };
+                pass.set_pipeline(program);
+                if let Some(p) = b.paint.as_ref().filter(|_| own) { pass.set_bind_group(1, &p.group, &[]) }
                 for (l, many) in &b.balls[k] {
                     pass.set_vertex_buffer(1, l.slice(..));
                     pass.draw_indexed(0..unit.many, 0, 0..*many);
@@ -392,6 +491,8 @@ impl Solids {
                 from += p.pages.len() as u32;
             }
         }
+        drop(pass);
+        self.spare.all.extend(corners.map(|b| (b, 0)));
     }
     /// ... and lay that on the graph
     pub fn lay(&self, pass: &mut wgpu::RenderPass) {

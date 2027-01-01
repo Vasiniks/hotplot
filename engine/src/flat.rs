@@ -166,6 +166,8 @@ enum V {
     One(Ref),
     /// a point or a complex number
     Pair(Ref, Ref),
+    /// a point in space
+    Three([Ref; 3]),
     /// a condition
     Test(Ref),
     /// a list that hangs on the place: a frame, the node that makes it, and the element that was meant there
@@ -266,11 +268,15 @@ fn coordinate(v: &Val, k: usize) -> f64 {
     match v {
         Val::Num(n) => if k == 0 { n.v() } else { 0.0 },
         Val::Point(p) => p[k].v(),
+        Val::Thing(d) if d.space().is_some() => d.fact(k).v(),
         v => { let z: Z = crate::complex::of(v); if k == 0 { z.0 } else { z.1 } }
     }
 }
 fn is_pair(ty: Ty) -> bool {
     matches!(ty, Ty::Point | Ty::Thing(crate::value::Thing::Complex))
+}
+fn is_space(ty: Ty) -> bool {
+    ty == Ty::Thing(crate::value::Thing::Space)
 }
 
 /// which nodes hang on something that moves: parameters, the element if `ix`, and the variables of `for` if `each`
@@ -405,6 +411,9 @@ impl Walk<'_> {
         if is_pair(ty) {
             let (a, b) = self.pair(v)?;
             self.out.outs.extend([a, b]);
+        } else if is_space(ty) {
+            let p = self.three(v)?;
+            self.out.outs.extend(p);
         } else if ty == Ty::Num {
             let a = self.one(v)?;
             self.out.outs.push(a);
@@ -495,6 +504,7 @@ impl Walk<'_> {
             V::Known(k) => within(k.level, k.within),
             V::One(a) | V::Test(a) => !self.gone[*a as usize],
             V::Pair(a, b) => !self.gone[*a as usize] && !self.gone[*b as usize],
+            V::Three(p) => p.iter().all(|a| !self.gone[*a as usize]),
             V::Later(_, _, Ix::Known(_, level, id)) | V::All(_, _, Ix::Known(_, level, id)) => within(*level, *id),
             V::Later(_, _, Ix::Moving(r, _)) | V::All(_, _, Ix::Moving(r, _)) => !self.gone[*r as usize],
         }
@@ -619,6 +629,7 @@ impl Walk<'_> {
     }
     fn one(&mut self, v: &V) -> R<Ref> {
         match v {
+            V::Known(k) if matches!(&k.of[0], Val::Thing(d) if d.space().is_some()) => Err(Refused),
             V::Known(k) => self.lift(k, 0),
             V::One(r) => Ok(*r),
             _ => Err(Refused),
@@ -629,6 +640,13 @@ impl Walk<'_> {
             V::Known(k) => Ok((self.lift(k, 0)?, self.lift(k, 1)?)),
             V::Pair(a, b) => Ok((*a, *b)),
             V::One(a) => Ok((*a, self.zero)),
+            _ => Err(Refused),
+        }
+    }
+    fn three(&mut self, v: &V) -> R<[Ref; 3]> {
+        match v {
+            V::Known(k) if k.of.iter().all(|v| matches!(v, Val::Thing(d) if d.space().is_some())) => Ok([self.lift(k, 0)?, self.lift(k, 1)?, self.lift(k, 2)?]),
+            V::Three(p) => Ok(*p),
             _ => Err(Refused),
         }
     }
@@ -659,6 +677,9 @@ impl Walk<'_> {
         if let Node::Lazy(s, x) = node {
             if let Some(v) = self.frames[f].slots[*s as usize].clone().filter(|v| self.holds(v)) {
                 return Ok(v);
+            }
+            for n in code.beneath(*x, |_, s| self.frames[f].slots[s as usize].as_ref().is_some_and(|v| self.holds(v))) {
+                self.value(f, n)?;
             }
             let v = self.value(f, *x)?;
             self.frames[f].slots[*s as usize] = Some(v.clone());
@@ -761,15 +782,54 @@ impl Walk<'_> {
     }
     fn undefined(&mut self, ty: Ty) -> R<V> {
         let n = self.number(f64::NAN)?;
-        Ok(if is_pair(ty) { V::Pair(n, n) } else { V::One(n) })
+        Ok(if is_space(ty) { V::Three([n; 3]) } else if is_pair(ty) { V::Pair(n, n) } else { V::One(n) })
     }
     fn choose(&mut self, q: Ref, a: &V, b: &V, ty: Ty) -> R<V> {
         if is_pair(ty) {
             let (a, b) = (self.pair(a)?, self.pair(b)?);
             return Ok(V::Pair(self.op(Op::Choose(q, a.0, b.0))?, self.op(Op::Choose(q, a.1, b.1))?));
         }
+        if is_space(ty) {
+            let (a, b) = (self.three(a)?, self.three(b)?);
+            return self.sides(|w, k| w.op(Op::Choose(q, a[k], b[k])));
+        }
         let (a, b) = (self.one(a)?, self.one(b)?);
         Ok(V::One(self.op(Op::Choose(q, a, b))?))
+    }
+    /// a point in space, side by side
+    fn sides(&mut self, mut of: impl FnMut(&mut Self, usize) -> R<Ref>) -> R<V> {
+        Ok(V::Three([of(self, 0)?, of(self, 1)?, of(self, 2)?]))
+    }
+    /// what is done with points in space
+    fn in_space(&mut self, f: usize, name: &str, args: &[Id]) -> R<Option<V>> {
+        let op = match name { " s+s" => Bin::Add, " s-s" => Bin::Sub, " s*n" | " s.s" | " sxs" => Bin::Mul, " s/n" => Bin::Div, _ => Bin::Pow };
+        Ok(Some(match name {
+            " space" => { let p = [self.num(f, args[0])?, self.num(f, args[1])?, self.num(f, args[2])?]; V::Three(p) }
+            " sx" | " sy" | " sz" => { let v = self.value(f, args[0])?; V::One(self.three(&v)?[(name.as_bytes()[2] - b'x') as usize]) }
+            " s*n" | " s/n" => {
+                let v = self.value(f, args[0])?;
+                let (a, n) = (self.three(&v)?, self.num(f, args[1])?);
+                self.sides(|w, k| w.bin(op, a[k], n))?
+            }
+            " s+s" | " s-s" | " s.s" | " sxs" => {
+                let (a, b) = (self.value(f, args[0])?, self.value(f, args[1])?);
+                let (a, b) = (self.three(&a)?, self.three(&b)?);
+                match name {
+                    " s.s" => {
+                        let (x, y, z) = (self.bin(op, a[0], b[0])?, self.bin(op, a[1], b[1])?, self.bin(op, a[2], b[2])?);
+                        let y = self.bin(Bin::Add, x, y)?;
+                        V::One(self.bin(Bin::Add, y, z)?)
+                    }
+                    " sxs" => self.sides(|w, k| {
+                        let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+                        let (p, q) = (w.bin(op, a[i], b[j])?, w.bin(op, a[j], b[i])?);
+                        w.bin(Bin::Sub, p, q)
+                    })?,
+                    _ => self.sides(|w, k| w.bin(op, a[k], b[k]))?,
+                }
+            }
+            _ => return Ok(None),
+        }))
     }
     /// is this a call, or one after some conditions?
     fn leads_on(&self, code: &Code, id: Id) -> bool {
@@ -855,6 +915,7 @@ impl Walk<'_> {
                 V::Later(f, id, Ix::Known(k, 0, _)) if !self.frames[*f].chance => (4, (*f as u64) << 32 | *id as u64, (self.frames[*f].epoch as u64) << 32 | k[0] as u32 as u64),
                 V::One(r) => (0, *r as u64, 0),
                 V::Pair(a, b) => (1, *a as u64, *b as u64),
+                V::Three([a, b, c]) => (5, (*a as u64) << 32 | *b as u64, *c as u64),
                 V::Known(k) if k.level == 0 => match &k.of[0] {
                     Val::Num(n) => (2, n.n.to_bits(), n.d.to_bits()),
                     Val::Point(p) => (3, p[0].v().to_bits(), p[1].v().to_bits()),
@@ -1342,6 +1403,9 @@ impl Walk<'_> {
         let of = &crate::extra::ALL[k];
         let tys: Vec<Ty> = args.iter().map(|&a| self.frames[f].code.tys[a as usize]).collect();
         if let Some(v) = self.of_lists(f, of.name, args, &tys)? {
+            return Ok(v);
+        }
+        if let Some(v) = self.in_space(f, of.name, args)? {
             return Ok(v);
         }
         // numbers in, a number out: its own code can do it
@@ -2129,6 +2193,33 @@ pub mod tests {
             g.flat(&[code], params.len()).map(|f| f.ops.len())
         }).unwrap().join().unwrap();
         assert!(steps.is_some_and(|n| n < 12_000), "{steps:?}");
+    }
+
+    /// A function of a function, 625 times, each written out where it is called: nothing may go down all of them at once, a browser has no stack for that.
+    #[test]
+    fn tall_formulas_need_little_stack() {
+        let small = std::thread::Builder::new().stack_size(1 << 20);
+        let (own, steps, spelled) = small.spawn(|| {
+            let five = |f: &str, g: &str| format!("{f}(z)={g}({g}({g}({g}({g}(z)))))");
+            let lines = ["f(A)=(A.x^2-A.y^2+x,2A.xA.y+y)".to_string(), five("g", "f"), five("h", "g"), five("p", "h"), five("q", "p"), "b=\\left|q((x,y))\\right|\\operatorname{with}x=0.1,y=0.2".into(), "\\left|q((x,y))\\right|<2".into()];
+            let mut g = graph(&lines.iter().map(|l| l.as_str()).collect::<Vec<_>>());
+            let b = g.items[5].def.unwrap();
+            g.fresh(b);
+            let own = g.defs[b as usize].val.num().v();
+            let c = g.items[6].curve.clone().unwrap();
+            let params = g.defs[c.parts[0].0 as usize].params.clone().unwrap();
+            let (code, _) = g.instance(c.parts[0].0, &params, &vec![Ty::Num; params.len()], &[]).unwrap_or_else(|e| panic!("{}", e.text));
+            let rc = g.codes[code as usize].clone();
+            assert!(rc.tall);
+            g.begin_reading();
+            let steps = g.flat(&[rc], params.len()).map(|f| f.ops.len());
+            (own, steps, crate::spell::three(&mut g, [code; 3], &mut vec![]).is_some())
+        }).unwrap().join().unwrap();
+        let (mut x, mut y) = (0.1f64, 0.2);
+        for _ in 0..625 { (x, y) = (x * x - y * y + 0.1, 2.0 * x * y + 0.2) }
+        assert!((own - x.hypot(y)).abs() < 1e-9, "{own}, not {}", x.hypot(y));
+        assert!(steps.is_some_and(|n| n < 6000), "{steps:?}");
+        assert!(spelled);
     }
 
     /// the flat form gives what the evaluator gives; the lines before the last are definitions

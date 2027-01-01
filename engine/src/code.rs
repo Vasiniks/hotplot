@@ -206,9 +206,57 @@ pub struct Code {
     pub again: bool,
     /// ... in more than one place, so that remembering what it gave pays
     pub remember: bool,
+    /// ... in one place only, but reads that several times: remembering pays as long as the next calls come to what the last ones left
+    pub once: bool,
+    /// ... in one place only, and in no loop: many of them can go side by side (abreast.rs)
+    pub line: bool,
     /// ... always as the last thing it does: then it may do so once more
     pub last: bool,
     pub climb: Option<crate::climb::Climb>,
+    /// so many nodes lie on each other that going down all of them at once takes more stack than a browser has (`beneath`)
+    pub tall: bool,
+}
+/// f(f(f(z))) a few hundred times, each f written out where it is called
+const TALL: u32 = 150;
+fn tall(nodes: &[Node]) -> bool {
+    // what a node is made of was there before it
+    let mut high = vec![0u32; nodes.len()];
+    for (i, n) in nodes.iter().enumerate() {
+        let mut most = 0;
+        n.parts(&mut |p| most = most.max(high[p as usize]));
+        high[i] = most + 1;
+    }
+    high.iter().any(|&h| h > TALL)
+}
+impl Code {
+    /// What is worked out once and needed for `id` in any case, the innermost first: taken in this order nothing goes deep. Nothing for a formula
+    /// that isn't tall. `known`: is this one, in that slot, there already?
+    pub fn beneath(&self, id: Id, known: impl Fn(Id, u32) -> bool) -> Vec<Id> {
+        let mut all = vec![];
+        if !self.tall {
+            return all;
+        }
+        let (mut todo, mut seen) = (vec![id], std::collections::HashSet::new());
+        while let Some(i) = todo.pop() {
+            if !seen.insert(i) {
+                continue;
+            }
+            match &self.nodes[i as usize] {
+                Node::Lazy(s, _) if known(i, *s) => {}
+                n @ Node::Lazy(..) => {
+                    all.push(i);
+                    n.parts(&mut |p| todo.push(p));
+                }
+                // only one of its sides may be needed, and which one hangs on this
+                Node::If(q, ..) => todo.push(*q),
+                // an element of them, or other values in each round
+                Node::MakeList(_) | Node::Join(_) | Node::Map(_) | Node::For(_) | Node::Filter(..) | Node::Big(_) | Node::Random(_) | Node::Shuffle(_) | Node::Do(_) | Node::And(..) | Node::Or(..) => {}
+                n => n.parts(&mut |p| todo.push(p)),
+            }
+        }
+        all.sort_unstable();
+        all
+    }
 }
 
 /// a compiled piece: its node, kind, the loops it hangs on (one bit each), and roughly how much work it is
@@ -250,6 +298,8 @@ pub struct Compiler<'a> {
     outside: usize,
     /// definitions already compiled in place: (definition, number of the innermost binding it hangs on) -> piece
     in_place: Vec<(Name, usize, C)>,
+    /// calls of functions that call themselves, outside of loops: the same one again is the same value
+    calls: Vec<Called>,
     /// the next function was called behind a dot; by this other name
     dot: bool,
     alias: Option<&'static str>,
@@ -259,6 +309,15 @@ pub struct Compiler<'a> {
     lenient: bool,
     /// so many {...} are open
     cases: u32,
+}
+
+struct Called {
+    code: u32,
+    values: Vec<C>,
+    c: C,
+    /// there was the same one later; something keeps it to read it again
+    again: bool,
+    kept: bool,
 }
 
 type R<T> = Result<T, Error>;
@@ -296,7 +355,7 @@ fn perhaps(g: &mut Graph, ast: &Ast, params: &[(Name, Ty)], e: Error) -> R<(Rc<C
 }
 fn compile_all(g: &mut Graph, ast: &Ast, params: &[(Name, Ty)], replaced: usize, lenient: bool) -> R<(Rc<Code>, Ty)> {
     let mut c = Compiler { g, nodes: vec![], tys: vec![], slots: params.len() as u32, loops: vec![], loop_count: 0, bindings: vec![], body: 0, bodies: 0, outside: 0,
-        in_place: vec![], dot: false, alias: None, defining: vec![], lenient, cases: 0 };
+        in_place: vec![], calls: vec![], dot: false, alias: None, defining: vec![], lenient, cases: 0 };
     for (i, &(name, ty)) in params.iter().enumerate() {
         let p = c.node(Node::Slot(i as u32), ty, 0, 0);
         let param = i < params.len() - replaced;
@@ -310,8 +369,17 @@ fn compile_all(g: &mut Graph, ast: &Ast, params: &[(Name, Ty)], replaced: usize,
     let certain = if root.ty == Ty::Action { c.certain(root.id) } else { vec![] };
     let calls = c.nodes.iter().filter(|n| matches!(n, Node::Call(..))).count();
     let loops = c.nodes.iter().any(|n| matches!(n, Node::Map(_) | Node::For(_) | Node::Filter(..) | Node::Big(_)));
-    let remember = calls > 1 || calls == 1 && loops;
-    Ok((Rc::new(Code { certain, nodes: c.nodes, tys: c.tys, root: root.id, slots: c.slots, again: false, remember, last: false, climb: None }), root.ty))
+    let shared = c.calls.iter().any(|k| k.again);
+    let line = calls == 1 && !loops;
+    let once = line && shared;
+    let remember = calls > 1 || calls == 1 && (loops || shared);
+    // what is read in one place needs no place to be kept in
+    for k in c.calls.iter().filter(|k| !k.again && !k.kept) {
+        if let Node::Lazy(_, call) = c.nodes[k.c.id as usize] {
+            if let Node::Call(f, args) = &c.nodes[call as usize] { c.nodes[k.c.id as usize] = Node::Call(*f, args.clone()) }
+        }
+    }
+    Ok((Rc::new(Code { tall: tall(&c.nodes), certain, nodes: c.nodes, tys: c.tys, root: root.id, slots: c.slots, again: false, remember, once, line, last: false, climb: None }), root.ty))
 }
 
 /// a regression as a definition
@@ -376,6 +444,7 @@ impl Compiler<'_> {
 
     /// worked out at most once in each round of the loops it hangs on
     fn lazy(&mut self, c: C) -> C {
+        if let Some(k) = self.calls.iter_mut().find(|k| k.c.id == c.id) { k.kept = true }
         if c.cost <= CHEAP && !c.ty.is_list() || matches!(c.ty, Ty::Action | Ty::Cond | Ty::Conds)
             || matches!(self.nodes[c.id as usize], Node::Slot(_) | Node::Lazy(..) | Node::Global(_) | Node::Num(_) | Node::Val(_) | Node::Element(_)) {
             return c;
@@ -1121,7 +1190,38 @@ impl Compiler<'_> {
                 }
             }
         }
-        Ok(self.over(Node::Call(code, values.iter().map(|v| v.id).collect()), ty, &values, 30))
+        // (f(n-1).x and f(n-1).y are one call, if it draws nothing)
+        let alone = self.loops.is_empty() && kinds.iter().chain([&ty]).all(|k| matches!(k, Ty::Num | Ty::Point | Ty::Thing(Thing::Space))) && self.g.calls_itself(f) && !self.g.draws_itself(f);
+        if alone {
+            let known = self.calls.iter().position(|k| k.code == code && k.values.len() == values.len() && k.values.iter().zip(&values).all(|(a, b)| self.same(a.id, b.id)));
+            if let Some(k) = known {
+                self.calls[k].again = true;
+                return Ok(self.calls[k].c);
+            }
+        }
+        let c = self.over(Node::Call(code, values.iter().map(|v| v.id).collect()), ty, &values, 30);
+        if !alone {
+            return Ok(c);
+        }
+        // (it costs as much as before: what is made of it is kept as well)
+        let c = C { cost: c.cost, ..self.lazy(c) };
+        self.calls.push(Called { code, values, c, again: false, kept: false });
+        Ok(c)
+    }
+    /// do two nodes outside of loops give the same? (false: perhaps)
+    fn same(&self, a: Id, b: Id) -> bool {
+        if a == b { return true }
+        let all = |a: &[Id], b: &[Id]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| self.same(*a, *b));
+        match (&self.nodes[a as usize], &self.nodes[b as usize]) {
+            (Node::Num(a), Node::Num(b)) => a.n.to_bits() == b.n.to_bits() && a.d.to_bits() == b.d.to_bits(),
+            (Node::Slot(a), Node::Slot(b)) | (Node::Lazy(a, _), Node::Lazy(b, _)) | (Node::Global(a), Node::Global(b)) => a == b,
+            (Node::Un(p, a), Node::Un(q, b)) => p == q && self.same(*a, *b),
+            (Node::Bin(p, a, c), Node::Bin(q, b, d)) => p == q && all(&[*a, *c], &[*b, *d]),
+            (Node::X(a), Node::X(b)) | (Node::Y(a), Node::Y(b)) => self.same(*a, *b),
+            (Node::MakePoint(a, c), Node::MakePoint(b, d)) | (Node::PointAdd(a, c), Node::PointAdd(b, d)) | (Node::PointSub(a, c), Node::PointSub(b, d))
+                | (Node::PointMul(a, c), Node::PointMul(b, d)) | (Node::PointDiv(a, c), Node::PointDiv(b, d)) => all(&[*a, *c], &[*b, *d]),
+            _ => false,
+        }
     }
 
     // ---------------------------------------------------------------- for, with

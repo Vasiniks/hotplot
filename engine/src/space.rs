@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 use std::rc::Rc;
 use std::sync::Arc;
+use web_time::Instant;
 
 type P3 = [f64; 3];
 
@@ -62,6 +63,9 @@ pub struct Space {
     /// colours that hang on the place (tint.rs)
     pub tints: HashMap<usize, crate::tint::Tint>,
     known: HashMap<usize, Known>,
+    /// milliseconds that are left for shapes in this picture, and whether one that was just made is coarse
+    pub left: f64,
+    coarse: bool,
     /// the view, the turning
     pub locked: [bool; 2],
     /// what the mouse holds (spin.rs), and how it turns by itself: radians in a second, about this axis
@@ -86,6 +90,12 @@ struct Known {
     view: [f64; 6],
     /// what else the item says about its looks
     json: Json,
+    /// a finer one that is being worked out: the functions, and a net for each element
+    finer: Option<Finer>,
+}
+struct Finer {
+    functions: Functions,
+    nets: Vec<Net>,
 }
 
 /// the page's own view of a new graph
@@ -117,7 +127,7 @@ impl Space {
             view, turn,
             bend: graph["perspectiveDistortion"].as_f64().filter(|b| *b >= 0.0).unwrap_or(1.0),
             shows: Shows { cube: on("showBox3D"), plane: on("showPlane3D"), axes: on("showAxis3D"), numbers: on("showNumbers3D"), letters: on("showAxisLabels3D"), light: graph["disableLighting"] != true },
-            forms: HashMap::new(), verdicts: HashMap::new(), tints: HashMap::new(), known: HashMap::new(),
+            forms: HashMap::new(), verdicts: HashMap::new(), tints: HashMap::new(), known: HashMap::new(), left: 0.0, coarse: false,
             locked: [graph["userLockedViewport"] == true, graph["userLockedRotation"] == true],
             grab: None,
             speed: graph["speed3D"].as_f64().filter(|s| s.is_finite()).unwrap_or(0.0),
@@ -308,22 +318,50 @@ impl Graph {
             return None;
         }
         let known = self.space.as_mut()?.known.remove(&i);
-        if let Some(k) = known.filter(|k| k.view == self.space.as_ref().unwrap().view && k.json == looks(&self.items[i].json)) {
+        if let Some(mut k) = known.filter(|k| k.view == self.space.as_ref().unwrap().view && k.json == looks(&self.items[i].json)) {
             if !self.changed(&k.used, k.built) {
+                self.finer(i, &mut k);
                 let out = (k.id, k.body.clone());
                 self.space.as_mut()?.known.insert(i, k);
                 return (!out.1.is_empty()).then_some(out);
             }
         }
         let mut used = vec![];
+        self.space.as_mut()?.coarse = false;
         let body = Arc::new(self.make_body(i, &mut used).unwrap_or_default());
+        let finer = if self.space.as_ref()?.coarse { self.functions_in_space(i, &mut used).map(|f| Finer { nets: (0..f.many).map(|_| Net::new(FINE)).collect(), functions: f }) } else { None };
         used.sort_unstable();
         used.dedup();
         let id = number();
         let (built, json) = (self.now, looks(&self.items[i].json));
         let s = self.space.as_mut()?;
-        s.known.insert(i, Known { id, body: body.clone(), used, built, view: s.view, json });
+        s.known.insert(i, Known { id, body: body.clone(), used, built, view: s.view, json, finer });
         (!body.is_empty()).then_some((id, body))
+    }
+
+    /// is a shape still coarse?
+    pub fn coarse(&self) -> bool {
+        self.space.as_ref().is_some_and(|s| s.known.iter().any(|(&i, k)| k.finer.is_some() && self.items.get(i).is_some_and(|e| !(e.hidden || e.start || e.label_only))))
+    }
+    /// some more of a fine shape, as long as there is time in this picture; once it is done it takes the place of the coarse one
+    fn finer(&mut self, i: usize, known: &mut Known) {
+        let Some(finer) = &mut known.finer else { return };
+        let Some(Form::Pillar(how)) = self.space.as_ref().and_then(|s| s.forms.get(&i)).map(|d| d.form.clone()) else { return };
+        let (start, left) = (Instant::now(), self.space.as_ref().unwrap().left);
+        let mut time = || start.elapsed().as_secs_f64() * 1e3 < left;
+        let (view, functions) = (known.view, &mut finer.functions);
+        let mut done = true;
+        for (k, net) in finer.nets.iter_mut().enumerate() {
+            done = net.go_on(&mut |x, y| functions.conditions(self, k, &how, &view, [x, y, &vec![0.0; x.len()]]), &mut time);
+            if !done { break }
+        }
+        if done {
+            let ink = self.inks(i, &Look::of(&self.options));
+            let mut out = Body { paint: known.body.paint.clone(), ..Default::default() };
+            for (k, net) in finer.nets.iter().enumerate() { net.show(&mut out, ink(k)) }
+            (known.id, known.body, known.finer) = (number(), Arc::new(out), None);
+        }
+        self.space.as_mut().unwrap().left -= start.elapsed().as_secs_f64() * 1e3;
     }
 
     fn make_body(&mut self, i: usize, used: &mut Vec<u32>) -> Option<Body> {
@@ -527,18 +565,30 @@ impl Graph {
                     tube(out, &piece, wide * UNIT, ink);
                 }
             }
-            Form::Equal | Form::Inside(_) | Form::Pillar(_) => {
-                let signs: Vec<f64> = if let Form::Inside(how) | Form::Pillar(how) = form { how.iter().map(|c| if matches!(c, Cmp::Lt | Cmp::Le) { -1.0 } else { 1.0 }).collect() } else { vec![1.0] };
-                let back = |p: f64, k: usize| view[2 * k] + (p + 1.0) / 2.0 * (view[2 * k + 1] - view[2 * k]);
-                let mut inside = |x: &[f64], y: &[f64], z: &[f64]| -> Vec<f64> {
-                    let at = [(x, 0), (y, 1), (z, 2)].map(|(l, k)| l.iter().map(|&p| back(p, k)).collect::<Vec<f64>>());
-                    // of several conditions the one that is furthest from being met
-                    f.values(self, k, &[&at[0], &at[1], &at[2]]).chunks_exact(signs.len()).map(|c| c.iter().zip(&signs).fold(f64::INFINITY, |a, (b, s)| if b.is_nan() || a.is_nan() { f64::NAN } else { a.min(b * s) })).collect()
-                };
+            Form::Pillar(how) => {
+                let start = Instant::now();
+                let (patient, left) = (!self.live, self.space.as_ref().unwrap().left);
+                let mut net = Net::new(if patient { FINE } else { FINE / 8 });
+                let mut of = |x: &[f64], y: &[f64]| f.conditions(self, k, how, &view, [x, y, &vec![0.0; x.len()]]);
+                net.go_on(&mut of, &mut || true);
+                // a window gets a coarse one first, if the fine one takes too long (`finer`)
+                let took = start.elapsed().as_secs_f64() * 1e3;
+                if !patient && took * 64.0 < left {
+                    net = Net::new(FINE);
+                    net.go_on(&mut of, &mut || true);
+                }
+                net.show(out, ink);
+                let s = self.space.as_mut().unwrap();
+                s.left -= start.elapsed().as_secs_f64() * 1e3;
+                s.coarse |= net.n < FINE;
+            }
+            Form::Equal | Form::Inside(_) => {
+                let how: &[Cmp] = if let Form::Inside(how) = form { how } else { &[Cmp::Eq] };
+                let mut inside = |x: &[f64], y: &[f64], z: &[f64]| f.conditions(self, k, how, &view, [x, y, z]);
                 // (one that ends at the box is worked out inside of it; an ellipsoid is known by its equation, and whole)
                 if let (Form::Equal, false, Some((middle, radii))) = (form, cut, ellipsoid(&view, &mut inside)) {
                     sheet(out, ink, false, [0.0, 2.0 * PI, 0.0, PI], &mut |u, v| u.iter().zip(v).map(|(u, v)| put([middle[0] + radii[0] * v.sin() * u.cos(), middle[1] + radii[1] * v.sin() * u.sin(), middle[2] + radii[2] * v.cos()])).collect());
-                } else if let Form::Pillar(_) = form { pillar(out, ink, &mut |x, y| inside(x, y, &vec![0.0; x.len()])) } else { surface(out, ink, matches!(form, Form::Inside(_)), &mut inside) }
+                } else { surface(out, ink, matches!(form, Form::Inside(_)), &mut inside) }
             }
         }
         self.end_reading(before, used);
@@ -571,6 +621,13 @@ struct Functions {
     vars: usize,
 }
 impl Functions {
+    /// at places in halves of the box: of several conditions the one that is furthest from being met, above zero if it is
+    fn conditions(&mut self, g: &mut Graph, k: usize, how: &[Cmp], view: &[f64; 6], at: [&[f64]; 3]) -> Vec<f64> {
+        let back = |p: f64, k: usize| view[2 * k] + (p + 1.0) / 2.0 * (view[2 * k + 1] - view[2 * k]);
+        let at = [0, 1, 2].map(|k| at[k].iter().map(|&p| back(p, k)).collect::<Vec<f64>>());
+        let sign = |c: &Cmp| if matches!(c, Cmp::Lt | Cmp::Le) { -1.0 } else { 1.0 };
+        self.values(g, k, &[&at[0], &at[1], &at[2]]).chunks_exact(how.len()).map(|c| c.iter().zip(how).fold(f64::INFINITY, |a, (b, s)| if b.is_nan() || a.is_nan() { f64::NAN } else { a.min(b * sign(s)) })).collect()
+    }
     /// of element k: the values of all functions at the first place, at the second ...
     fn values(&mut self, g: &mut Graph, k: usize, at: &[&[f64]]) -> Vec<f64> {
         let n = at[0].len();
@@ -1047,83 +1104,122 @@ fn surface(out: &mut Body, ink: Ink, solid: bool, f: &mut dyn FnMut(&[f64], &[f6
         walls(out, ink, &value, M);
     }
 }
-/// A part of the plane that goes through the box from the bottom to the top: a fine net of squares, whole ones side by side in one piece.
-fn pillar(out: &mut Body, ink: Ink, f: &mut dyn FnMut(&[f64], &[f64]) -> Vec<f64>) {
-    const N: usize = 512;
-    const M: usize = N + 1;
-    let side = |i: usize| -1.0 + 2.0 * i as f64 / N as f64;
-    let line: Vec<f64> = (0..M).map(side).collect();
-    let mut value: Vec<f64> = Vec::with_capacity(M * M);
-    for y in &line { value.extend(f(&line, &vec![*y; M])) }
-    let above = |n: usize| value[n] > 0.0;
-    // where the edge crosses the sides of the squares, closer and closer
-    let mut found: HashMap<(usize, usize), usize> = HashMap::new();
-    let mut ends: Vec<(usize, usize)> = vec![];
-    for j in 0..M {
-        for i in 0..M {
-            let n = i + M * j;
-            for (there, m) in [(i < N, n + 1), (j < N, n + M), (i < N && j < N, n + M + 1)] {
-                if there && above(n) != above(m) { found.insert((n, m), ends.len()); ends.push((n, m)) }
+/// A part of the plane that goes through the box from the bottom to the top: a net of squares over it. It can be worked out bit by bit.
+struct Net {
+    n: usize,
+    value: Vec<f64>,
+    /// where the edge crosses the sides of the squares
+    found: HashMap<(usize, usize), usize>,
+    low: Vec<[f64; 2]>,
+    high: Vec<[f64; 2]>,
+    /// so many of those are found, and so often were they halved
+    halved: (usize, u32),
+}
+/// squares along a side: as fine as can be seen
+const FINE: usize = 512;
+type OnPlane<'a> = dyn FnMut(&[f64], &[f64]) -> Vec<f64> + 'a;
+impl Net {
+    fn new(n: usize) -> Net {
+        Net { n, value: Vec::with_capacity((n + 1) * (n + 1)), found: HashMap::new(), low: vec![], high: vec![], halved: (0, 0) }
+    }
+    fn side(&self, i: usize) -> f64 {
+        -1.0 + 2.0 * i as f64 / self.n as f64
+    }
+    /// some more of it, as long as `time` says so; true: it is done
+    fn go_on(&mut self, f: &mut OnPlane, time: &mut dyn FnMut() -> bool) -> bool {
+        let (n, m) = (self.n, self.n + 1);
+        if self.value.len() < m * m {
+            let line: Vec<f64> = (0..m).map(|i| self.side(i)).collect();
+            while self.value.len() < m * m {
+                if !time() { return false }
+                self.value.extend(f(&line, &vec![self.side(self.value.len() / m); m]));
             }
-        }
-    }
-    let at = |n: usize| [side(n % M), side(n / M)];
-    let half = |a: [f64; 2], b: [f64; 2]| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
-    let (mut low, mut high): (Vec<_>, Vec<_>) = ends.iter().map(|e| if above(e.0) { (at(e.1), at(e.0)) } else { (at(e.0), at(e.1)) }).unzip();
-    if !ends.is_empty() {
-        for _ in 0..8 {
-            let middle: Vec<[f64; 2]> = low.iter().zip(&high).map(|(a, b)| half(*a, *b)).collect();
-            let v = f(&middle.iter().map(|p| p[0]).collect::<Vec<_>>(), &middle.iter().map(|p| p[1]).collect::<Vec<_>>());
-            for (k, v) in v.into_iter().enumerate() { if v > 0.0 { high[k] = middle[k] } else { low[k] = middle[k] } }
-        }
-    }
-    let flat = |out: &mut Body, p: &[[f64; 2]]| {
-        for z in [-1.0, 1.0] {
-            let from = out.corners.len() as u32;
-            out.corners.extend(p.iter().map(|p| Corner { at: single([p[0], p[1], z]), normal: [0.0, 0.0, z as f32], ink }));
-            for k in 2..p.len() as u32 { out.triangles.extend([from, from + k - 1, from + k]) }
-        }
-    };
-    let wall = |out: &mut Body, a: [f64; 2], b: [f64; 2]| {
-        let (x, y) = (b[0] - a[0], b[1] - a[1]);
-        let l = x.hypot(y);
-        if !(l > 0.0) { return }
-        let from = out.corners.len() as u32;
-        let normal = [(y / l) as f32, (-x / l) as f32, 0.0];
-        out.corners.extend([(a, -1.0), (b, -1.0), (b, 1.0), (a, 1.0)].map(|(p, z)| Corner { at: single([p[0], p[1], z]), normal, ink }));
-        out.triangles.extend([from, from + 1, from + 2, from, from + 2, from + 3]);
-    };
-    for j in 0..N {
-        let mut start = None;
-        for i in 0..=N {
-            let n = i + M * j;
-            let whole = i < N && [n, n + 1, n + M, n + M + 1].into_iter().all(above);
-            if whole { start.get_or_insert(i); continue }
-            if let Some(s) = start.take() { flat(out, &[[side(s), side(j)], [side(i), side(j)], [side(i), side(j + 1)], [side(s), side(j + 1)]]) }
-            if i == N { continue }
-            for t in [[n, n + 1, n + M + 1], [n, n + M + 1, n + M]] {
-                let (mut p, mut cuts) = (vec![], vec![]);
-                for k in 0..3 {
-                    let (a, b) = (t[k], t[(k + 1) % 3]);
-                    if above(a) { p.push(at(a)) }
-                    if above(a) != above(b) { let c = high[found[&(a.min(b), a.max(b))]]; p.push(c); cuts.push((c, above(a))) }
+            let above = |n: usize| self.value[n] > 0.0;
+            let at = |n: usize| [self.side(n % m), self.side(n / m)];
+            let (mut found, mut low, mut high) = (HashMap::new(), vec![], vec![]);
+            for j in 0..m {
+                for i in 0..m {
+                    let a = i + m * j;
+                    for (there, b) in [(i < n, a + 1), (j < n, a + m), (i < n && j < n, a + m + 1)] {
+                        if there && above(a) != above(b) {
+                            found.insert((a, b), low.len());
+                            let (l, h) = if above(a) { (b, a) } else { (a, b) };
+                            low.push(at(l));
+                            high.push(at(h));
+                        }
+                    }
                 }
-                if p.len() > 2 { flat(out, &p) }
-                if let [a, b] = cuts[..] { if a.1 { wall(out, a.0, b.0) } else { wall(out, b.0, a.0) } }
+            }
+            (self.found, self.low, self.high) = (found, low, high);
+        }
+        // closer and closer to the edge
+        while self.halved.1 < 8 {
+            while self.halved.0 < self.low.len() {
+                if !time() { return false }
+                let part = self.halved.0..(self.halved.0 + 512).min(self.low.len());
+                let (x, y): (Vec<f64>, Vec<f64>) = part.clone().map(|k| ((self.low[k][0] + self.high[k][0]) / 2.0, (self.low[k][1] + self.high[k][1]) / 2.0)).unzip();
+                let v = f(&x, &y);
+                for (c, k) in part.clone().enumerate() { *(if v[c] > 0.0 { &mut self.high[k] } else { &mut self.low[k] }) = [x[c], y[c]] }
+                self.halved.0 = part.end;
+            }
+            self.halved = (0, self.halved.1 + 1);
+        }
+        true
+    }
+    /// whole squares side by side are one piece
+    fn show(&self, out: &mut Body, ink: Ink) {
+        let (n_all, m, found, high) = (self.n, self.n + 1, &self.found, &self.high);
+        let side = |i: usize| self.side(i);
+        let above = |n: usize| self.value[n] > 0.0;
+        let at = |n: usize| [side(n % m), side(n / m)];
+        let flat = |out: &mut Body, p: &[[f64; 2]]| {
+            for z in [-1.0, 1.0] {
+                let from = out.corners.len() as u32;
+                out.corners.extend(p.iter().map(|p| Corner { at: single([p[0], p[1], z]), normal: [0.0, 0.0, z as f32], ink }));
+                for k in 2..p.len() as u32 { out.triangles.extend([from, from + k - 1, from + k]) }
+            }
+        };
+        let wall = |out: &mut Body, a: [f64; 2], b: [f64; 2]| {
+            let (x, y) = (b[0] - a[0], b[1] - a[1]);
+            let l = x.hypot(y);
+            if !(l > 0.0) { return }
+            let from = out.corners.len() as u32;
+            let normal = [(y / l) as f32, (-x / l) as f32, 0.0];
+            out.corners.extend([(a, -1.0), (b, -1.0), (b, 1.0), (a, 1.0)].map(|(p, z)| Corner { at: single([p[0], p[1], z]), normal, ink }));
+            out.triangles.extend([from, from + 1, from + 2, from, from + 2, from + 3]);
+        };
+        for j in 0..n_all {
+            let mut start = None;
+            for i in 0..=n_all {
+                let n = i + m * j;
+                let whole = i < n_all && [n, n + 1, n + m, n + m + 1].into_iter().all(above);
+                if whole { start.get_or_insert(i); continue }
+                if let Some(s) = start.take() { flat(out, &[[side(s), side(j)], [side(i), side(j)], [side(i), side(j + 1)], [side(s), side(j + 1)]]) }
+                if i == n_all { continue }
+                for t in [[n, n + 1, n + m + 1], [n, n + m + 1, n + m]] {
+                    let (mut p, mut cuts) = (vec![], vec![]);
+                    for k in 0..3 {
+                        let (a, b) = (t[k], t[(k + 1) % 3]);
+                        if above(a) { p.push(at(a)) }
+                        if above(a) != above(b) { let c = high[found[&(a.min(b), a.max(b))]]; p.push(c); cuts.push((c, above(a))) }
+                    }
+                    if p.len() > 2 { flat(out, &p) }
+                    if let [a, b] = cuts[..] { if a.1 { wall(out, a.0, b.0) } else { wall(out, b.0, a.0) } }
+                }
             }
         }
-    }
-    // the four sides of the box
-    for (first, step) in [(0, 1), (N, M), (M * M - 1, usize::MAX), (N * M, usize::MAX - M + 1)] {
-        let mut start: Option<[f64; 2]> = None;
-        for k in 0..M {
-            let n = first.wrapping_add(step.wrapping_mul(k));
-            let last = n.wrapping_sub(step);
-            if k > 0 && above(n) != above(last) {
-                let c = high[found[&(n.min(last), n.max(last))]];
-                if above(n) { start = Some(c) } else if let Some(s) = start.take() { wall(out, s, c) }
-            } else if k == 0 && above(n) { start = Some(at(n)) }
-            if k == N { if let Some(s) = start.take() { wall(out, s, at(n)) } }
+        // the four sides of the box
+        for (first, step) in [(0, 1), (n_all, m), (m * m - 1, usize::MAX), (n_all * m, usize::MAX - m + 1)] {
+            let mut start: Option<[f64; 2]> = None;
+            for k in 0..m {
+                let n = first.wrapping_add(step.wrapping_mul(k));
+                let last = n.wrapping_sub(step);
+                if k > 0 && above(n) != above(last) {
+                    let c = high[found[&(n.min(last), n.max(last))]];
+                    if above(n) { start = Some(c) } else if let Some(s) = start.take() { wall(out, s, c) }
+                } else if k == 0 && above(n) { start = Some(at(n)) }
+                if k == n_all { if let Some(s) = start.take() { wall(out, s, at(n)) } }
+            }
         }
     }
 }
@@ -1197,5 +1293,62 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{} of {count} differ:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    /// points in space are worked out by many at a time, and come out as the evaluator says (but for the last digit of a sine, waves.rs)
+    #[test]
+    fn many_points_in_space_at_a_time() {
+        let setup = ["A=(1,-2,0.5)", "q=[1,2,3]", "R(P)=(P.x\\cos(0.3)-P.y\\sin(0.3),P.x\\sin(0.3)+P.y\\cos(0.3),P.z)", "N(P)=\\frac{P}{P\\cdot P+1}", "W=[(1,2,3),(3,1,0)]"];
+        let cases = [
+            "R((\\cos t,\\sin t,t))", "(R((\\sin(kt),t,\\cos(t+k)))\\operatorname{for}k=[0...4])", "N((t,t^{2},1))\\cdot 3-A", "(t,1,2)\\times A+(0,0,t)", "\\left\\{t>0.5:(t,0,1),(0,t,A\\cdot(t,t,1))\\right\\}",
+            "(\\sin(u)\\cos(v),\\sin(u)\\sin(v),\\cos(u))", "q(u,v,uv)+A", "R(R((u,v,u-v)))", "\\left\\{u>0.5:(u,v,1)\\right\\}", "W[1]t+(0,t,0)", "W+(0,t,0)", "(t\\cos(0.3),t\\sin(0.3),\\cos(t))", "(\\cos(t)\\cos(0.3)-\\sin(t)\\sin(0.3),\\cos(t)\\cos(0.3),\\sin(t)\\sin(0.3))", "(t,2t)",
+        ];
+        let list: Vec<Json> = setup.iter().chain(&cases).enumerate().map(|(i, l)| json!({ "type": "expression", "id": i.to_string(), "latex": l, "color": "#c74440" })).collect();
+        let view = json!({ "xmin": -5, "xmax": 5, "ymin": -5, "ymax": 5, "zmin": -5, "zmax": 5 });
+        let mut g = Graph::load(&json!({ "version": 11, "expressions": { "list": list }, "graph": { "viewport": view, "product": "graphing-3d" } }), (1000.0, 600.0)).unwrap();
+        for (n, case) in cases.iter().enumerate() {
+            let i = setup.len() + n;
+            g.body(i);
+            let mut f = g.functions_in_space(i, &mut vec![]).unwrap_or_else(|| panic!("{case}: {:?}", g.says(i).error));
+            assert!(f.maker.is_some(), "{case}: one by one");
+            let at: Vec<Vec<f64>> = (0..f.vars).map(|v| (0..300).map(|k| ((k * (7 + 6 * v)) % 311) as f64 / 97.0 - 0.8).collect()).collect();
+            let at: Vec<&[f64]> = at.iter().map(|a| &a[..]).collect();
+            for k in 0..f.many {
+                let quick = f.values(&mut g, k, &at);
+                let maker = f.maker.take();
+                let slow = f.values(&mut g, k, &at);
+                f.maker = maker;
+                assert_eq!(quick.len(), slow.len());
+                for (n, (a, b)) in quick.iter().zip(&slow).enumerate() { assert!((a - b).abs() <= 1e-14 * (1.0 + b.abs()) || a.is_nan() && b.is_nan() || a == b, "{case}, element {k}, number {n}: {a} and {b}") }
+            }
+        }
+    }
+
+    /// A part of the plane is coarse in the first picture of a window, and in the end what it is without one. (Beside something with a height it goes
+    /// through the whole box.)
+    #[test]
+    fn a_part_of_the_plane_gets_finer() {
+        let deep = ["F(p)=(p.x^2-p.y^2+x,2p.xp.y+y)", "G(p)=F(F(F(F(F(F(F(F(p))))))))", "\\left|G(G(G(G(G(G(G(G((x,y)))))))))\\right|<2", "x^2+y^2<4", "z=1.5"];
+        let list: Vec<Json> = deep.iter().enumerate().map(|(i, l)| json!({ "type": "expression", "id": i.to_string(), "latex": l, "color": "#c74440" })).collect();
+        let view = json!({ "xmin": -2, "xmax": 2, "ymin": -2, "ymax": 2, "zmin": -2, "zmax": 2 });
+        let load = || Graph::load(&json!({ "version": 11, "expressions": { "list": list }, "graph": { "viewport": view, "product": "graphing-3d" } }), (1000.0, 600.0)).unwrap();
+        let (mut still, mut live) = (load(), load());
+        live.live = true;
+        for i in [2, 3] {
+            let right = still.body(i).unwrap().1;
+            // no time at all is left for it
+            live.space.as_mut().unwrap().left = 0.0;
+            let (first, coarse) = live.body(i).unwrap();
+            assert!(live.coarse() && coarse.corners.len() * 2 < right.corners.len(), "{i}: {} of {} corners", coarse.corners.len(), right.corners.len());
+            let (mut pictures, mut last) = (0, (first, coarse));
+            while live.coarse() {
+                live.space.as_mut().unwrap().left = 2.0;
+                last = live.body(i).unwrap();
+                pictures += 1;
+                assert!(pictures < 10_000, "{i}: never ready");
+            }
+            assert!(last.0 != first && last.1.triangles == right.triangles, "{i}: another shape after {pictures} pictures");
+            assert!(last.1.corners.iter().zip(&right.corners).all(|(a, b)| a.at == b.at && a.ink == b.ink), "{i}: other corners");
+        }
     }
 }

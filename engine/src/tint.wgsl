@@ -124,11 +124,6 @@ fn tinted(c: Corner) -> @location(0) vec4f {
         discard;
     }
     let v = clamp(v0, vec3f(-1e30), vec3f(1e30));
-    let kind = i32(number(3));
-    var color = v / 255.0;
-    if (kind == 1) { color = from_hue(v); }
-    if (kind == 2) { color = from_lab(v); }
-    if (kind == 3) { color = from_lab(vec3f(v.x, max(v.y, 0.0) * cosine_deg(v.z), max(v.y, 0.0) * sine_deg(v.z))); }
-    if (kind == 4) { color = from_ok_hue(v); }
-    return lit(c, clamp(color, vec3f(0.0), vec3f(1.0)), turns);
+    // (`shown` stands behind the formula: only what this kind of colour needs, a driver reads the rest for seconds)
+    return lit(c, clamp(shown(v), vec3f(0.0), vec3f(1.0)), turns);
 }

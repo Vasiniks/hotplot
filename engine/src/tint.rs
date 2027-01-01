@@ -25,7 +25,7 @@ pub struct Tint {
 type Three = (u8, [Ast; 3]);
 /// colours in colours in colours ...
 const DEEPEST: usize = 40;
-/// a longer row of steps is written as functions (spell.rs)
+/// a longer row of lines is written as functions instead (spell.rs)
 const LONGEST: usize = 600;
 
 fn each(a: [Ast; 3], mut f: impl FnMut(Ast) -> Ast) -> [Ast; 3] {
@@ -148,8 +148,9 @@ impl Graph {
         // as one row of steps, or as functions
         for (k, &code) in codes.iter().enumerate().take(if fine { 3 } else { 0 }) {
             let code = self.codes[code as usize].clone();
-            let flat = self.stretches(&[code], 3, 1).map(|s| s.flat).filter(|f| f.ops.len() < LONGEST);
-            let Some((flat, s)) = flat.and_then(|f| crate::shade::source(&f).map(|s| (f, s))) else { fine = false; break };
+            // (rounds that are the same are one loop there: a fractal of 625 of them is as long as one of 5)
+            let flat = self.stretches(&[code], 3, 1).map(|s| s.flat);
+            let Some((flat, s)) = flat.and_then(|f| crate::shade::source(&f).map(|s| (f, s))).filter(|(_, s)| s.text.lines().count() < LONGEST) else { fine = false; break };
             numbers[k] = numbers.len() as f32;
             crate::shade::numbers(&flat, &mut numbers);
             text += &s.text.replace("picked(", &format!("picked_{k}(")).replace("fn common_part(", &format!("fn common_{k}(")).replace("fn own(", &format!("fn own_{k}("));
@@ -161,6 +162,14 @@ impl Graph {
             numbers.truncate(4);
             if let Some(all) = crate::spell::three(self, [codes[0], codes[1], codes[2]], &mut numbers) { (text, fine) = (all, true) }
         }
+        let shown = match t.kind {
+            0 => "v / 255.0",
+            1 => "from_hue(v)",
+            2 => "from_lab(v)",
+            3 => "from_lab(vec3f(v.x, max(v.y, 0.0) * cosine_deg(v.z), max(v.y, 0.0) * sine_deg(v.z)))",
+            _ => "from_ok_hue(v)",
+        };
+        text += &format!("fn shown(v: vec3f) -> vec3f {{ return {shown}; }}\n");
         self.end_reading(before, used);
         fine.then(|| Arc::new(Paint { text, numbers, own: t.own }))
     }

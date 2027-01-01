@@ -34,7 +34,7 @@ pub struct Shared {
     reads: Vec<u32>,
     /// who was told of `reads` last
     told: u64,
-    gave: HashMap<(u32, Vec<u64>), Val>,
+    gave: HashMap<(u32, Vec<u64>), Val, Quick>,
     /// so many numbers are kept here
     size: usize,
     /// the lists that were given, so that no other one comes to lie in their place
@@ -55,6 +55,32 @@ impl Settle for Num {
 impl Settle for Point {
     fn settled(self) -> Self { self.map(Num::settled) }
 }
+/// A quick hash for numbers that nobody chose to be bad for it: the usual one took longer than what it remembers.
+#[derive(Clone, Copy, Default)]
+pub struct Quick;
+pub struct Mixed(u64);
+impl std::hash::BuildHasher for Quick {
+    type Hasher = Mixed;
+    fn build_hasher(&self) -> Mixed { Mixed(0) }
+}
+impl std::hash::Hasher for Mixed {
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes.chunks(8) {
+            let mut all = [0; 8];
+            all[..b.len()].copy_from_slice(b);
+            self.write_u64(u64::from_le_bytes(all));
+        }
+    }
+    fn write_u64(&mut self, n: u64) {
+        // (the numbers of a grid differ in their upper digits only)
+        let x = (self.0.rotate_left(26) ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        self.0 = x ^ x >> 32;
+    }
+    fn write_u32(&mut self, n: u32) { self.write_u64(n as u64) }
+    fn write_usize(&mut self, n: usize) { self.write_u64(n as u64) }
+    fn finish(&self) -> u64 { self.0.wrapping_mul(0xd6e8_feb8_6659_fd93) }
+}
+
 impl Settle for Val {
     fn settled(self) -> Self { counted(self, Num::is_plain, Num::settled) }
 }
@@ -305,9 +331,12 @@ impl Graph {
         if self.depth == 0 && !self.acting {
             return self.shared(c, code, args);
         }
+        // it calls itself once: then it is enough to remember some of what it gives on the way, the same ones each time
+        let some = of.once;
         let deepest = DEEPEST + of.last as usize;
         let ty = of.tys[of.root as usize];
-        let mut key = Vec::with_capacity(args.len() * 2);
+        let mut key = std::mem::take(&mut self.key);
+        key.clear();
         for &a in args {
             match c.tys[a as usize] {
                 Ty::Num => {
@@ -330,8 +359,14 @@ impl Graph {
             self.known_for = self.reader;
         }
         let key = (code, key);
-        if let Some(v) = self.known.get(&key) {
-            return Some(if self.plain { v.clone() } else { v.clone().settled() });
+        let kept = !some || std::hash::BuildHasher::hash_one(&Quick, &key) >> 60 == 0;
+        // (the first one may be what the last call from outside gave, and the last one what it waited for)
+        if kept || self.depth <= 1 || self.depth >= self.step {
+            if let Some(v) = self.known.get(&key) {
+                let v = if self.plain { v.clone() } else { v.clone().settled() };
+                self.key = key.1;
+                return Some(v);
+            }
         }
         if self.step < DEEPEST && self.depth >= self.step && self.around + self.depth < deepest {
             if !std::mem::replace(&mut self.too_deep, true) {
@@ -340,13 +375,14 @@ impl Graph {
             }
             return Some(Val::undefined(ty));
         }
+        let key = if kept || self.depth == 0 { Some(key) } else { self.key = key.1; None };
         let draws = self.draws;
         let mut v = self.call(c, code, args, Val::undefined(ty), |g, c| g.val(c, c.root));
         if self.depth == 0 && self.waits.is_some() {
             let args = args.iter().map(|&a| self.val(c, a)).collect();
-            v = self.inner_first(Waits { code, args, key: key.1.clone(), around: 0 }, draws);
+            v = self.inner_first(Waits { code, args, key: key.as_ref().unwrap().1.clone(), around: 0 }, draws);
         }
-        if self.draws == draws && self.known_for == self.reader && !self.too_deep {
+        if let Some(key) = key.filter(|_| self.draws == draws && self.known_for == self.reader && !self.too_deep) {
             self.note(key, &v);
         }
         Some(v)
@@ -376,7 +412,7 @@ impl Graph {
         let mut s = self.shares.remove(&code).unwrap_or_default();
         if s.now != self.now || s.size > SHARED {
             self.count += 1;
-            s = Shared { now: self.now, reader: self.count, ..Shared::default() };
+            *s = Shared { now: self.now, reader: self.count, ..Shared::default() };
         }
         let key = (code, key);
         if let Some(v) = s.gave.get(&key) {
@@ -438,7 +474,7 @@ impl Graph {
         let mut s = self.shares.remove(&code).unwrap_or_default();
         if s.now != self.now || s.size > SHARED {
             self.count += 1;
-            s = Shared { now: self.now, reader: self.count, ..Shared::default() };
+            *s = Shared { now: self.now, reader: self.count, ..Shared::default() };
         }
         let key = (code, key);
         if let Some(v) = s.gave.get(&key) {
@@ -718,6 +754,9 @@ impl Graph {
     pub fn lazy(&mut self, c: &Code, s: u32, n: Id) -> usize {
         let k = self.base + s as usize;
         if matches!(self.slots[k], Val::None) {
+            for n in c.beneath(n, |_, s| !matches!(self.slots[self.base + s as usize], Val::None)) {
+                self.val(c, n);
+            }
             let draws = self.draws;
             let v = self.val(c, n);
             self.slots[k] = v;
@@ -1175,7 +1214,7 @@ impl Graph {
             Node::Map(m) => {
                 let ix = self.ix;
                 let n = self.open(c, m);
-                if matches!(ty, Ty::Nums | Ty::Points) {
+                if matches!(ty, Ty::Nums | Ty::Points | Ty::Things(crate::value::Thing::Space)) {
                     if let Some(v) = self.map_abreast(c, m, n).and_then(|a| self.gather_abreast(c, &a, ty, n, m.body)) {
                         return v;
                     }
@@ -1190,7 +1229,7 @@ impl Graph {
                 if n > LONGEST {
                     return self.fail("Lists may not have more than 10,000 elements.");
                 }
-                if matches!(ty, Ty::Nums | Ty::Points) {
+                if matches!(ty, Ty::Nums | Ty::Points | Ty::Things(crate::value::Thing::Space)) {
                     if let Some(v) = self.for_abreast(c, f, &lists, n).and_then(|a| self.gather_abreast(c, &a, ty, n, f.body)) {
                         return v;
                     }
@@ -1511,6 +1550,9 @@ impl Graph {
     fn gather_abreast(&mut self, c: &Code, a: &crate::abreast::Around, ty: Ty, n: usize, body: Id) -> Option<Val> {
         if ty == Ty::Points {
             return Some(Val::Points(Row::new(self.points_abreast(c, a, n, body)?)));
+        }
+        if matches!(ty, Ty::Things(_)) {
+            return Some(Val::collect(ty.element(), self.spaces_abreast(c, a, n, body)?.into_iter().map(Val::of_space)));
         }
         Some(Val::Nums(Row::new(self.numbers_abreast(c, a, n, body)?)))
     }

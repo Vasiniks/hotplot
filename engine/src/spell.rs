@@ -265,7 +265,12 @@ impl Speller<'_> {
         let one = |w: usize| Kind { wide: w, row: None };
         Some(match &code.nodes[id as usize] {
             Node::Slot(s) => b.slots.get(*s as usize)?.clone()?,
-            Node::Lazy(_, x) => self.value(b, *x)?,
+            Node::Lazy(_, x) => {
+                for n in code.beneath(*x, |n, _| b.memo.contains_key(&n)) {
+                    self.value(b, n)?;
+                }
+                self.value(b, *x)?
+            }
             Node::Element(s) => { let (l, at) = (b.slots.get(*s as usize)?.clone()?, b.at.clone()?); self.element(b, &l, &at) }
             Node::Un(op, a) => { let a = self.num(b, *a)?; b.one(un(*op, &a)) }
             Node::Bin(Bin::Pow, x, y) => {

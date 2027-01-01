@@ -481,6 +481,24 @@ const TESTS = {
     await e.close();
   },
 
+  /** The box of a 3D graph turns under the mouse, picture after picture, also without a list beside it that changes. */
+  async turns() {
+    const space = list => ({ ...graph(list), graph: { viewport: { xmin: -5, xmax: 5, ymin: -5, ymax: 5, zmin: -5, zmax: 5 }, product: 'graphing-3d', threeDMode: true } });
+    const e = await open(space(['z=\\sin\\left(x\\right)']), { options: { list: false } }), { page } = e;
+    await page.evaluate(() => { window.shown = 0; const was = GPUCanvasContext.prototype.getCurrentTexture; GPUCanvasContext.prototype.getCurrentTexture = function () { window.shown++; return was.call(this); }; });
+    await page.mouse.move(500, 300); await page.mouse.down();
+    for (let k = 1; k <= 30; k++) { await page.mouse.move(500 + 8 * k, 300); await page.waitForTimeout(16); }
+    const shown = await page.evaluate(() => window.shown);
+    await page.mouse.up();
+    check(shown >= 15, `30 moves of the mouse are ${shown} pictures of a box that turns`);
+    // a function in a function, 625 times: a browser has little stack
+    const five = (f, g) => `${f}\\left(z\\right)=${`${g}\\left(`.repeat(5)}z${'\\right)'.repeat(5)}`, deep = space(['f\\left(A\\right)=\\left(A.x^{2}-A.y^{2}+x,2A.x\\cdot A.y+y\\right)', five('g', 'f'), five('h', 'g'), five('p', 'h'), five('q', 'p'), 'c=\\operatorname{hsv}\\left(\\left|q\\left(\\left(x,y\\right)\\right)\\right|,1,1\\right)']);
+    deep.expressions.list.push({ type: 'expression', id: 'deep', color: '#c74440', latex: 'z=0', colorLatex: 'c' });
+    await page.evaluate(g => engine.load(g), JSON.stringify(deep)); await e.rest(1000);
+    same(await page.evaluate(g => { try { engine.load(g); return 'goes on'; } catch (e) { return String(e); } }, JSON.stringify(space(['z=1']))), 'goes on', 'a colour that is 625 functions deep');
+    await e.close();
+  },
+
   async nothing() {
     const e = await open(CASES.curves.graph, { card: 'none' });
     const said = await e.page.locator('#problem').innerText();
