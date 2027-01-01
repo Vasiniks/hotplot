@@ -23,6 +23,10 @@ const wrong = () => page.evaluate(() => Object.entries(Calc.expressionAnalysis).
 const tool = async (name, ...places) => { await page.getByRole('button', { name, exact: true }).first().click(); for (const [x, y] of places) { await page.mouse.click(x, y); await sleep(150); } };
 const graph = async () => (await page.locator('.dcg-graph-outer').first().boundingBox());
 const program = file => readFileSync(new URL(`../../plugin/skills/hotplot/manual/${file}.md`, import.meta.url), 'utf8').replaceAll('\r\n', '\n').match(new RegExp('```' + file + '\n([^]*?)```'))[1];
+/** the engine takes the page's place, and leaves it */
+const engineButton = () => page.locator('.hotplot-buttons button', { hasText: 'Engine' }).click();
+const run = async () => { await engineButton(); await until(sync, /in the engine, [\d.]+ ms per tick/, 'the engine at work', 20000); await sleep(1200); return page.frames().find(x => /engine\.html$/.test(x.url())).locator('#view'); };
+const rest = async () => { await engineButton(); await page.waitForFunction(() => !document.querySelector('.hotplot-engine')); };
 const recorded = name => JSON.parse(readFileSync(new URL(`../../tests/graphs/${name}.json`, import.meta.url), 'utf8'));
 /** a recorded graph is loaded into an empty one, becomes code, and the code changes nothing in it */
 const taken = async name => {
@@ -75,6 +79,21 @@ const tests = {
     await until(async () => { const { graph } = await state(); return `${graph.showBox3D} ${graph.worldRotation3D}`; }, 'false 1,0,0,0,1,0,0,0,1', 'the settings in Desmos'); await sleep(500); await picture('3d from above');
     await write('showBox3D: no\n'); await until(sync, /waits until the code is right/, 'the settings of 3D without its product'); assert.equal((await state()).expressions.list.length, 1);
     await write(turned); await tab('main.plot');
+  },
+  async '3d: the engine'() {
+    await write('z = sin(x) * cos(y)\npoint P = (1, 1 + 1, 3)\n    show: yes\n'); await until(sync, /2 items /, 'the status'); await sleep(1500); await picture('3d before the engine');
+    const engine = await run(); await picture('3d engine'); await until(() => f.locator('.monaco-editor').first().textContent(), /\(1,\s2,\s3\)/, 'the value beside it');
+    const { x, y } = await engine.boundingBox(), was = (await state()).graph.worldRotation3D;
+    await page.mouse.move(x + 60, y + 120); await page.mouse.down(); await page.mouse.move(x + 180, y + 150, { steps: 8 }); await page.mouse.up();
+    await tab('graph.settings'); await until(text, /\nworldRotation3D: (-?[\d.]+, ){8}-?[\d.]+\n/, 'the turn in the file'); await tab('main.plot');
+    await rest(); const now = await state(); assert.notDeepEqual(now.graph.worldRotation3D, was); assert.equal(now.graph.product, 'graphing-3d'); assert.equal(await wrong(), ''); await sleep(800); await picture('3d after the engine');
+  },
+  async 'geometry: the engine'() {
+    await taken('geometry-tools'); const before = await state(), code = await text();
+    await until(async () => (await f.locator('.view-line', { hasText: 'angle31' }).first().textContent()).replaceAll('\u00a0', ' '), /^ +num angle31 = directedangle\(point32, point33, point34\) *= -57\.8288°$/, 'the measure of an angle beside it');
+    await run(); await picture('geometry engine'); await rest();
+    const after = await state(), say = g => g.expressions.list.filter(e => e.latex).map(e => [e.id, e.latex, e.color, e.hidden ?? false]);
+    assert.deepEqual(say(after), say(before)); assert.equal(after.graph.product, 'geometry-calculator'); assert.equal(await text(), code); await sleep(800); await picture('geometry after the engine');
   },
   async '3d: a graph'() { await taken('space'); await picture('3d taken over'); },
 };

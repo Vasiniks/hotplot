@@ -1,10 +1,11 @@
 # The Chrome extension
 
-Adds two buttons to the header of desmos.com/calculator. On desmos.com/geometry and desmos.com/3d there is *Code* only: the engine draws neither yet.
+Adds two buttons to the header of desmos.com/calculator, desmos.com/geometry and desmos.com/3d.
 
 - **Code** puts an editor on the left. The graph is shown as a Hotplot program, and both follow each other: what you type changes the graph, and what you change
   in Desmos (a formula, a slider, a colour) changes the line that makes it. A graph without a program is turned into one.
 - **Engine** takes Desmos's place with Hotplot's own engine, for speed. Pressed again, the graph as it is then goes back to Desmos.
+  In Geometry it moves the objects that are there; the tools that make new ones are Desmos's only.
 
 ## What it does with your graph
 

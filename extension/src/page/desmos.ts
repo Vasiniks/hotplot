@@ -30,6 +30,14 @@ declare global { interface Window { Calc?: Calculator } }
 /** fields that Desmos's API sets as they stand in the graph's JSON */
 const DIRECT = new Set(['latex', 'color', 'hidden']);
 
+/** what Geometry says an angle is worth: its corner, where it begins, how far it goes */
+type Angle = [[number, number], number, number];
+const isAngle = (v: unknown): v is Angle => Array.isArray(v) && v.length === 3 && Array.isArray(v[0]);
+function measured([, , sweep]: Angle, latex: string, degrees: boolean) {
+  const way = latex.includes('directed') ? sweep : Math.abs(sweep);
+  return degrees ? `${digits(way * 180 / Math.PI)}°` : digits(way);
+}
+
 export class Desmos {
   private ours = 0;
   private helpers = new Map<string, Helper[]>();
@@ -113,13 +121,14 @@ export class Desmos {
   select(id: string) { this.calc.controller.dispatch({ type: 'set-selected-id', id }); }
 
   values(ids: string[]): Record<string, Shown> {
-    const all = this.calc.expressionAnalysis, items = byId(this.calc.getState()), out: Record<string, Shown> = {};
+    const all = this.calc.expressionAnalysis, state = this.calc.getState(), items = byId(state), out: Record<string, Shown> = {};
     for (const [id, own] of this.helpers) if (!ids.includes(id)) { own.forEach(h => h.unobserveAll?.()); this.helpers.delete(id); }
     for (const [id, a] of Object.entries(all)) if (a.isError && items.has(id)) out[id] = { text: a.errorMessage ?? 'Desmos doesn’t accept this', error: true };
     for (const id of ids) {
       const a = all[id], v = a?.evaluation?.value;
       if (a?.isError) continue;
-      if (Array.isArray(v)) out[id] = { text: listed(v) };
+      if (isAngle(v)) out[id] = { text: measured(v, items.get(id)?.latex ?? '', state.graph.degreeMode === true) };
+      else if (Array.isArray(v)) out[id] = { text: listed(v) };
       else if (v !== undefined && v !== null) out[id] = { text: digits(v) };
       else { const p = this.point(id, items.get(id)?.latex ?? ''); if (p) out[id] = { text: p }; }
     }

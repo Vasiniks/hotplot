@@ -45,7 +45,7 @@ export const OPTIONS: Record<string, Option> = {
   lineStyle: { says: 'How the line is drawn.', values: { '"SOLID"': '', '"DASHED"': '', '"DOTTED"': '' } },
   fill: { says: 'Is the inside filled?', values: YES }, fillOpacity: SOLID,
   parametricDomain: RANGE, polarDomain: RANGE,
-  parametricDomain3Du: RANGE, parametricDomain3Dv: RANGE, parametricDomain3Dphi: RANGE,
+  parametricDomain3Du: RANGE, parametricDomain3Dv: RANGE, parametricDomain3Dr: RANGE, parametricDomain3Dphi: RANGE,
   // pictures
   picture: { says: 'The picture.', or: 'an address or a file, in quotes' },
   center: { says: 'Where the middle of the picture is.', or: 'a point; a list of points draws it that often' },

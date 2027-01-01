@@ -10,7 +10,7 @@
 - [x] The engine for 3D: points, curves, surfaces, implicit surfaces, solids, colours by formula, the box with axes, turning, zooming, the menu, what each line says
 - [x] Notebooks: the page and its graphs as code and back, in Python and in Rust; manual page `notebook.md`
 - [ ] Notebooks in the extension, and in the engine
-- [ ] The button *Engine* of the extension on desmos.com/geometry and desmos.com/3d
+- [x] The button *Engine* of the extension on desmos.com/geometry and desmos.com/3d (`extension/test/pages.mjs` tries it on the real pages)
 - [ ] A word for the cross product (it stays `latex "P\\times Q"`)
 
 ## Decisions

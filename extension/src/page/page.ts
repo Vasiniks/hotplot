@@ -45,7 +45,7 @@ class Page {
   constructor(base: string, desmos: Desmos, home: HTMLElement, header: Element) {
     this.base = base; this.desmos = desmos; this.home = home;
     const { signal } = this.gone;
-    this.bar.append(this.codeButton, ...(desmos.product ? [] : [this.engineButton]));      // the engine knows only the graphing calculator
+    this.bar.append(this.codeButton, this.engineButton);
     header.append(this.bar);
     document.body.append(this.room);
     this.width(Number(localStorage.getItem(SHARE)) || 0.42);
@@ -178,7 +178,6 @@ class Page {
 
   // ---- the engine
   private async run() {
-    if (this.desmos.product) return this.note('The engine shows graphs of the graphing calculator only.');
     if (this.engine) return this.halt();
     this.engineButton.disabled = true;
     const graph = this.last = this.desmos.sleep();
