@@ -321,8 +321,8 @@ pub struct Scene {
     pub programs: Option<Arc<Programs>>,
     /// ... also where the processor's picture is there already and nothing has moved
     pub card_first: bool,
-    /// bytes that are left on it for areas of this picture
-    room: u64,
+    /// bytes that are left on it for areas of this picture, and what is taken of them for what one needs on the way
+    room: [u64; 2],
     /// where the corners of pixels are for areas on the card, the last ones that were worked out
     corners: Option<(Grid, Part, Vec<f32>)>,
     /// milliseconds that went into looking whether the card's numbers are good enough, in this picture
@@ -464,7 +464,7 @@ const QUICK: f64 = 100.0;
 impl Scene {
     /// `pictures`: for each item the numbers of its pictures
     pub fn new(g: &Graph, (pictures, sizes): (Vec<[Option<usize>; 3]>, Vec<(u32, u32)>), scale: f64) -> Scene {
-        Scene { coarse: false, pictures, sizes, order: g.order(), words: Words::new(), known: vec![], dark: HashMap::new(), look: Look::of(&g.options), sheet: None, placed: HashMap::new(), fill: FillTessellator::new(), stroke: StrokeTessellator::new(), count: 0, scale, marks: Marks::default(), noted: vec![], exports: false, live: false, card: None, programs: None, card_first: false, room: 0, corners: None, checked: 0.0, moved: None, work: [0.0; 2], curves: HashMap::new(), exported: vec![], cube: None }
+        Scene { coarse: false, pictures, sizes, order: g.order(), words: Words::new(), known: vec![], dark: HashMap::new(), look: Look::of(&g.options), sheet: None, placed: HashMap::new(), fill: FillTessellator::new(), stroke: StrokeTessellator::new(), count: 0, scale, marks: Marks::default(), noted: vec![], exports: false, live: false, card: None, programs: None, card_first: false, room: [0; 2], corners: None, checked: 0.0, moved: None, work: [0.0; 2], curves: HashMap::new(), exported: vec![], cube: None }
     }
 
     /// pictures for a window: they don't wait for curves, and the card draws areas itself
@@ -503,7 +503,7 @@ impl Scene {
         sheet.dots.clear();
         sheet.forms.clear();
         sheet.scale = self.scale;
-        self.room = crate::areas::ROOM;
+        self.room = [crate::areas::ROOM[0].max((g.size.0 * g.size.1 * self.scale * self.scale) as u64 * crate::areas::ROOM[1]), 0];
         self.work = [0.0, self.work[0]];
         self.checked = 0.0;
         g.live = self.live;
@@ -1120,13 +1120,13 @@ impl Scene {
         (card.waits, card.unsure) = (false, false);
         let room = self.room;
         let mut out = self.card_areas(g, i, view, sheet, &mut card, &programs);
-        if self.room == 0 {
+        if self.room[0] == 0 {
             // (`card_areas` says it that way)
             self.room = room;
             if card.wide {
                 (card.tight, card.part) = (Some((g.size, self.scale)), None);
                 out = self.card_areas(g, i, view, sheet, &mut card, &programs);
-                if self.room == 0 { self.room = room }
+                if self.room[0] == 0 { self.room = room }
             }
         }
         item.card = Some(card);
@@ -1256,11 +1256,13 @@ impl Scene {
             self.work[0] += a.cost(self.scale);
             // those that lie on each other are one picture
             if areas.is_empty() && !matches!(sheet.parts.last(), Some((Paint::Area(_), _))) {
-                let Some(left) = self.room.checked_sub(a.room(self.scale)) else {
-                    self.room = 0;
+                let [own, way] = a.room(self.scale);
+                let way = way.max(self.room[1]);
+                let Some(left) = (self.room[0] + self.room[1]).checked_sub(own + way) else {
+                    self.room[0] = 0;
                     return None;
                 };
-                self.room = left;
+                self.room = [left, way];
             }
             areas.push(Arc::new(a));
         }

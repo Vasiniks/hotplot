@@ -494,7 +494,8 @@ impl Gpu {
         {
             // (by the speed it showed so far, and only when its answer is late)
             let late = self.asked.as_ref().is_some_and(|a| a.3.elapsed().as_secs_f64() * 1e3 > (self.trip + 8.0).clamp(10.0, 20.0));
-            self.areas.full = late && self.areas.programs.time_for(self.given) > MOST_WAITING;
+            let known = self.areas.programs.known_by_now.load(std::sync::atomic::Ordering::Relaxed);
+            self.areas.full = late && !known || late && self.areas.programs.time_for(self.given) > MOST_WAITING * if self.areas.plays() { 2.0 } else { 1.0 };
         }
         #[cfg(target_arch = "wasm32")]
         let timed = self.asked.is_none() && !runs.is_empty();

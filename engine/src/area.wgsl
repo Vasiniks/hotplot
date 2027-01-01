@@ -277,7 +277,7 @@ fn dense(p: vec2f) -> f32 {
     let g = p / 8.0 - 0.5;
     let corner = floor(g);
     let part = g - corner;
-    let last = vec2i(textureDimensions(third)) - 1;
+    let last = (area.cells + 7) / 8 - 1;
     var n = vec2f(0.0);
     for (var k = 0; k < 4; k++) {
         let o = vec2i(k & 1, k >> 1u);
@@ -344,11 +344,11 @@ fn inside(p: vec2f) -> bool {
 }
 
 // A finished picture once more: moved by whole pixels (mode 0), or, until the next one is ready, to wherever the paper is now. `offset` is where the
-// graph begins on it, and `dash` how many of its pixels one of the screen is.
+// graph begins on it, `cells` how large it is, and `dash` how many of its pixels one of the screen is.
 @group(0) @binding(5) var finished: texture_2d<f32>;
 fn there(p: vec2i) -> vec4f {
     // a little beyond its edge that goes on, until there is more
-    return textureLoad(finished, clamp(p, vec2i(0), vec2i(textureDimensions(finished)) - 1), 0);
+    return textureLoad(finished, clamp(p, vec2i(0), area.cells - 1), 0);
 }
 @fragment
 fn again(@builtin(position) position: vec4f) -> @location(0) vec4f {
