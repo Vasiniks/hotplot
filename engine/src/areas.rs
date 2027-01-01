@@ -760,8 +760,10 @@ impl Desk {
     fn target(&mut self, size: [i32; 2], format: wgpu::TextureFormat) -> Sheet {
         let most = self.programs.device.limits().max_texture_dimension_2d as i32;
         let size = size.map(|s| if s > 512 { ((s + 127) & !127).min(most.max(s)) } else { s });
-        if let Some(k) = self.sheets.iter_mut().find(|k| k.free && k.size == size && k.format == format) {
-            k.free = false;
+        // (what is only read on the way is read before the next step: if nobody has it anymore it can be drawn on at once)
+        let between = [CELLS, BLOCKS, LINKS].contains(&format);
+        if let Some(k) = self.sheets.iter_mut().find(|k| k.size == size && k.format == format && (k.free || between && Arc::strong_count(&k.view) == 1)) {
+            (k.free, k.idle) = (false, 0);
             return k.view.clone();
         }
         self.new.set(self.new.get() + size[0] as f64 * size[1] as f64);
