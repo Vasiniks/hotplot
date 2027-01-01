@@ -58,6 +58,7 @@ mod rows;
 mod run;
 mod reader;
 mod scene;
+mod rolled;
 mod shade;
 mod twofold;
 mod shown;

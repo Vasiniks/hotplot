@@ -3,6 +3,7 @@
 use crate::code::{Bin, Un};
 use crate::flat::{Flat, Op, Plan, Root, UNTIL};
 use crate::parse::Cmp;
+use crate::rolled::Rolled;
 use crate::tiles::Grid;
 use std::fmt::Write;
 
@@ -54,7 +55,7 @@ fn leaf(op: &Op) -> bool {
     matches!(op, Op::Const(_) | Op::Given(_) | Op::Row(_, 0))
 }
 fn nothing(f: &Flat, r: u32) -> bool {
-    matches!(f.ops[r as usize], Op::Const(b) if f64::from_bits(b) == 0.0)
+    matches!(f.ops.get(r as usize), Some(Op::Const(b)) if f64::from_bits(*b) == 0.0)
 }
 fn is_test(f: &Flat, r: u32) -> bool {
     matches!(f.ops[r as usize], Op::Test(..) | Op::And(..) | Op::Or(..))
@@ -82,19 +83,27 @@ pub struct Source {
 /// they are the formula. They read numbers that may change (`numbers`), so that they stay the same while a slider moves. None: something in it has
 /// no counterpart on the card.
 pub fn source(f: &Flat) -> Option<Source> {
-    if f.ops.len() > LONGEST || f.work() > MOST_WORK {
+    let row = f.leaves();
+    let row = row.as_ref();
+    // rounds that are the same are written once
+    let roll = Rolled::of(f, row);
+    let roll = roll.as_ref();
+    if f.ops.len() - roll.map_or(0, |r| r.saves()) > LONGEST || f.work() > MOST_WORK {
         return None;
     }
+    let unread = row.map_or(vec![false; f.ops.len()], |l| crate::rolled::unread(f, l));
     let mut s = String::new();
     // where the lines of each step begin
     let mut lines: Vec<usize> = vec![];
     // how many rounds each open loop has gone through in all, outermost first
     let mut open: Vec<u32> = vec![];
     // a row of choices is left as soon as one is certain; then all of it is one part for `cut`
-    let row = f.leaves();
-    let row = row.as_ref();
     for (i, op) in f.ops.iter().enumerate() {
         lines.push(s.len());
+        if roll.is_some_and(|r| r.skips(i)) || unread[i] { continue }
+        let inside = roll.filter(|r| r.holds(i));
+        if let Some(r) = inside.filter(|r| r.from == i) { s.push_str(&r.begins()) }
+        let op = &inside.map_or(*op, |r| op.renamed(|a| r.name(a)));
         if let Some(l) = row.filter(|l| i > l.ways[0].0 && i <= l.root) {
             if l.early.contains(&i) { continue }
             if l.is_way(i as u32) {
@@ -105,6 +114,7 @@ pub fn source(f: &Flat) -> Option<Source> {
             }
         }
         let y = match *op {
+            Op::Given(_) if inside.is_some() => inside?.number(i, op, "number")?,
             Op::Const(_) | Op::Given(_) => leaf_of(op),
             Op::Var(k) => if k < 2 { format!("x{k}") } else { "area.element".into() },
             // tables stand behind the numbers: first where each begins
@@ -238,10 +248,9 @@ pub fn source(f: &Flat) -> Option<Source> {
                 }
                 let _ = writeln!(s, "var c{} = 0.0;\nloop {{", l.root);
             }
-            for (_, q, not, sure) in l.ways.iter().filter(|w| w.0 == i) {
-                let _ = writeln!(s, "if ({}v{q}) {{ c{} = {}; break; }}", if *not { "!" } else { "" }, l.root, if f.is_leaf(*sure) { leaf_of(&f.ops[*sure as usize]) } else { format!("v{sure}") });
-            }
+            s.push_str(&crate::rolled::ways(f, l, roll, i, "number", leaf_of));
         }
+        if let Some(r) = inside.filter(|r| r.from + r.long == i + 1) { s.push_str(&r.ends()) }
     }
     // a complex value counts only if it is real
     let out = match f.outs[..] {
@@ -268,7 +277,10 @@ pub fn source(f: &Flat) -> Option<Source> {
         Some((at, own)) => {
             let of = |keep: &dyn Fn(usize) -> bool| (0..f.ops.len()).filter(|&i| keep(i))
                 .map(|i| if leaf(&f.ops[i]) { format!("let v{i} = {};\n", leaf_of(&f.ops[i])) } else { s[lines[i]..lines[i + 1]].to_string() }).collect::<String>();
-            let behind = if own[f.outs[0] as usize] { of(&|i| own[i] || leaf(&f.ops[i]) && i != *at as usize) } else { String::new() };
+            // (of the numbers of the formula only those that are read there)
+            let mut read = vec![false; f.ops.len()];
+            f.ops.iter().enumerate().filter(|(i, _)| own[*i]).for_each(|(_, op)| op.parts(&mut |p| read[p as usize] = true));
+            let behind = if own[f.outs[0] as usize] { of(&|i| own[i] || read[i] && leaf(&f.ops[i]) && i != *at as usize) } else { String::new() };
             (format!("{}return v{at};\n", (0..f.ops.len()).filter(|&i| !own[i]).map(|i| &s[lines[i]..lines[i + 1]]).collect::<String>()), format!("let v{at} = x;\n{tables}{behind}return {out};\n"))
         }
     };
@@ -497,7 +509,9 @@ mod tests {
             assert!((ways - 1..=ways).contains(&row.ways.len()), "{l:?}: {row:?}");
             let s = source(&f).unwrap();
             crate::areas::check(&s.text);
-            assert_eq!(s.text.matches("break;").count(), row.ways.len() + 1, "{}", s.text);
+            // (rounds that are the same have theirs once, and one more behind them)
+            let saved = Rolled::of(&f, Some(&row)).map_or(0, |r| r.steps.len() * (r.rounds - 1) - 1);
+            assert_eq!(s.text.matches("break;").count() + saved, row.ways.len() + 1, "{}", s.text);
             // a circle is left at once, its middle never
             if ways == 30 {
                 let p = Plan::new(f.clone());
@@ -507,6 +521,28 @@ mod tests {
             assert!(crate::reader::steps(&f).is_some(), "{l:?} {row:?} {:?}", f.outs);
         }
         assert_eq!(layers(&["\\{x<1:1,x<2:3,8\\}>y"], [-2.0, 2.0, -1.0, 1.0], 1).0.flat.leaves(), None);
+    }
+    /// rounds of a recursion are written once, and are what they were
+    #[test]
+    fn rounds_are_written_once() {
+        let mandel = "g(u,v,n)=\\{u^2+v^2>4:n,n=0:0,g(u^2-v^2+x,2uv+y,n-1)\\}";
+        for (l, ways) in [(&[mandel, "g(0,0,60)>10"][..], 1), (&[mandel, "g(0,0,60)>[1...9]"], 1), (&["g(u,v,n)=\\{n=0:u^2+v^2,g(u^2-v^2+x,2uv+y,n-1)\\}", "g(0,0,40)<4"], 0),
+            (&["g(u,n)=\\{n=0:u,g(\\sin(u+nx)+y,n-1)\\}", "g(x,40)<0.3"], 0), (&["g(u,v,n)=\\{n=0:u,g(v+\\cos(ux),u,n-1)\\}", "g(x,y,60)<0.3"], 0)] {
+            let f = layers(l, [-2.0, 2.0, -1.0, 1.0], 9).0.flat;
+            let row = f.leaves();
+            let r = Rolled::of(&f, row.as_ref()).unwrap_or_else(|| panic!("{l:?}: {:?}", f.ops));
+            assert!(r.saves() * 2 > f.ops.len() && r.steps.len() == ways, "{l:?}: {r:?}");
+            for k in 0..r.rounds { for i in r.from..r.from + r.long { assert_eq!(r.later(&f, i, k), f.ops[i + k * r.long], "{l:?}: step {i}, round {k}") } }
+            let text = source(&f).unwrap().text;
+            assert!(text.len() < 4000, "{l:?}: {text}");
+            crate::areas::check(&text);
+            crate::areas::check(&format!("{}{}", crate::twofold::TEXT, crate::twofold::source(&f).unwrap().text));
+        }
+        // these have none
+        for l in ["\\sin(x^2+y^2)<\\cos(xy)", "\\sum_{n=1}^{90}\\sin(nx)>y"] {
+            let f = layers(&[l], [-2.0, 2.0, -1.0, 1.0], 1).0.flat;
+            assert_eq!(Rolled::of(&f, f.leaves().as_ref()), None, "{l}");
+        }
     }
     #[test]
     fn places_in_a_row_are_those_of_the_grid() {

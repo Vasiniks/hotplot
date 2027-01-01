@@ -4,6 +4,7 @@
 use crate::code::{Bin, Un};
 use crate::flat::{Flat, Op, Root, UNTIL};
 use crate::parse::Cmp;
+use crate::rolled::Rolled;
 use crate::shade::Source;
 use std::fmt::Write;
 
@@ -50,15 +51,35 @@ fn literal(x: f64) -> String {
 
 /// None: it is too long, or something in it has no counterpart
 pub fn source(f: &Flat) -> Option<Source> {
-    if f.ops.len() > LONGEST || f.work() > crate::shade::MOST_WORK {
+    let row = f.leaves();
+    let row = row.as_ref();
+    let roll = Rolled::of(f, row);
+    let roll = roll.as_ref();
+    if f.ops.len() - roll.map_or(0, |r| r.saves()) > LONGEST || f.work() > crate::shade::MOST_WORK {
         return None;
     }
-    let nothing = |r: u32| matches!(f.ops[r as usize], Op::Const(b) if f64::from_bits(b) == 0.0);
+    let nothing = |r: u32| matches!(f.ops.get(r as usize), Some(Op::Const(b)) if f64::from_bits(*b) == 0.0);
     let is_test = |r: u32| matches!(f.ops[r as usize], Op::Test(..) | Op::And(..) | Op::Or(..));
+    let unread = row.map_or(vec![false; f.ops.len()], |l| crate::rolled::unread(f, l));
     let mut s = String::new();
     let mut open: Vec<u32> = vec![];
     for (i, op) in f.ops.iter().enumerate() {
+        if roll.is_some_and(|r| r.skips(i)) || unread[i] { continue }
+        // (as in shade.rs)
+        if let Some(l) = row.filter(|l| i > l.ways[0].0 && i <= l.root) {
+            if l.early.contains(&i) { continue }
+            if l.is_way(i as u32) {
+                if i == l.root {
+                    let _ = writeln!(s, "c{i} = v{};\nbreak;\n}}\nlet v{i} = c{i};", l.rest);
+                }
+                continue;
+            }
+        }
+        let inside = roll.filter(|r| r.holds(i));
+        if let Some(r) = inside.filter(|r| r.from == i) { s.push_str(&r.begins()) }
+        let op = &inside.map_or(*op, |r| op.renamed(|a| r.name(a)));
         let y = match *op {
+            Op::Given(_) if inside.is_some() => inside?.number(i, op, "number2")?,
             Op::Const(_) | Op::Given(_) | Op::Row(_, 0) => leaf(op)?,
             Op::Var(k) => if k < 2 { format!("x{k}") } else { "single(area.element)".into() },
             Op::Row(t, level) => format!("number2(b{t} + r{})", open[level as usize - 1]),
@@ -159,6 +180,16 @@ pub fn source(f: &Flat) -> Option<Source> {
             }
         };
         let _ = writeln!(s, "let v{i} = {y};");
+        if let Some(l) = row {
+            if i == l.ways[0].0 {
+                for &e in &l.early {
+                    let _ = writeln!(s, "let v{e} = {};", leaf(&f.ops[e])?);
+                }
+                let _ = writeln!(s, "var c{} = single(0.0);\nloop {{", l.root);
+            }
+            s.push_str(&crate::rolled::ways(f, l, roll, i, "number2", |op| leaf(op).unwrap_or_default()));
+        }
+        if let Some(r) = inside.filter(|r| r.from + r.long == i + 1) { s.push_str(&r.ends()) }
     }
     let out = match f.outs[..] {
         [a] if !is_test(a) => format!("v{a}.x"),
