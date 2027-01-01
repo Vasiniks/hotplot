@@ -516,7 +516,9 @@ impl Graph {
     pub fn slider(&mut self, i: usize) -> Option<Slider> {
         let item = self.items.get(i)?;
         // y=2 and x=2 are lines with a slider; they have no name an action could write
-        let line = item.json["latex"].as_str().filter(|_| item.curve.is_some()).and_then(|l| l.trim().strip_prefix(['x', 'y', 'r'])?.trim_start().strip_prefix('=')?.trim().parse::<f64>().ok()).filter(|v| v.is_finite() && item.def.is_none_or(|d| self.names.list[d as usize] != "r"));
+        // (3D has no such lines: there y=2 can only be extended)
+        let wide = if self.space.is_some() { 5.0 } else { 10.0 };
+        let line = item.json["latex"].as_str().filter(|_| item.curve.is_some() && self.space.is_none()).and_then(|l| l.trim().strip_prefix(['x', 'y', 'r'])?.trim_start().strip_prefix('=')?.trim().parse::<f64>().ok()).filter(|v| v.is_finite() && item.def.is_none_or(|d| self.names.list[d as usize] != "r"));
         let d = match line {
             Some(_) => u32::MAX,
             None => item.def.filter(|&d| self.plain_number(d) && !self.names.list[d as usize].ends_with(' '))?,
@@ -539,9 +541,9 @@ impl Graph {
         let step = read(self, "step").filter(|s| *s > 0.0);
         let least = if hard[0] { read(self, "min") } else { None };
         // an end that isn't set is a whole number of steps away: counted from the least value, or from 0
-        let end = |from: f64, by: f64| step.map_or(by * 10.0, |s| { let y = from + by * ((10.0 - by * from) / s - 1e-9).ceil() * s; (y * 1e10).round() / 1e10 });
-        let to = if hard[1] { read(self, "max").unwrap_or(10.0) } else { now.max(end(least.unwrap_or(0.0), 1.0)).max(least.unwrap_or(f64::MIN)) };
-        let from = if hard[0] { least.unwrap_or(-10.0) } else { now.min(end(0.0, -1.0)).min(if hard[1] { to } else { f64::MAX }) };
+        let end = |from: f64, by: f64| step.map_or(by * wide, |s| { let y = from + by * ((wide - by * from) / s - 1e-9).ceil() * s; (y * 1e10).round() / 1e10 });
+        let to = if hard[1] { read(self, "max").unwrap_or(wide) } else { now.max(end(least.unwrap_or(0.0), 1.0)).max(least.unwrap_or(f64::MIN)) };
+        let from = if hard[0] { least.unwrap_or(-wide) } else { now.min(end(0.0, -1.0)).min(if hard[1] { to } else { f64::MAX }) };
         Some(Slider { def: d, now, from, to, hard, step, used })
     }
 }

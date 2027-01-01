@@ -37,6 +37,8 @@ pub enum Kind {
     Style(&'static str),
     /// a name of several letters, for `--names joined`
     Word,
+    /// an object that a tool of Desmos Geometry made, by its number
+    Token(u32),
 }
 
 /// how a sign is shown and how much room it takes
@@ -282,6 +284,7 @@ fn node(n: &Node, more: &[String], letters: bool, out: &mut String) {
             out.push_str("\\end{bmatrix}");
         }
         Kind::Word => write(&n.parts[0], more, true, out),
+        Kind::Token(t) => out.push_str(&format!("\\token{{{t}}}")),
         Kind::Style(s) => { out.push('\\'); out.push_str(s); part(0, "{", "}", " ", out); }
     }
 }
@@ -436,6 +439,21 @@ impl Reader {
                 }
             }
             "operatorname" => out.extend(self.group(deep)?),
+            "token" => {
+                self.blanks();
+                if !self.eat("{") {
+                    return None;
+                }
+                let from = self.i;
+                while self.c.get(self.i).is_some_and(|c| c.is_ascii_digit()) {
+                    self.i += 1;
+                }
+                let n = self.c[from..self.i].iter().collect::<String>().parse().ok()?;
+                if !self.eat("}") {
+                    return None;
+                }
+                out.push(Node::new(Kind::Token(n), vec![]));
+            }
             // (not in Desmos: words of the list itself, upright and with blanks)
             "text" => {
                 self.eat("{");
@@ -578,6 +596,7 @@ pub fn plain(row: &[Node], out: &mut String) {
             }
             Kind::Style("text") => out.extend(n.parts[0].iter().filter_map(|n| n.sign())),
             Kind::Style(_) | Kind::Word => inner(0, n, out),
+            Kind::Token(t) => out.push_str(&format!("token {t}")),
         }
     }
 }

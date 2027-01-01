@@ -139,6 +139,13 @@ pub enum Act {
     More,
     Large(bool),
     Contrast,
+    /// of the 3D calculator: the box as it was at first, or seen from above (true); the limits of each side for itself
+    Turn(bool),
+    Sides,
+    /// the objects that the tools of Desmos Geometry made are shown above the list, or not
+    Objects,
+    /// all sides of its box as long as that of x (true), or (0,0,0) in its middle
+    Box(bool),
     TickerPlay,
     TickerGone,
     CloseMenu,

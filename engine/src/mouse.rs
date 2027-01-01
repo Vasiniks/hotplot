@@ -185,6 +185,8 @@ impl Hand {
 
     /// Before every picture. The grey points are worked out again if a curve or the view changed.
     pub fn marks(&mut self, g: &mut Graph) -> Marks {
+        // the paper of the 3D calculator is a box: spin.rs
+        if g.space.is_some() { return Marks::default() }
         self.bring_up(g, true);
         let unit = [(g.viewport[1] - g.viewport[0]) / g.size.0, (g.viewport[3] - g.viewport[2]) / g.size.1];
         let wide = [g.viewport[1] - g.viewport[0], g.viewport[3] - g.viewport[2]];
@@ -301,6 +303,7 @@ impl Hand {
     // ---------------------------------------------------------------- the button
 
     pub fn press(&mut self, g: &mut Graph, at: P, shift: bool) -> Did {
+        if g.space.is_some() { return Did::default() }
         self.way = None;
         self.nothing = false;
         self.bring_up(g, false);
@@ -380,6 +383,7 @@ impl Hand {
 
     /// the mouse is somewhere else, with the button held or not
     pub fn moved(&mut self, g: &mut Graph, at: P, shift: bool) -> Did {
+        if g.space.is_some() { return Did::default() }
         let mut did = Did::default();
         let v = View::new(g, 1.0);
         // a number right between two shorter ones becomes the one to the right or below, as in Desmos

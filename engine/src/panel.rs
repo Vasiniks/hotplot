@@ -84,6 +84,10 @@ pub struct Ui {
     pub stop: Option<(Rc<str>, bool)>,
     /// the settings below "More Options" are open
     pub more: bool,
+    /// the box of the 3D calculator: each side has limits of its own
+    pub sides: bool,
+    /// upright words that only this calculator has: segment, sphere ...
+    pub words: Vec<String>,
     /// the slider whose limits are typed
     pub limits: Option<Id>,
     /// the slider that keys move, and whether the mouse holds it
@@ -133,6 +137,10 @@ pub struct Ui {
     pub ticker_at: Option<(u64, u64)>,
     /// the last step of the ticker had nothing to do
     pub idle: Option<bool>,
+    /// the objects of Desmos Geometry are shown above the list; how many there are, and of which state of the graph that is
+    pub objects: bool,
+    pub counted: Option<usize>,
+    pub counted_at: Option<(u64, u64)>,
     /// lists shown with all they have
     pub whole: HashSet<Id>,
 }
@@ -241,8 +249,11 @@ impl Panel {
         let anchor = self.rows.get(self.first).copied();
         let closed: HashSet<&str> = doc.list.iter().filter(|e| e["type"] == "folder" && e["collapsed"] == true).filter_map(|e| e["id"].as_str()).collect();
         self.rows.clear();
+        // what the tools of Geometry made isn't in the list, but above it when it is asked for
+        let made = crate::tokens::folder(doc).unwrap_or(0..0);
+        self.ui.counted_at = None;
         match self.ui.search.as_deref().map(plain).map(|s| s.strip_suffix("()").map_or(s.clone(), |t| format!("{t}("))).filter(|s| !s.is_empty()) {
-            None => self.rows.extend((0..doc.list.len()).filter(|&i| doc.list[i]["folderId"].as_str().is_none_or(|f| !closed.contains(f)))),
+            None => self.rows.extend((0..doc.list.len()).filter(|i| !made.contains(i)).filter(|&i| doc.list[i]["folderId"].as_str().is_none_or(|f| !closed.contains(f)))),
             Some(s) => {
                 // what was found, below the folder it lies in
                 let found = |e: &Json| {
@@ -251,7 +262,7 @@ impl Panel {
                         || e["latex"].as_str().into_iter().chain(e["clickableInfo"]["latex"].as_str()).any(|t| plain(t).contains(&s))
                         || e["columns"].as_array().into_iter().flatten().any(cells)
                 };
-                for i in 0..doc.list.len() {
+                for i in (0..doc.list.len()).filter(|i| !made.contains(i)) {
                     if found(&doc.list[i]) {
                         if let Some(f) = doc.folder(i).filter(|f| !self.rows.contains(f)) {
                             self.rows.push(f);
@@ -261,6 +272,7 @@ impl Panel {
                 }
             }
         }
+        if self.ui.objects && !made.is_empty() { self.rows.insert(0, made.start) }
         // the empty row behind them
         self.rows.push(doc.list.len());
         let draws = |t: &Json| t.as_str().is_some_and(|t| t.contains("\\operatorname{random}") || t.contains("\\operatorname{shuffle}"));
@@ -294,6 +306,10 @@ impl Panel {
     pub fn scroll(&mut self, pixels: f32) {
         self.off += pixels.round();
         self.dirty = true;
+    }
+    /// moved to its beginning
+    pub fn top_again(&mut self) {
+        (self.first, self.off, self.dirty) = (0, 0.0, true);
     }
     /// a small round picture for the gutter
     pub fn thumb(&mut self, url: String, w: u32, h: u32, pixels: &[u8]) {
@@ -425,6 +441,7 @@ impl Panel {
 
     /// Bring what is seen up to date, for a window of so many pixels; true if there is something new to draw.
     pub fn update(&mut self, g: &mut Graph, doc: &Doc, window: (u32, u32), scale: f64, home: bool) -> bool {
+        if self.dirty { self.ui.words = crate::complain::words_of(g) }
         let _screen = maths::Screen::new(scale as f32);
         let (left, _, high) = self.paper(window, scale);
         if (self.s, self.side.left, self.window.0) != (scale as f32, left, window.0) {
@@ -440,6 +457,12 @@ impl Panel {
                 self.ui.ticker_at = Some((g.now, g.kinds_changed()));
                 self.dirty |= says != self.ui.ticker;
                 self.ui.ticker = says;
+            }
+            if self.open && g.names.geometry && self.ui.counted_at != Some((g.now, g.kinds_changed())) {
+                let n = crate::tokens::count(g, doc);
+                self.ui.counted_at = Some((g.now, g.kinds_changed()));
+                self.dirty |= n != self.ui.counted;
+                self.ui.counted = n;
             }
             if self.open && self.dirty && ticker(doc) {
                 let w = self.width();
@@ -562,7 +585,7 @@ impl Panel {
             pen.fade([0.0, 27.0, GUTTER, 26.0], grey(238), WHITE, 26);
             pen.rect([GUTTER - 1.0, 1.0, 1.0, 36.0], ink(0.04));
             pen.rect([0.0, 0.0, w - 1.0, 1.0], EDGE);
-            pen.text(crate::glyphs::Face::Plain, &(i + 1).to_string(), 10.4, ink(0.65), 2.0, 2.0 + foot(11.0, 10.4));
+            pen.text(crate::glyphs::Face::Plain, &crate::tokens::number(doc, i).to_string(), 10.4, ink(0.65), 2.0, 2.0 + foot(11.0, 10.4));
             pen.hit([0.0, 0.0, w, 57.0], Act::After, "");
             (height, used) = (56.0, vec![]);
             hits = pen.draw_at(s, part, &mut corners);
@@ -713,6 +736,7 @@ impl Panel {
                 pen.tip("Export point to expression list");
             }
             let x = width - 42.0;
+            crate::menus3::turners(&mut pen, ui, g, x);
             flat(&mut pen, [x, 5.0, 37.0, 37.0]);
             pen.icon(Icon::Wrench, 16.0, x + 18.5, 23.0, ink(strong(&Act::Wrench, false)));
             if doc.head["graph"]["userLockedViewport"] == true {
@@ -827,14 +851,28 @@ impl Panel {
             pen.icon(Icon::Keyboard, 22.0, 66.0, y0 + 24.0, ink(if on { 0.8 } else { 0.6 }));
             pen.hit([46.0, y0 + 4.0, 40.0, 40.0], Act::Keypad, "toggle keypad");
         }
+        // the objects that tools made: how many, and whether they are shown
+        let made = ui.counted.is_some() as u8;
+        if let Some(n) = ui.counted.filter(|_| !ui.edit) {
+            let x = 66.0 + below as u8 as f32 * 38.0;
+            let on = over(ui, &Act::Objects);
+            if ui.objects || on { pen.round([x - 20.0, y0 + 4.0, 40.0, 40.0], 5.0, ink(0.1)) }
+            pen.icon(Icon::Objects, 26.0, x, y0 + 20.5, ink(if on { 0.8 } else { 0.6 }));
+            let text = n.to_string();
+            let wide = pen.width(&text, 11.44) + 8.0;
+            pen.round([x + 18.6 - wide - 1.0, y0 + 26.0, wide + 2.0, 18.0], 9.0, grey(238));
+            pen.round([x + 18.6 - wide, y0 + 27.0, wide, 16.0], 8.0, grey(148));
+            pen.middle(&text, 11.44, WHITE, [x + 18.6 - wide, y0 + 27.0, wide, 16.0]);
+            pen.hit([x - 20.0, y0 + 4.0, 40.0, 40.0], Act::Objects, "Token Count");
+        }
         if ui.random && !ui.edit {
-            let x = if below { 104.0 } else { 66.0 };
+            let x = if below { 104.0 } else { 66.0 } + made as f32 * 38.0;
             pen.icon(Icon::Shuffle, 17.6, x, y0 + 24.0, ink(if over(ui, &Act::Randomize) { 0.9 } else { 0.6 }));
             pen.hit([x - 20.0, y0 + 4.0, 40.0, 40.0], Act::Randomize, "Randomize");
             pen.tip("Randomize");
         }
         if ui.tones && !ui.edit {
-            let x = 66.0 + (below as u8 + ui.random as u8) as f32 * 38.0;
+            let x = 66.0 + (below as u8 + made + ui.random as u8) as f32 * 38.0;
             let on = over(ui, &Act::Mute);
             if ui.muted || on { pen.round([x - 20.0, y0 + 4.0, 40.0, 40.0], 5.0, ink(if ui.muted { 0.18 } else { 0.1 })) }
             pen.icon(Icon::Volume, 22.0, x, y0 + 24.0, ink(if on { 0.8 } else { 0.6 }));
@@ -848,7 +886,7 @@ impl Panel {
             pen.tip(name);
         }
         let (undo, redo) = doc.can();
-        let middle = if ui.edit { 106.0 + (w - 184.0) / 2.0 } else { let more = (below as u8 + ui.random as u8 + ui.tones as u8) as f32 * 19.0; 47.0 + (w - 129.0) / 2.0 + more };
+        let middle = if ui.edit { 106.0 + (w - 184.0) / 2.0 } else { let more = (below as u8 + ui.random as u8 + ui.tones as u8) as f32 * 19.0 + made as f32 * 21.5; 47.0 + (w - 129.0) / 2.0 + more };
         for (x, icon, act, name, can) in [(middle - 19.0, Icon::Undo, Act::Undo, "Undo", undo), (middle + 19.0, Icon::Redo, Act::Redo, "Redo", redo)] {
             pen.icon(icon, 21.12, x, y0 + 22.2, ink(if !can { 0.18 } else if over(ui, &act) { 0.9 } else { 0.6 }));
             pen.hit([x - 20.0, y0 + 4.0, 40.0, 40.0], act, name);

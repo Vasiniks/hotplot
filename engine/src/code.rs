@@ -325,6 +325,7 @@ const COMPLEX: Ty = Ty::Thing(Thing::Complex);
 const ANGLE: Ty = Ty::Thing(Thing::Angle);
 const VECTOR: Ty = Ty::Thing(Thing::Vector);
 const SPACE: Ty = Ty::Thing(Thing::Space);
+const ARROW: Ty = Ty::Thing(Thing::Arrow);
 
 impl Compiler<'_> {
     fn node(&mut self, n: Node, ty: Ty, free: u128, cost: u32) -> C {
@@ -567,7 +568,7 @@ impl Compiler<'_> {
         let op = match (op, a.ty.element(), b.ty.element()) {
             (Op::Cross, Ty::Point, Ty::Point) | (Op::Cross, SPACE, Ty::Num) | (Op::Cross, Ty::Num, SPACE) => return wrong(format!("Cannot take the cross product of {} and {}.", a.ty.text(), b.ty.text())),
             (Op::Cross, Ty::Thing(Thing::Matrix), _) | (Op::Cross, _, Ty::Thing(Thing::Matrix)) => return wrong(format!("Cannot multiply {} by {}.", a.ty.text(), b.ty.text())),
-            (Op::Cross, SPACE, SPACE) => op,
+            (Op::Cross, SPACE, SPACE) | (Op::Cross, ARROW, ARROW) => op,
             (Op::Cross, ..) => Op::Mul,
             _ => op,
         };
@@ -626,6 +627,12 @@ impl Compiler<'_> {
             (Op::Mul | Op::Beside, Num, SPACE) => s.hidden(" s*n", SPACE, &[b, a]),
             (Op::Div, SPACE, Num) => s.hidden(" s/n", SPACE, p),
             (Op::Mul, SPACE, SPACE) => s.hidden(" s.s", Num, p),
+            (Op::Add, VECTOR, Point) if s.g.names.space => return wrong("Cannot add a vector and a point."),
+            (Op::Add, Point, VECTOR) if s.g.names.space => return wrong("Cannot add a point and a vector."),
+            (Op::Sub, VECTOR, Point) if s.g.names.space => return wrong("Cannot subtract a point from a vector."),
+            (Op::Sub, Point, VECTOR) if s.g.names.space => return wrong("Cannot subtract a vector from a point."),
+            (Op::Beside, Point, Point) if s.g.names.space => return wrong("Ambiguous multiplication of a point by a point. Try typing: (1, 2) * (2, 1)."),
+            (Op::Beside, SPACE, SPACE) if s.g.names.space => return wrong("Ambiguous multiplication of a 3d point by a 3d point. Try typing: (1, 2, 3) cross (2, 1, 0)."),
             (Op::Cross, SPACE, SPACE) => s.hidden(" sxs", SPACE, p),
             (Op::Add, Polygon, Point) => s.over(Node::PolygonMove(a.id, b.id), Polygon, p, 20),
             (Op::Add, Point, Polygon) => s.over(Node::PolygonMove(b.id, a.id), Polygon, p, 20),
@@ -637,6 +644,36 @@ impl Compiler<'_> {
                 let b = s.negative(b)?;
                 s.over(Node::PolygonMove(b.id, a.id), Polygon, p, 20)
             }
+            (Op::Add, _, SPACE) if crate::value::is_solid(a.ty) && a.ty != ARROW => s.hidden(" solid plus", a.ty, p),
+            (Op::Add, SPACE, _) if crate::value::is_solid(b.ty) && b.ty != ARROW => s.hidden(" solid plus", b.ty, &[b, a]),
+            (Op::Sub, _, SPACE) if crate::value::is_solid(a.ty) && a.ty != ARROW => {
+                let b = s.negative(b)?;
+                s.hidden(" solid plus", a.ty, &[a, b])
+            }
+            (Op::Sub, SPACE, _) if crate::value::is_solid(b.ty) && b.ty != ARROW => {
+                let b = s.negative(b)?;
+                s.hidden(" solid plus", b.ty, &[b, a])
+            }
+            (Op::Mul | Op::Beside, _, Num) if crate::value::is_solid(a.ty) => s.hidden(" solid times", a.ty, p),
+            (Op::Mul | Op::Beside, Num, _) if crate::value::is_solid(b.ty) => s.hidden(" solid times", b.ty, &[b, a]),
+            (Op::Div, _, Num) if crate::value::is_solid(a.ty) => {
+                let one = s.num(num::ONE);
+                let b = s.bin(Bin::Div, one, b);
+                s.hidden(" solid times", a.ty, &[a, b])
+            }
+            (Op::Add, ARROW, ARROW) => s.hidden(" solid v+v", ARROW, p),
+            (Op::Sub, ARROW, ARROW) => s.hidden(" solid v-v", ARROW, p),
+            (Op::Cross, ARROW, ARROW) => s.hidden(" solid vxv", ARROW, p),
+            (Op::Add, VECTOR, VECTOR) if s.g.names.space => s.hidden(" solid flat+flat", VECTOR, p),
+            (Op::Sub, VECTOR, VECTOR) if s.g.names.space => s.hidden(" solid flat-flat", VECTOR, p),
+            (Op::Mul | Op::Beside, VECTOR, Num) if s.g.names.space => s.hidden(" solid flat times", VECTOR, p),
+            (Op::Mul | Op::Beside, Num, VECTOR) if s.g.names.space => s.hidden(" solid flat times", VECTOR, &[b, a]),
+            (Op::Div, VECTOR, Num) if s.g.names.space => {
+                let one = s.num(num::ONE);
+                let b = s.bin(Bin::Div, one, b);
+                s.hidden(" solid flat times", VECTOR, &[a, b])
+            }
+            (Op::Mul, ARROW, ARROW) => s.hidden(" solid dot", Num, p),
             (Op::Add, _, Point) if crate::shapes::is_line(a.ty) || crate::shapes::is_round(a.ty) => s.hidden(" geo plus", a.ty, p),
             (Op::Add, Point, _) if crate::shapes::is_line(b.ty) || crate::shapes::is_round(b.ty) => s.hidden(" geo plus", b.ty, &[b, a]),
             (Op::Sub, _, Point) if crate::shapes::is_line(a.ty) || crate::shapes::is_round(a.ty) => {
@@ -699,9 +736,17 @@ impl Compiler<'_> {
         let a = self.measured(a)?;
         let y = self.each(&[a], |s, p| match p[0].ty {
             Ty::Num => Ok(s.un(Un::Neg, p[0])),
+            VECTOR if s.g.names.space => {
+                let m = s.num(num::ONE.neg());
+                Ok(s.hidden(" solid flat times", VECTOR, &[p[0], m]))
+            }
             t if crate::shapes::is_line(t) || crate::shapes::is_round(t) => {
                 let m = s.num(num::ONE.neg());
                 Ok(s.hidden(" geo times", t, &[p[0], m]))
+            }
+            t if crate::value::is_solid(t) => {
+                let m = s.num(num::ONE.neg());
+                Ok(s.hidden(" solid times", t, &[p[0], m]))
             }
             Ty::Point | Ty::Polygon => {
                 let m = s.num(num::ONE.neg());
@@ -1653,6 +1698,17 @@ impl Compiler<'_> {
         let p = if self.g.names.geometry && !matches!(f, Fun::Count | Fun::Join | Fun::Unique | Fun::Repeat | Fun::Random | Fun::Shuffle | Fun::Length | Fun::Polygon) {
             p.into_iter().map(|q| self.measured(q)).collect::<R<Vec<C>>>()?
         } else { p };
+        if self.g.names.space && kinds.len() == 1 && alias.is_none() && (f == Fun::Length || f == Fun::Midpoint || f == Fun::Abs && kinds[0].element() != SPACE) {
+            if let Some(y) = self.overload(&format!(" solid {}", if f == Fun::Abs { "length" } else { f.text() }), &p)? {
+                return Ok(y);
+            }
+            if f == Fun::Length && crate::value::is_solid(kinds[0]) {
+                return wrong("Function 'length' requires a segment.");
+            }
+        }
+        if self.g.names.space && f == Fun::Polygon {
+            return wrong("This calculator does not support the 'polygon' function. Try 'triangle' instead.");
+        }
         if self.g.names.geometry && f == Fun::Sort && kinds.len() == 1 && kinds[0].is_list() && crate::shapes::is_corner(kinds[0].element()) {
             let by = self.numbers(p[0]);
             return self.applied(f, vec![corners[0], by], place);
@@ -2201,7 +2257,7 @@ impl Compiler<'_> {
                     return Ok(self.over(Node::Do(parts.iter().map(|p| p.id).collect()), Ty::Action, &parts, 1));
                 }
                 if !matches!(parts.len(), 2 | 3) {
-                    return wrong("Points may only have 2 coordinates.");
+                    return wrong(if self.g.names.space { "Points may only have 3 coordinates." } else { "Points may only have 2 coordinates." });
                 }
                 if let Some(true) = parts.iter().position(|p| !matches!(p.ty.element(), Ty::Num | Ty::Thing(Thing::Matrix))).map(|bad| parts.iter().position(|p| p.ty.element() == Ty::Thing(Thing::Matrix)).is_some_and(|m| m < bad || parts[bad].ty == Ty::Empty)) {
                     return wrong("Cannot use a matrix as a coordinate of a point.");
@@ -2222,6 +2278,10 @@ impl Compiler<'_> {
                 let y = self.when(cases, other.as_deref());
                 self.cases -= 1;
                 y
+            }
+            Ast::Compare(sides, how) if self.g.names.space && sides.len() == 2 && sides.iter().any(|s| self.kind_in_space(s)) => {
+                let sides = sides.iter().map(|s| self.expr(s)).collect::<R<Vec<C>>>()?;
+                wrong(if how[0] == Cmp::Eq { "We only support implicit equations of x and y.".into() } else { format!("Cannot compare {} to {}.", sides[0].ty.text(), sides[1].ty.text()) })
             }
             Ast::Compare(_, how) => wrong(if how.contains(&Cmp::Eq) { "Sorry, I don't understand the way that '=' is used here." } else { "Cannot use an inequality here." }),
             Ast::Logic(and, ..) => wrong(format!("'{}' can only be used as part of a condition.", if *and { "and" } else { "or" })),
@@ -2270,6 +2330,25 @@ impl Compiler<'_> {
                 if self.g.names.geometry && crate::complain::makes_shapes(name) {
                     return self.of_shapes(name, args, dot);
                 }
+                if self.g.names.space && crate::complain::makes_solids(name) {
+                    let p = args.iter().map(|a| self.expr(a)).collect::<R<Vec<C>>>()?;
+                    // a point of the plane goes with its like only, and there are no triangles there
+                    let flat = |c: &C| c.ty.element() == Ty::Point;
+                    let fits = match &name[..] { "triangle" => !p.iter().any(flat), "segment" | "vector" => p.iter().all(flat) || !p.iter().any(flat), _ => true };
+                    return match if fits { self.overload(&format!(" solid {name}"), &p)? } else { None } {
+                        Some(y) => Ok(y),
+                        None if name == "vector" => wrong("Function 'vector' requires a start point and end point, a point, or coordinates."),
+                        None if p.len() > if name == "triangle" { 3 } else { 2 } => wrong(format!("Function '{name}' requires {} arguments. ", if name == "triangle" { 3 } else { 2 })),
+                        None => wrong(format!("Function '{name}' requires {}.", crate::complain::wanted(name).unwrap_or_default())),
+                    };
+                }
+                if self.g.names.space && !dot && matches!(&name[..], "histogram" | "dotplot" | "boxplot" | "stats") {
+                    return wrong(format!("This calculator does not support the '{name}' function."));
+                }
+                if self.g.names.space && matches!(&name[..], "start" | "end") && args.len() == 1 {
+                    let p = self.expr(&args[0])?;
+                    return match self.overload(&format!(" solid {name}"), &[p])? { Some(y) => Ok(y), None => wrong(format!("Function '{name}' requires a vector.")) };
+                }
                 let kinds = args.iter().map(|a| self.expr(a).map(|c| c.ty)).collect::<R<Vec<Ty>>>()?;
                 self.foreign(name, &kinds, dot)
             }
@@ -2284,6 +2363,10 @@ impl Compiler<'_> {
                 self.transposed(m)
             }
         }
+    }
+    /// a point or an object of the 3D calculator, which can't stand in an equation
+    fn kind_in_space(&mut self, a: &Ast) -> bool {
+        self.expr(a).is_ok_and(|c| c.ty.element() == SPACE || crate::value::is_solid(c.ty.element()))
     }
     /// M^T: rows become columns
     fn transposed(&mut self, m: C) -> R<C> {

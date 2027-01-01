@@ -48,6 +48,8 @@ pub struct Gpu {
     told: bool,
     /// the list beside the graph: its triangles, and the picture with its letters; None until there is a list
     side: Option<(wgpu::Buffer, wgpu::Buffer, wgpu::Texture, wgpu::BindGroup)>,
+    /// for the 3D calculator
+    solids: Option<crate::solid::Solids>,
     white: wgpu::BindGroup,
     pictures: Vec<wgpu::BindGroup>,
     words: Vec<Option<wgpu::BindGroup>>,
@@ -252,14 +254,14 @@ impl Gpu {
             trip: f64::INFINITY,
             white: Gpu::texture(&device, &queue, &layout, &how, &Picture { width: 1, height: 1, pixels: vec![255; 4] }, false),
             name: format!("{} ({})", info.name, info.backend),
-            format, device, queue, pipeline, alone, covers: vec![], layout, how, screens, rooms, meshes: Default::default(), screen_layout, areas, told: false, side: None, pictures: vec![], words: vec![], smooth: None,
+            format, device, queue, pipeline, alone, covers: vec![], layout, how, screens, rooms, meshes: Default::default(), screen_layout, areas, told: false, side: None, solids: None, pictures: vec![], words: vec![], smooth: None,
         };
         g.device.on_uncaptured_error(std::sync::Arc::new(|e| crate::give_up(&format!("the graphics card: {e}"))));
         g.words.clear();
         Ok((g, adapter))
     }
 
-    fn texture(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout, how: &wgpu::Sampler, p: &Picture, smaller: bool) -> wgpu::BindGroup {
+    pub fn texture(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout, how: &wgpu::Sampler, p: &Picture, smaller: bool) -> wgpu::BindGroup {
         let (mut data, mut levels) = (std::borrow::Cow::Borrowed(&p.pixels), 1);
         if smaller {
             levels = halves(data.to_mut(), p.width as usize, p.height as usize);
@@ -426,6 +428,9 @@ impl Gpu {
         }
         self.areas.prepare(&self.queue, &mut e, &runs, sheet.scale as f32, sheet.inverted, left as f32, [graph as f32, high as f32]);
         self.cover(&mut e, &sheet.covers);
+        if let Some(s) = sheet.solid.as_ref().filter(|_| graph > 0 && high > 0) {
+            self.solids.get_or_insert_with(|| crate::solid::Solids::new(&self.device, &self.queue, self.format, SAMPLES)).draw(&self.device, &self.queue, &mut e, s, sheet.inverted, [graph, high]);
+        }
         let [r, g, b] = if sheet.inverted { sheet.paper.map(|c| 1.0 - c) } else { sheet.paper };
         let mut pass = e.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
@@ -442,6 +447,11 @@ impl Gpu {
         if (left > 0 || high < height) && graph > 0 {
             pass.set_viewport(left as f32, 0.0, graph as f32, high as f32, 0.0, 1.0);
             pass.set_scissor_rect(left, 0, graph, high);
+        }
+        if let Some(s) = self.solids.as_ref().filter(|_| sheet.solid.is_some() && graph > 0 && high > 0) {
+            s.lay(&mut pass);
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.screens[0].1, &[]);
         }
         let (mut from, mut k) = (0, usize::MAX);
         let (mut run, mut open) = (0, false);

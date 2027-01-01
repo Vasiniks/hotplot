@@ -35,6 +35,11 @@ pub enum Thing {
     /// an angle that was drawn: its corner, where it starts, how far it turns; and one with a direction
     Corner,
     Turning,
+    /// objects of the 3D calculator (space.rs), kept the same way: a segment, a vector, a triangle, a sphere
+    Stick,
+    Arrow,
+    Triangle,
+    Globe,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -145,6 +150,10 @@ impl Thing {
             Thing::Angle => ("an angle measure", "a list of angle measures"),
             Thing::Tone => ("a tone", "a list of tones"),
             Thing::Space => ("a 3d point", "a list of 3d points"),
+            Thing::Stick => ("a 3d segment", "a list of 3d segments"),
+            Thing::Arrow => ("a 3d vector", "a list of 3d vectors"),
+            Thing::Triangle => ("a 3d triangle", "a list of 3d triangles"),
+            Thing::Globe => ("a 3d sphere", "a list of 3d spheres"),
             Thing::Fitted => ("a regression", "a list of regressions"),
             Thing::Circle => ("a circle", "a list of circles"),
             Thing::Arc => ("an arc", "a list of arcs"),
@@ -190,6 +199,11 @@ pub enum Data {
 pub enum Fact {
     One(Num),
     Many(Vec<f64>),
+}
+
+/// an object of the 3D calculator
+pub fn is_solid(ty: Ty) -> bool {
+    matches!(ty, Ty::Thing(Thing::Stick | Thing::Arrow | Thing::Triangle | Thing::Globe))
 }
 
 impl PartialEq for Val {

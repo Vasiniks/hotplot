@@ -87,6 +87,8 @@ enum What {
     Wide(char, f32, f32),
     /// a line, one pixel high
     Bar(U),
+    /// the square of an object of Desmos Geometry
+    Token(u32),
 }
 
 /// how far a font goes up and down, and what a line of it takes
@@ -268,6 +270,14 @@ impl Setter<'_> {
                 }
                 (out.wide, out.up, out.down) = (room(x / size, size), up, down);
                 out.area = [0, -a, out.wide, d];
+            }
+            Kind::Token(t) => {
+                // it stands in the middle of a line, with room for itself above and below
+                let (up, down) = strut(size);
+                let top = -up + (((up + down) as f32 / 64.0 - 26.0) / 2.0 * 64.0).round() as U;
+                out.ink.push(Drawn { x: 3 * PX, y: top, what: What::Token(*t), faint: 1.0 });
+                (out.wide, out.up, out.down) = (31 * PX, up.max(-top), down.max(top + 28 * PX));
+                out.area = [0, -up, out.wide, down];
             }
             Kind::Frac => {
                 let small = size * if at.small { 0.7 } else { 0.9 };
@@ -601,7 +611,7 @@ fn middle(size: f32) -> U {
 }
 /// an index or a power behind it stands at its corner, however high it is
 fn grows(n: &Node) -> bool {
-    !matches!(n.kind, Kind::Char(_) | Kind::Scripts { .. } | Kind::Big(_) | Kind::PercentOf | Kind::Word)
+    !matches!(n.kind, Kind::Char(_) | Kind::Scripts { .. } | Kind::Big(_) | Kind::PercentOf | Kind::Word | Kind::Token(_))
 }
 
 /// What each sign of a row is beside the others: whether + and - stand between two values
@@ -720,6 +730,10 @@ impl Span {
                     What::Letter(face, c, size) => Ink::Letter { face, c, size, tall: 1.0 },
                     What::Stretched(shape, w, h) => Ink::Stretched { shape, w: px(w), h: px(h) },
                     What::Bar(w) => Ink::Box { w: px(w), h: 1.0 },
+                    What::Token(t) => {
+                        crate::tokens::known(t).marks(px(x + d.x), px(y + d.y), color[3], &mut |x, y, ink, color| out.push(Mark { x, y, ink, color }));
+                        continue;
+                    }
                     What::Wide(c, size, by) => Ink::Letter { face: Face::Maths, c, size: size * by, tall: 1.0 / by },
                 };
                 out.push(Mark { x: px(x + d.x), y: px(y + d.y), ink, color: [color[0], color[1], color[2], color[3] * d.faint] });

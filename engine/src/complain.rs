@@ -81,6 +81,15 @@ const SHAPES: [(&str, usize, &str); 29] = [
     ("translate", 3, "an object, then 2 points or a vector"), ("rotate", 3, "an object, then a point and a number"), ("dilate", 3, "an object, then a point and a number"),
     ("reflect", 2, "an object, then a line, segment, ray, or vector"),
 ];
+/// ... and those of the 3D calculator (space.rs)
+pub fn makes_solids(name: &str) -> bool {
+    matches!(name, "segment" | "vector" | "triangle" | "sphere")
+}
+/// the names of functions that only the calculator of this graph has
+pub fn words_of(g: &crate::graph::Graph) -> Vec<String> {
+    let all: Vec<&str> = if g.space.is_some() { vec!["segment", "vector", "triangle", "sphere", "start", "end"] } else if g.names.geometry { SHAPES.iter().map(|s| s.0).collect() } else { vec![] };
+    all.into_iter().map(String::from).collect()
+}
 pub fn makes_shapes(name: &str) -> bool {
     name == "strictintersection" || SHAPES.iter().any(|s| s.0 == name)
 }

@@ -69,6 +69,9 @@ pub struct Desk {
     /// left, right, the middle of the height, and how much longer a unit is upwards than to the side: at first and now. The graph keeps its width,
     /// the window decides how much of its height is seen. On axes of powers these are the powers
     first: [f64; 4],
+    /// of the 3D calculator: what the box showed and how it was turned at first; when it was turned on last
+    first_box: Option<([f64; 6], [f64; 9])>,
+    spun: f64,
     view: [f64; 4],
     mouse: (f64, f64),
     /// where the button went down
@@ -129,7 +132,7 @@ fn looks(path: &str) -> bool {
 impl Desk {
     pub fn new(state: &Json, g: &mut Graph, panel: bool) -> Desk {
         let doc = Doc::new(state);
-        let mut d = Desk { panel: Panel::new(&doc, panel), doc, scale: 1.0, window: (0, 0), first: [0.0; 4], view: [0.0; 4], mouse: (-1.0, -1.0), from: (0.0, 0.0), held: Held::Nothing, again: true, other: false, clicks: vec![], wants: vec![], then: None, hand: Hand::default(), shift: false, viewed: f64::NEG_INFINITY, dragged: false, ready: false, glides: false,
+        let mut d = Desk { panel: Panel::new(&doc, panel), doc, scale: 1.0, window: (0, 0), first: [0.0; 4], first_box: g.space.as_ref().map(|s| (s.view, s.turn)), spun: 0.0, view: [0.0; 4], mouse: (-1.0, -1.0), from: (0.0, 0.0), held: Held::Nothing, again: true, other: false, clicks: vec![], wants: vec![], then: None, hand: Hand::default(), shift: false, viewed: f64::NEG_INFINITY, dragged: false, ready: false, glides: false,
             pulled: None, time: 0.0, blinked: 0.0, rests: 0.0, plays: HashMap::new(), ran: 0.0, swings: None, slid: false, state_of_picture: None };
         d.first = d.saved_view();
         d.view = d.first;
@@ -155,6 +158,7 @@ impl Desk {
         ui.playing = state["expressions"]["ticker"]["playing"] == true;
         (ui.idle, ui.ticker_at) = (None, None);
         self.first = self.saved_view();
+        self.first_box = g.space.as_ref().map(|s| (s.view, s.turn));
         self.view = self.first;
         self.hand.clear();
         self.plays.clear();
@@ -271,6 +275,19 @@ impl Desk {
         self.doc.begin("view");
         self.write_view();
     }
+    /// the same for the box of the 3D calculator
+    fn keep_box(&mut self, g: &Graph) {
+        let Some(s) = &g.space else { return };
+        let all = s.write();
+        self.doc.note(g);
+        if self.time - self.viewed >= 250.0 { self.doc.end() }
+        self.viewed = self.time;
+        self.doc.begin("view");
+        for (k, v) in all { self.doc.put_head(&["graph", k], v) }
+        self.doc.put_head(&["graph", "__v12ViewportLatexStash"], Json::Null);
+        self.panel.touch();
+        self.again = true;
+    }
     fn write_view(&mut self) {
         let v = self.area();
         self.doc.put_head(&["graph", "viewport"], json!({ "xmin": v[0], "ymin": v[2], "xmax": v[1], "ymax": v[3] }));
@@ -286,6 +303,10 @@ impl Desk {
         self.again = true;
     }
     pub fn home(&mut self, g: &mut Graph) {
+        if let (Some(s), Some((view, turn))) = (&mut g.space, self.first_box) {
+            (s.view, s.turn, s.speed) = (view, turn, 0.0);
+            return self.keep_box(g);
+        }
         if self.view != self.first {
             self.view = self.first;
             self.hand.go(g, self.area());
@@ -309,7 +330,7 @@ impl Desk {
 
     /// the list brought up to date, after everything else; true if there is something new to draw
     pub fn update(&mut self, g: &mut Graph) -> bool {
-        let home = self.moved();
+        let home = if let (Some(s), Some(f)) = (&g.space, &self.first_box) { !s.locked[0] && s.view != f.0 } else { self.moved() };
         let ui = &self.panel.ui;
         self.doc.after(|| ui.chosen.as_ref().map(|c| c.to_string()));
         self.panel.update(g, &self.doc, self.window, self.scale, home)
@@ -340,6 +361,8 @@ impl Desk {
         match Graph::of(&self.doc.head, &list, g.size) {
             Ok(mut new) => {
                 (new.watch, new.slow) = (g.watch, g.slow);
+                // the document knows how a turning box stood when it was let go
+                if let (Some(n), Some(o)) = (&mut new.space, &g.space) { if n.speed != 0.0 && n.speed == o.speed { n.turn = o.turn } }
                 new.options = std::mem::take(&mut g.options);
                 *g = new;
             }
@@ -395,13 +418,15 @@ impl Desk {
     /// what a field shows when it is opened
     fn text_of(&self, g: &Graph, p: &Place) -> String {
         if p.id.is_empty() {
-            let v = g.viewport;
+            let v = g.space.as_ref().map_or(g.viewport, |s| [s.view[0], s.view[1], s.view[2], s.view[3]]);
             let side = |v: f64| crate::rows::evaluated(v, 8);
             match &*p.path {
-                "graph/viewport/xmin" => return side(v[0]),
+                "graph/viewport/xmin" | "graph/viewport/min" => return side(v[0]),
+                "graph/viewport/max" => return side(v[1]),
                 "graph/viewport/xmax" => return side(v[1]),
                 "graph/viewport/ymin" => return side(v[2]),
                 "graph/viewport/ymax" => return side(v[3]),
+                "graph/viewport/zmin" | "graph/viewport/zmax" => return self.doc.head["graph"]["viewport"][&p.path[15..]].as_f64().map_or(String::new(), |v| crate::rows::evaluated(v, 8)),
                 "search" => return self.panel.ui.search.clone().unwrap_or_default(),
                 _ => {}
             }
@@ -434,7 +459,20 @@ impl Desk {
         self.begin(g, "");
         if p.id.is_empty() {
             let side = ["graph/viewport/xmin", "graph/viewport/xmax", "graph/viewport/ymin", "graph/viewport/ymax"].iter().position(|k| *k == &*path);
+            let whole = ["graph/viewport/min", "graph/viewport/max"].iter().position(|k| *k == &*path);
             let number = || Graph::load(&json!({ "graph": {}, "expressions": { "list": [] } }), (100.0, 100.0)).ok()?.eval(&text).ok().map(|v| v.0.num().v()).filter(|v| v.is_finite());
+            if let Some(k) = side.filter(|_| g.space.is_some()).or(whole).or(["graph/viewport/zmin", "graph/viewport/zmax"].iter().position(|k| *k == &*path).map(|k| k + 4)) {
+                if let (Some(v), Some(s)) = (number(), &mut g.space) {
+                    let mut all = s.view;
+                    if whole.is_some() { for j in 0..3 { all[2 * j + k] = v } } else { all[k] = v }
+                    if (0..3).all(|j| all[2 * j + 1] > all[2 * j]) {
+                        s.view = all;
+                        self.keep_box(g);
+                    }
+                }
+                self.panel.touch();
+                return;
+            }
             if let Some(k) = side {
                 let mut all = g.viewport;
                 if let Some(v) = number() {
@@ -460,13 +498,12 @@ impl Desk {
                 self.doc.put(i, &["slider", hard], if text.is_empty() { Json::Null } else { json!(true) });
             }
             self.doc.put(i, &["slider", key], v);
-        } else if let Some((domain, key)) = path.split_once("Domain/") {
+        } else if let Some((domain, key)) = path.split_once('/').filter(|d| d.0.contains("Domain")) {
             // both ends are written, the other as it is
-            let domain = format!("{domain}Domain");
             let other = if key == "min" { "max" } else { "min" };
-            let kept = self.doc.list[i][&domain][other].as_str().unwrap_or("").to_string();
-            self.doc.put(i, &[&domain, other], json!(kept));
-            self.doc.put(i, &[&domain, key], json!(text));
+            let kept = self.doc.list[i][domain][other].as_str().unwrap_or("").to_string();
+            self.doc.put(i, &[domain, other], json!(kept));
+            self.doc.put(i, &[domain, key], json!(text));
         } else {
             self.doc.put(i, &path.split('/').collect::<Vec<_>>(), v);
         }
@@ -550,7 +587,7 @@ impl Desk {
     }
     /// names of functions of this graph: typed, they become one word
     fn words(&self, g: &Graph) -> Vec<String> {
-        g.names.list.iter().zip(&g.defs).filter(|(n, d)| d.params.is_some() && !n.ends_with(' ')).map(|(n, _)| n.clone()).collect()
+        g.names.list.iter().zip(&g.defs).filter(|(n, d)| d.params.is_some() && !n.ends_with(' ')).map(|(n, _)| n.clone()).chain(crate::complain::words_of(g)).collect()
     }
     /// nothing is typed any more
     fn leave(&mut self, _g: &mut Graph) {
@@ -834,6 +871,22 @@ impl Desk {
 
     fn slide(&mut self, g: &mut Graph, id: &str, from: f32, to: f32) {
         let part = (self.mouse.0 / self.scale - from as f64) / (to - from) as f64;
+        if id == crate::menus3::BEND {
+            let bend = crate::menus3::bend_at(part);
+            if let Some(s) = g.space.as_mut().filter(|s| s.bend != bend) {
+                s.bend = bend;
+                if !self.slid {
+                    self.begin(g, "");
+                    self.slid = true;
+                }
+                // (the usual one isn't written down)
+                self.doc.put_head(&["graph", "perspectiveDistortion"], if bend == 1.0 { Json::Null } else { json!(bend) });
+                self.panel.touch();
+                self.again = true;
+            }
+            self.doc.open = self.slid;
+            return;
+        }
         let Some(i) = self.doc.find(id) else { return };
         self.slide_to(g, i, part, (to - from) as f64);
         self.doc.open = self.slid;
@@ -943,6 +996,11 @@ impl Desk {
             }
             self.doc.note(g);
             self.held = Held::Paper;
+            if g.space.is_some() {
+                let (at, size) = (self.on_paper(at), g.size);
+                g.space.as_mut().unwrap().take(at, size, self.time);
+                return self.choose(None);
+            }
             self.know_chosen();
             let did = self.hand.press(g, self.on_paper(at), self.shift);
             if self.panel.tab {
@@ -998,7 +1056,10 @@ impl Desk {
                 self.panel.ui.thumb = Some((id.clone(), true));
                 // the knob keeps its place under the mouse
                 let (mut from, mut to) = (from, to);
-                if let Some(s) = self.doc.find(&id).and_then(|i| g.slider(i)).filter(|_| knob) {
+                if let Some(s) = g.space.as_ref().filter(|_| knob && &*id == crate::menus3::BEND) {
+                    let off = x - (from + (to - from) * crate::menus3::part_of(s.bend) as f32);
+                    (from, to) = (from + off, to + off);
+                } else if let Some(s) = self.doc.find(&id).and_then(|i| g.slider(i)).filter(|_| knob) {
                     let part = if s.to > s.from { ((s.now - s.from) / (s.to - s.from)).clamp(0.0, 1.0) as f32 } else { 0.0 };
                     let off = x - (from + (to - from) * part);
                     (from, to) = (from + off, to + off);
@@ -1102,6 +1163,11 @@ impl Desk {
             self.see_focus();
         }
         match std::mem::replace(&mut self.held, Held::Nothing) {
+            Held::Paper if g.space.is_some() => {
+                g.space.as_mut().unwrap().let_go(self.time);
+                self.keep_box(g);
+                None
+            }
             Held::Paper => {
                 let did = self.hand.release(g, self.on_paper(at), self.shift);
                 if std::mem::replace(&mut self.dragged, false) {
@@ -1113,6 +1179,7 @@ impl Desk {
             }
             Held::Track(id, ..) => {
                 self.doc.open = false;
+                if &*id == crate::menus3::BEND { return None }
                 self.choose(Some(id.clone()));
                 self.panel.ui.thumb = Some((id.clone(), false));
                 if let Some(i) = self.doc.find(&id) {
@@ -1245,7 +1312,7 @@ impl Desk {
     }
 
     /// what a press on something of the list or its menus does
-    fn act(&mut self, g: &mut Graph, act: Act) -> Option<Done> {
+    pub(crate) fn act(&mut self, g: &mut Graph, act: Act) -> Option<Done> {
         let toggle = |m: &mut Option<Menu>, to: Menu| *m = if *m == Some(to.clone()) { None } else { Some(to) };
         self.panel.touch();
         // Shift, or the list being arranged: a sign shows its menu (a second press closes it, and nothing more)
@@ -1313,6 +1380,19 @@ impl Desk {
             Act::Keys => toggle(&mut ui.menu, Menu::Keys),
             Act::CloseMenu => ui.menu = None,
             Act::More => ui.more = !ui.more,
+            Act::Sides => ui.sides = !ui.sides,
+            Act::Box(square) => {
+                if let Some(s) = &mut g.space {
+                    if square { s.square() } else { s.center() }
+                    self.keep_box(g);
+                }
+            }
+            Act::Turn(flat) => {
+                if let Some(s) = &mut g.space {
+                    s.turn_to(if flat { crate::menus3::FLAT } else { crate::space::TURN });
+                    self.keep_box(g);
+                }
+            }
             Act::Undo => self.back(g, false),
             Act::Redo => self.back(g, true),
             Act::Gear => {
@@ -1336,6 +1416,11 @@ impl Desk {
                 self.load(g);
                 let p = self.door(0);
                 self.focus(g, p, At::End);
+            }
+            Act::Objects => {
+                self.panel.ui.objects = !self.panel.ui.objects;
+                self.panel.renew(&self.doc);
+                if self.panel.ui.objects { self.panel.top_again() }
             }
             Act::Mute => {
                 ui.muted = !ui.muted;
@@ -1506,6 +1591,9 @@ impl Desk {
                 }
                 self.choose(Some(id));
                 self.panel.again(i);
+            }
+            Act::Zoom(near) if g.space.is_some() => {
+                if g.space.as_mut().unwrap().zoom(if near { 0.5 } else { 2.0 }) { self.keep_box(g) }
             }
             Act::Zoom(near) => {
                 if !self.locked() {
@@ -2003,6 +2091,11 @@ impl Desk {
                 }
                 Cursor::Grabbing
             }
+            Held::Paper if g.space.is_some() => {
+                let (at, size) = (self.on_paper((x, y)), g.size);
+                if g.space.as_mut().unwrap().drag(at, size, self.time) { self.again = true }
+                Cursor::Plain
+            }
             Held::Paper => {
                 let did = self.hand.moved(g, self.on_paper((x, y)), self.shift);
                 self.again = true;
@@ -2082,6 +2175,10 @@ impl Desk {
                 self.again = true;
             }
         } else if !self.locked() && self.held == Held::Nothing {
+            if let Some(s) = &mut g.space {
+                if s.zoom(if steps < 0.0 { 1.05 } else { 1.0 / 1.05 }) { self.keep_box(g) }
+                return;
+            }
             let did = self.hand.wheel(g, self.on_paper(self.mouse), steps < 0.0);
             self.follow(g, did);
         }
@@ -2092,6 +2189,11 @@ impl Desk {
     pub fn pinch(&mut self, g: &mut Graph, from: (f64, f64), to: (f64, f64), by: f64) {
         let left = self.panel.paper(self.window, self.scale).0 as f64;
         let place = |p: (f64, f64)| [(p.0 - left) / self.scale, p.1 / self.scale];
+        // (not looked up on the real page: fingers make the box larger or smaller, without turning it)
+        if let Some(s) = &mut g.space {
+            if s.zoom(1.0 / by) { self.keep_box(g) }
+            return;
+        }
         let did = self.hand.pinch(g, place(from), place(to), by);
         self.follow(g, did);
     }
@@ -2151,6 +2253,11 @@ impl Desk {
             self.panel.touch();
             self.again = true;
         }
+        if let Some(s) = &mut g.space {
+            let passed = time - self.spun;
+            self.again |= s.go_on(passed.min(100.0));
+        }
+        self.spun = time;
         let (moves, did) = self.hand.step(g, time / 1000.0);
         if let Some(v) = did.view {
             // the document knows already where this leads
@@ -2158,7 +2265,7 @@ impl Desk {
             self.viewed = time;
         }
         self.again |= moves || did.view.is_some();
-        self.glides = moves;
+        self.glides = moves || g.space.as_ref().is_some_and(|s| s.speed != 0.0);
         let dt = time - self.ran;
         // the keypad comes in and goes in 0.3 s
         let to = if self.panel.ui.keys() { 1.0 } else { 0.0 };
@@ -3569,6 +3676,20 @@ mod tests {
 
     /// tests/window.json: the same steps in the real Desmos (tools/window-cases.mjs) and here, and the state after them
     /// the open menu of an item: its box, what can be pressed in it, what the keys work
+    /// the button with the house shows after zooming, and leads back to where this graph began, not the one before it
+    #[test]
+    fn home_in_space() {
+        let space = |x: f64| json!({ "graph": { "product": "graphing-3d", "threeDMode": true, "viewport": { "xmin": -x, "xmax": x, "ymin": -x, "ymax": x, "zmin": -x, "zmax": x } }, "expressions": { "list": [] } });
+        let mut g = Graph::load(&space(5.0), (1000.0, 600.0)).unwrap();
+        let mut d = Desk::new(&space(5.0), &mut g, true);
+        d.resize(&mut g, (1400, 800), 1.0);
+        d.update(&mut g);
+        d.open(&mut g, &space(20.0)).unwrap();
+        d.update(&mut g);
+        g.space.as_mut().unwrap().view = [-1.0, 1.0, -1.0, 1.0, -1.0, 1.0];
+        d.home(&mut g);
+        assert_eq!(g.space.as_ref().unwrap().view, [-20.0, 20.0, -20.0, 20.0, -20.0, 20.0]);
+    }
     fn menu_of(d: &mut Desk, g: &mut Graph) -> Json {
         d.update(g);
         if d.sign_of().is_none() {

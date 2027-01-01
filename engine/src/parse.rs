@@ -13,6 +13,8 @@ pub struct Names {
     pub complex: bool,
     /// the geometry calculator, with functions of its own (shapes.rs)
     pub geometry: bool,
+    /// the 3D calculator: z, rho and phi are coordinates (space.rs)
+    pub space: bool,
 }
 
 impl Names {
@@ -32,11 +34,11 @@ impl Names {
     }
     /// (function of run.rs, function of extra.rs, its own name); the geometry calculator has two more
     fn function<'w>(&self, w: &'w str) -> Option<(Option<Fun>, Option<usize>, &'w str)> {
-        function_of(w).or((self.geometry && crate::complain::makes_shapes(w)).then_some((None, None, w)))
+        function_of(w).or((self.geometry && crate::complain::makes_shapes(w) || self.space && crate::complain::makes_solids(w)).then_some((None, None, w)))
     }
     /// what a formula defines, if it does
     pub fn head<'a>(&self, latex: &'a str) -> Option<(String, Option<Vec<String>>, &'a str)> {
-        split_define(latex).filter(|h| !self.complex || h.0 != "i" && !h.1.as_ref().is_some_and(|p| p.iter().any(|p| p == "i")))
+        split_define(latex).filter(|h| !self.space || h.1.is_some() || !matches!(h.0.as_str(), "x" | "y" | "z" | "r" | "\\rho" | "\\phi" | "\\theta")).filter(|h| !self.complex || h.0 != "i" && !h.1.as_ref().is_some_and(|p| p.iter().any(|p| p == "i")))
     }
 }
 
@@ -654,6 +656,9 @@ fn check_brackets(t: &[Tok]) -> Result<(), Error> {
     open.pop().map_or(Ok(()), missing)
 }
 
+/// f(n)=f(n-1)+1 with f(0)=5 until graph.rs has put it together: the body, then a call and its value for each start
+pub const STARTS: &str = " starts";
+
 const BIG: [&str; 3] = ["sum", "prod", "int"];
 
 /// the index behind a letter: a_{b}, a_1
@@ -813,6 +818,24 @@ impl Parser<'_> {
     fn at_binding(&self, i: usize) -> bool {
         matches!(self.t[i], Tok::Name(_)) && self.t.get(i + 1) == Some(&Tok::Sign("="))
     }
+    /// f(0)= here
+    fn at_start(&self, i: usize) -> bool {
+        if !matches!(self.t[i], Tok::Name(n) if (self.is_function)(n)) || self.t.get(i + 1) != Some(&Tok::Sign("(")) {
+            return false;
+        }
+        let mut deep = 0;
+        for k in i + 1..self.t.len() {
+            match self.t[k] {
+                Tok::Sign("(" | "[" | "{") => deep += 1,
+                Tok::Sign(")" | "]" | "}") => deep -= 1,
+                _ => {}
+            }
+            if deep == 0 {
+                return self.t.get(k + 1) == Some(&Tok::Sign("="));
+            }
+        }
+        false
+    }
     /// e, pi or tau here, which nothing else can be called
     fn constant(&self, i: usize) -> Option<&'static str> {
         match &self.t[i] {
@@ -860,8 +883,27 @@ impl Parser<'_> {
             }
             const FORM: &str = "'with' must be followed by one or more variable definitions.";
             let mut binds: Vec<(Name, Ast)> = vec![];
+            // f(0)=1 among them: where f starts
+            let mut starts: Vec<Ast> = vec![];
             loop {
                 self.no_constant()?;
+                if self.at_start(self.i) {
+                    let Tok::Name(f) = *self.peek() else { return wrong(FORM) };
+                    self.i += 2;
+                    let mut args = vec![self.sum()?];
+                    while self.take(",") {
+                        args.push(self.sum()?);
+                    }
+                    if !self.take(")") || !self.take("=") || !self.operand_follows() {
+                        return wrong(FORM);
+                    }
+                    starts.extend([Ast::Call(f, args), self.sum()?]);
+                    if !(self.at(",") && (self.at_binding(self.i + 1) || self.at_start(self.i + 1))) {
+                        break;
+                    }
+                    self.i += 1;
+                    continue;
+                }
                 if !self.at_binding(self.i) {
                     return wrong(FORM);
                 }
@@ -879,11 +921,24 @@ impl Parser<'_> {
                     return wrong("Using one 'with' expression inside another 'with' expression is not allowed.");
                 }
                 binds.push(b);
-                if !(self.at(",") && self.at_binding(self.i + 1)) {
-                    return Ok(Ast::With(x.into(), binds));
+                if !(self.at(",") && (self.at_binding(self.i + 1) || self.at_start(self.i + 1))) {
+                    break;
                 }
                 self.i += 1;
             }
+            if starts.is_empty() {
+                return Ok(Ast::With(x.into(), binds));
+            }
+            // a start takes only what it reads: X=f(n-1).x would never end there
+            let held = |a: Ast| {
+                let mut read = vec![];
+                crate::graph::names_in_order(&a, &mut vec![], &mut |n| read.push(n));
+                let own: Vec<(Name, Ast)> = binds.iter().filter(|b| read.contains(&b.0)).cloned().collect();
+                if own.is_empty() { a } else { Ast::With(a.into(), own) }
+            };
+            // graph.rs puts them into the function (with_starts)
+            let starts = starts.into_iter().enumerate().map(|(k, a)| if k % 2 == 0 { a } else { held(a) });
+            return Ok(Ast::Foreign(STARTS.into(), std::iter::once(held(x)).chain(starts).collect()));
         }
         const FORM: &str = "Definitions on the right-hand side of 'for' must set a variable equal to a list. Try i=[1...10].";
         const BOUNDS: &str = "Parameter bounds on the right-hand side of 'for' must be of the form '0<a<1'.";
@@ -1286,7 +1341,7 @@ impl Parser<'_> {
         if matches!(w.as_str(), "real" | "imag") && self.at("(") {
             return wrong(format!("'.{w}' cannot be followed by parentheses."));
         }
-        let of_things = !self.names.geometry && matches!(crate::complain::wanted(&w), Some("a polygon" | "a circle or arc" | "a vector"));
+        let of_things = !self.names.geometry && !(self.names.space && matches!(&w[..], "start" | "end")) && matches!(crate::complain::wanted(&w), Some("a polygon" | "a circle or arc" | "a vector"));
         let Some((f, extra, name)) = self.names.function(&w).filter(|f| !of_things && (self.names.complex || !matches!(f.2, "real" | "imag" | "conj" | "arg")) && !w.ends_with("Test") && w != "points" && !(w == "p" && matches!(self.t[self.i - 1], Tok::Word(_)))) else {
             return wrong(format!("Sorry, I don't understand the way that '{}' is used here.", "."));
         };
@@ -1812,7 +1867,7 @@ impl Parser<'_> {
         }
         if !self.at("(") && !self.at("^") && !self.at("'") && (self.names.complex || !matches!(name, "real" | "imag")) && !LOOSE.contains(&w) {
             return wrong(if matches!(name, "conj" | "arg") && !self.names.complex { format!("The '{w}' function is only available in complex mode.") }
-                else if !self.names.geometry && crate::complain::of_geometry(name, &[]).is_some() { format!("This calculator does not support the '{w}' function.") }
+                else if !self.names.geometry && !(self.names.space && crate::complain::makes_solids(name)) && crate::complain::of_geometry(name, &[]).is_some() { format!("This calculator does not support the '{w}' function.") }
                 else { format!("'{w}' is a function. Try using parentheses.") });
         }
         let mut strokes = 0;

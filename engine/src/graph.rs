@@ -138,6 +138,8 @@ pub struct Graph {
     pub names: Names,
     /// what goes along with the mouse (carry.rs)
     pub carried: Option<crate::carry::Carried>,
+    /// the box of the 3D calculator (space.rs)
+    pub space: Option<crate::space::Space>,
     pub defs: Vec<Def>,
     pub items: Vec<Item>,
     pub codes: Vec<Rc<Code>>,
@@ -271,6 +273,17 @@ pub const FORMULA_PARTS: [&str; 8] = ["colorLatex", "lineWidth", "fillOpacity", 
 pub const DT: &str = "\\dt";
 pub const INDEX: &str = "\\index";
 
+/// where f(p,q) starts, for f(0,k)=body: p=0, body with k=q. Numbers stand in some places, names of its own in the others.
+fn start_case(params: &[Name], args: &[Ast], body: Ast) -> Option<(Ast, Option<Ast>)> {
+    if !args.iter().all(|a| is_plain(a) || matches!(a, Ast::Name(_))) {
+        return None;
+    }
+    let equal = params.iter().zip(args).filter(|a| is_plain(a.1)).map(|(&p, a)| Ast::Compare(vec![Ast::Name(p), a.clone()], vec![crate::parse::Cmp::Eq]));
+    let start = equal.reduce(|a, b| Ast::Logic(true, a.into(), b.into()))?;
+    let own: Vec<(Name, Ast)> = params.iter().zip(args).filter_map(|(&p, a)| if let Ast::Name(n) = a { (*n != p).then_some((*n, Ast::Name(p))) } else { None }).collect();
+    Some((start, Some(if own.is_empty() { body } else { Ast::With(body.into(), own) })))
+}
+
 impl Graph {
     pub fn load(json: &Json, size: (f64, f64)) -> Result<Graph, String> {
         let list = json["expressions"]["list"].as_array().ok_or("no expressions.list in this file: is it what Calc.getState() gives?")?;
@@ -278,15 +291,12 @@ impl Graph {
     }
     /// the same with the items beside the rest of the state
     pub fn of(json: &Json, list: &[&Json], size: (f64, f64)) -> Result<Graph, String> {
-        if json["graph"]["threeDMode"] == true {
-            return Err("this is a graph of the 3D calculator, which the engine can't do".into());
-        }
         let viewport = crate::look::saved(&json["graph"], size);
         let listed = list.len();
         let more = crate::models::unlisted(list);
         let all: Vec<&Json> = list.iter().copied().chain(&more).collect();
         let list = &all[..];
-        let mut g = Graph { listed, names: Names::default(), carried: None, defs: vec![], items: vec![], codes: vec![], instances: HashMap::new(), open: vec![], unsolved: vec![], made: vec![], floor: 0, varying: vec![], compiled: HashMap::new(), readers: vec![], below: HashMap::new(),
+        let mut g = Graph { listed, names: Names::default(), carried: None, space: crate::space::Space::of(&json["graph"]), defs: vec![], items: vec![], codes: vec![], instances: HashMap::new(), open: vec![], unsolved: vec![], made: vec![], floor: 0, varying: vec![], compiled: HashMap::new(), readers: vec![], below: HashMap::new(),
             draw_places: vec![], writing: String::new(), own: vec![], functions: HashSet::new(), lost: HashSet::new(), defined: HashSet::new(), twice: HashSet::new(), columns: HashSet::new(), own_cells: HashMap::new(), fits: HashMap::new(), recursive: HashSet::new(), started: HashSet::new(), starts: vec![], kinds_changed: 0, said: vec![], ticker: None, min_step: None, dt: 0, index: 1, role: Role::Plain, graph: json["graph"].clone(), options: Json::Null, degrees: json["graph"]["degreeMode"] == true && json["graph"]["complex"] != true, viewport,
             size, shown: vec![], kept: HashMap::new(), slowly: HashMap::new(), close: None, near_enough: vec![], within: None, large: HashSet::new(), moving: false, live: false, tasks: HashMap::new(), busy: HashSet::new(), drawn: HashMap::new(), more: 0.0,
             number: NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed), now: 1, count: 0, reader: 0, reading: vec![], failed: None, slots: Vec::with_capacity(1 << 14), base: 0, ix: 0, trail: vec![], trail_from: 0, event: 0, plain: false, seed: json["randomSeed"].as_str().unwrap_or("").into(), by_params: json["includeFunctionParametersInRandomSeed"] == true, draws: 0,
@@ -300,6 +310,8 @@ impl Graph {
 
         g.names.complex = g.graph["complex"] == true;
         g.names.geometry = g.graph["product"] == "geometry-calculator";
+        g.names.space = g.space.is_some();
+        if let Some(s) = &g.space { g.viewport = [s.view[0], s.view[1], s.view[2], s.view[3]] }
         if g.names.complex {
             let i = g.names.id("i");
             g.grow();
@@ -353,7 +365,9 @@ impl Graph {
         }
         g.grow();
         g.find_fits();
+        g.find_solids();
         g.find_curves();
+        g.find_tints();
         for d in 0..g.defs.len() as u32 {
             if g.defs[d as usize].params.is_none() {
                 let _ = g.kind_of(d);
@@ -451,7 +465,30 @@ impl Graph {
         }
         Ok(Ast::Compare(vec![Ast::Name(to), body], vec![crate::parse::Cmp::Eq]))
     }
+    /// f(n)=f(n-1)+1 with f(0)=5
+    fn with_starts(&mut self, n: Name, params: Option<&[Name]>, all: Vec<Ast>) -> Result<Ast, Error> {
+        const FORM: &str = "'with' must be followed by one or more variable definitions.";
+        let Some(params) = params else { return crate::parse::wrong(FORM) };
+        let mut all = all.into_iter();
+        let body = all.next().unwrap();
+        let mut cases = vec![];
+        while let (Some(Ast::Call(f, args)), Some(value)) = (all.next(), all.next()) {
+            if f != n || args.len() != params.len() {
+                return crate::parse::wrong(FORM);
+            }
+            let Some(case) = start_case(params, &args, value) else {
+                return crate::parse::wrong("Base case arguments must be simple numbers. Try using piecewise syntax.");
+            };
+            cases.push(case);
+        }
+        self.started.insert(n);
+        Ok(Ast::When(cases, Some(body.into())))
+    }
     pub fn put(&mut self, n: Name, params: Option<Vec<Name>>, ast: Result<Ast, Error>, item: usize) {
+        let ast = match ast {
+            Ok(Ast::Foreign(name, all)) if name == crate::parse::STARTS => self.with_starts(n, params.as_deref(), all),
+            ast => ast,
+        };
         let d = &mut self.defs[n as usize];
         d.item = item;
         d.params = params;
@@ -505,15 +542,11 @@ impl Graph {
         for (f, args, n) in std::mem::take(&mut self.starts) {
             let d = &self.defs[f as usize];
             let (Some(old), Some(params), Some(body)) = (&d.ast, &d.params, &self.defs[n as usize].ast) else { continue };
-            // numbers in some places, names of its own in the others: G(0,k)=1
-            if params.len() != args.len() || !args.iter().all(|a| is_plain(a) || matches!(a, Ast::Name(_))) || params.len() > 1 && !args.iter().any(|a| matches!(a, Ast::Name(_))) {
+            if params.len() != args.len() || params.len() > 1 && !args.iter().any(|a| matches!(a, Ast::Name(_))) {
                 continue;
             }
-            let equal = params.iter().zip(&args).filter(|a| is_plain(a.1)).map(|(&p, a)| Ast::Compare(vec![Ast::Name(p), a.clone()], vec![crate::parse::Cmp::Eq]));
-            let Some(start) = equal.reduce(|a, b| Ast::Logic(true, a.into(), b.into())) else { continue };
-            let own: Vec<(Name, Ast)> = params.iter().zip(&args).filter_map(|(&p, a)| if let Ast::Name(n) = a { (*n != p).then_some((*n, Ast::Name(p))) } else { None }).collect();
-            let body = if own.is_empty() { (**body).clone() } else { Ast::With(body.clone().as_ref().clone().into(), own) };
-            let mut cases = vec![(start, Some(body))];
+            let Some(case) = start_case(params, &args, (**body).clone()) else { continue };
+            let mut cases = vec![case];
             let other = match &**old {
                 Ast::When(more, Some(other)) if self.started.contains(&f) => {
                     cases.extend(more.iter().cloned());
@@ -591,7 +624,7 @@ impl Graph {
                         item.kind = Kind::NotYet("a curve or an area");
                     }
                 }
-                if let Some(Ast::Foreign(plot, args)) = item.def.and_then(|d| self.defs[d as usize].ast.clone()).as_deref().filter(|_| !latex.is_empty()) {
+                if let Some(Ast::Foreign(plot, args)) = item.def.and_then(|d| self.defs[d as usize].ast.clone()).as_deref().filter(|_| !latex.is_empty() && self.space.is_none()) {
                     if matches!(&plot[..], "histogram" | "dotplot" | "boxplot" | "stats") && args.len() <= 2 {
                         if plot != "stats" {
                             item.kind = Kind::Plot;
@@ -615,6 +648,11 @@ impl Graph {
                 }
                 for (part, key) in [("from", "min"), ("to", "max")] {
                     parts.extend(["parametricDomain", "polarDomain", "domain"].iter().filter_map(|d| Some((part, e[d][key].as_str()?))).take(1));
+                }
+                if self.space.is_some() {
+                    for (key, names) in [("parametricDomain3Du", ["uFrom", "uTo"]), ("parametricDomain3Dv", ["vFrom", "vTo"]), ("parametricDomain3Dphi", ["vFrom", "vTo"]), ("parametricDomain3Dr", ["uFrom", "uTo"])] {
+                        parts.extend(names.into_iter().zip(["min", "max"]).filter_map(|(n, end)| Some((n, e[key][end].as_str()?))));
+                    }
                 }
                 parts.extend(FORMULA_PARTS.iter().filter_map(|&p| Some((p, e[p].as_str()?))));
             }
@@ -649,6 +687,7 @@ impl Graph {
             return Ok(ast);
         }
         let place = self.writing.clone();
+        let wide = if self.names.space { 5.0 } else { 10.0 };
         let mut read = |key: &str, wanted: bool, or: f64| -> Result<Option<Ast>, Error> {
             if !wanted {
                 return Ok(None);
@@ -666,7 +705,7 @@ impl Graph {
             }
         };
         // (with a limit nobody can read the number is what is written)
-        let (Ok(least), Ok(most), Ok(step)) = (read("min", s["hardMin"] == true, -10.0), read("max", s["hardMax"] == true, 10.0), read("step", s["step"].as_str().is_some_and(|x| !x.trim().is_empty()), 0.0)) else { return Ok(ast) };
+        let (Ok(least), Ok(most), Ok(step)) = (read("min", s["hardMin"] == true, -wide), read("max", s["hardMax"] == true, wide), read("step", s["step"].as_str().is_some_and(|x| !x.trim().is_empty()), 0.0)) else { return Ok(ast) };
         if least.is_none() && most.is_none() && step.is_none() {
             return Ok(ast);
         }

@@ -272,7 +272,7 @@ fn is_pair(ty: Ty) -> bool {
 }
 
 /// which nodes hang on something that moves: parameters, the element if `ix`, and the variables of `for` if `each`
-fn moving(code: &Code, params: &[bool], ix: bool, each: bool) -> Vec<bool> {
+pub(crate) fn moving(code: &Code, params: &[bool], ix: bool, each: bool) -> Vec<bool> {
     let mut of: HashMap<u32, Id> = HashMap::new();
     for n in &code.nodes {
         match n {

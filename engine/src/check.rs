@@ -515,6 +515,17 @@ impl Graph {
         if latex.trim().is_empty() {
             return Says::default();
         }
+        if self.space.is_some() {
+            let word = latex.split('{').nth(1).filter(|_| latex.trim_start().starts_with("\\operatorname{")).and_then(|w| w.split('}').next()).unwrap_or("");
+            if matches!(word, "histogram" | "dotplot" | "boxplot" | "stats") && latex.trim_end().ends_with(')') {
+                return Says { error: Some(format!("This calculator does not support the '{word}' function.")), ..Says::default() };
+            }
+        }
+        if let Some(v) = self.space.as_ref().and_then(|s| s.verdicts.get(&i)).filter(|v| v.sure).cloned() {
+            let error = self.solid_parts(i).into_iter().flatten().find_map(|n| { let p = self.defs[n as usize].params.clone().unwrap(); self.instance(n, &p, &vec![Ty::Num; p.len()], &[]).err() });
+            let offers = v.missing.iter().map(|&n| self.names.list[n as usize].clone()).filter(|n| !n.starts_with('\\') || n.contains('_') || crate::parse::is_letter(n) || OFFERED.contains(&&n[1..])).collect();
+            return Says { error: v.error.or(error.map(|e| e.text)), offers, ..Says::default() };
+        }
         if let Some(start) = split_start(&latex).filter(|_| self.names.head(&latex).is_none()) {
             if self.is_start(&start) {
                 return Says { error: self.judge_start(&start), ..Says::default() };
@@ -528,6 +539,10 @@ impl Graph {
             return Says { error: self.kind_of(d).err().map(|e| e.text), ..Says::default() };
         }
         let label = format!("item {}", self.items[i].id);
+        if let Some(parts) = self.solid_parts(i) {
+            let error = parts.into_iter().find_map(|n| { let p = self.defs[n as usize].params.clone().unwrap(); self.instance(n, &p, &vec![Ty::Num; p.len()], &[]).err() });
+            return Says { error: error.map(|e| e.text), ..Says::default() };
+        }
         if crate::parse::split_curve(&latex).is_some_and(|c| c.1.len() > 1) {
             return Says::default();
         }
@@ -817,7 +832,7 @@ impl Graph {
             _ => {}
         }
         let ty = self.kind_with(label, a, &[], &f.all).map_err(|e| text_of(&e))?;
-        if name.is_none() && written_in_space(a) {
+        if name.is_none() && written_in_space(a) && !self.names.space {
             return Err(NO_SPACE.into());
         }
         let lengths = f.all.iter().copied().find(|&n| self.length_hangs_on(a, n));
@@ -853,7 +868,7 @@ impl Graph {
                 _ if f.only(&[x, y]) => Err("Try adding an equals sign to turn this into an equation.".into()),
                 _ => Err(self.define(&f.others(&[]))),
             },
-            Ty::Thing(Thing::Space) | Ty::Things(Thing::Space) if name.is_none() => Err(NO_SPACE.into()),
+            Ty::Thing(Thing::Space) | Ty::Things(Thing::Space) if name.is_none() && !self.names.space => Err(NO_SPACE.into()),
             Ty::Thing(_) | Ty::Things(_) => Ok(()),
             Ty::Point | Ty::Points if f.only(&[f.t]) => Ok(()),
             Ty::Point | Ty::Points if name.is_some() => Ok(()),
