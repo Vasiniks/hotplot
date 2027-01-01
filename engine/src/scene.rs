@@ -1207,7 +1207,7 @@ impl Scene {
                 let to = card.heads.1;
                 let fast = to[0].abs().max(to[1].abs());
                 // (and more on all sides of what takes long; after a zoom that is only more to wait for)
-                card.more = if self.work[1] < programs.budget() * 4.0 { MORE } else if fast > 1.0 { MORE * 1.75 } else { MORE * 0.25 };
+                card.more = if self.work[1] < programs.budget() * 4.0 { MORE } else if fast > 1.0 { MORE * if programs.slow() { 1.0 } else { 1.75 } } else { MORE * 0.25 };
                 let ahead = if card.loose && fast > 1.0 { to.map(|t| (t / fast * card.more * 0.45).round()) } else { [0.0; 2] };
                 Part::new([away[0] + ahead[0], away[1] + ahead[1]], g.size, if card.loose { card.more as i32 } else { 0 })
             }

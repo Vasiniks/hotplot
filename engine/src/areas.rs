@@ -79,15 +79,16 @@ pub struct Program {
     shares: bool,
     /// it counts with numbers of two parts (twofold.rs)
     pub fine: bool,
-    /// So many times as long as by its steps the card needs for the borders (as f32): with many of them it looks for their places nearly everywhere.
-    dear: AtomicU32,
+    /// So many times as long as by its steps the card needs for the values and for the borders (as f32), with a program of its own and with the one that
+    /// reads it: some steps are much quicker than thought, and with many borders it looks for their places nearly everywhere.
+    dear: [[AtomicU32; 2]; 2],
 }
 impl Program {
     pub fn ready(&self) -> Option<bool> {
         self.made.get().map(|p| p.is_some())
     }
-    fn dear(&self) -> f64 {
-        f32::from_bits(self.dear.load(Ordering::Relaxed)) as f64
+    fn dear(&self, read: bool, step: usize) -> f64 {
+        f32::from_bits(self.dear[read as usize][step].load(Ordering::Relaxed)) as f64
     }
     /// it isn't there yet, but another program can read the formula
     pub fn is_read(&self) -> bool {
@@ -115,6 +116,8 @@ pub struct Programs {
     budget: [AtomicU64; 2],
     /// steps in a millisecond, as it was lately
     speed: [AtomicU64; 2],
+    /// ... as far as the other kind says
+    guessed: [std::sync::atomic::AtomicBool; 2],
     /// it was seen at work
     pub known_by_now: std::sync::atomic::AtomicBool,
     /// which of them is at work
@@ -155,7 +158,7 @@ impl Programs {
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&groups)], immediate_size: 0 });
-        Arc::new(Programs { device: device.clone(), format, finer, samples, budget: [(); 2].map(|_| BUDGET[0].into()), speed: [(); 2].map(|_| SPEED.into()), known_by_now: false.into(), reading: false.into(), groups, layout, common: OnceLock::new(), reader: OnceLock::new(), reader2: OnceLock::new(), begun2: false.into(), none: OnceLock::new(), begun: false.into(), hurry: false.into(), known: Mutex::default() })
+        Arc::new(Programs { device: device.clone(), format, finer, samples, budget: [(); 2].map(|_| BUDGET[0].into()), speed: [(); 2].map(|_| SPEED.into()), guessed: Default::default(), known_by_now: false.into(), reading: false.into(), groups, layout, common: OnceLock::new(), reader: OnceLock::new(), reader2: OnceLock::new(), begun2: false.into(), none: OnceLock::new(), begun: false.into(), hurry: false.into(), known: Mutex::default() })
     }
     fn pipeline(&self, module: &wgpu::ShaderModule, entry: &str, format: wgpu::TextureFormat, over: bool, samples: u32) -> wgpu::RenderPipeline {
         self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -226,7 +229,7 @@ impl Programs {
         if known.len() > 64 {
             known.retain(|_, p| Arc::strong_count(p) > 1);
         }
-        let new = Arc::new(Program { made: OnceLock::new(), steps: if fine { crate::reader::Steps::twofold(flat) } else { crate::reader::Steps::of(flat) }, there: OnceLock::new(), shares, fine, dear: 1f32.to_bits().into() });
+        let new = Arc::new(Program { made: OnceLock::new(), steps: if fine { crate::reader::Steps::twofold(flat) } else { crate::reader::Steps::of(flat) }, there: OnceLock::new(), shares, fine, dear: [(); 2].map(|_| [(); 2].map(|_| 1f32.to_bits().into())) });
         known.insert(value.clone(), new.clone());
         drop(known);
         self.begin(true, true);
@@ -290,6 +293,10 @@ impl Programs {
         // (elsewhere nobody asks how long it took)
         if cfg!(target_arch = "wasm32") && !self.known_by_now.load(Ordering::Relaxed) { b.min(UNKNOWN) } else { b }
     }
+    /// such as the graphics in a processor
+    pub fn slow(&self) -> bool {
+        self.within(1.0) < SLOW
+    }
     /// it had nothing to do for a while: by now it runs slowly, and it takes some pictures until it is as fast as it was
     fn rested(&self) {
         for (b, s) in self.budget.iter().zip(&self.speed) {
@@ -305,13 +312,20 @@ impl Programs {
     fn within(&self, ms: f64) -> u64 {
         (self.speed[self.reading.load(Ordering::Relaxed) as usize].load(Ordering::Relaxed) as f64 * ms) as u64
     }
-    /// The card took so many milliseconds for a picture with so many of them. `borders`: nothing but the borders of this formula.
-    pub fn took(&self, work: f64, ms: f64, read: bool, borders: Option<&Program>) {
+    /// The card took so many milliseconds for a picture with so many of them. `only`: nothing but this step of this formula.
+    pub fn took(&self, work: f64, ms: f64, read: bool, only: Option<(&Program, usize)>) {
         let (budget, speed) = (&self.budget[read as usize], &self.speed[read as usize]);
         self.known_by_now.store(true, Ordering::Relaxed);
-        if let Some(p) = borders.filter(|_| ms > 1.0) {
-            let (was, now) = (p.dear(), p.dear() * ms * speed.load(Ordering::Relaxed) as f64 / work);
-            p.dear.store((if now > was { now } else { was * 0.7 + now * 0.3 }.clamp(1.0, 16.0) as f32).to_bits(), Ordering::Relaxed);
+        // (what it does first counts, whatever it was)
+        if (work > BUDGET[1] as f64 || ms > 5.0) && self.guessed[read as usize].swap(false, Ordering::Relaxed) {
+            speed.store((work / ms.max(1.0)).clamp(1e6, SPEED as f64) as u64, Ordering::Relaxed);
+        }
+        let was = only.map_or(1.0, |(p, step)| p.dear(read, step));
+        let now = was * ms.max(1.0) * speed.load(Ordering::Relaxed) as f64 / work;
+        // (values that are dearer than all else say that the card is slower; and less than a millisecond says only that it isn't more)
+        if let Some((p, step)) = only.filter(|o| (ms > 1.0 || now < was) && (o.1 == 1 || now <= 1.0)) {
+            let least = if step == 0 { 1.0 / 32.0 } else { 1.0 };
+            p.dear[read as usize][step].store((if now > was { now } else { was * 0.4 + now * 0.6 }.clamp(least, 16.0) as f32).to_bits(), Ordering::Relaxed);
         } else if work > (SPEED as f64 / 4.0).min(speed.load(Ordering::Relaxed) as f64 * 2.0) && ms > 0.05 || work > BUDGET[1] as f64 && ms > 5.0 {
             // (slower counts at once)
             let (was, now) = (speed.load(Ordering::Relaxed) as f64, (work / ms).min(BUDGET[2] as f64));
@@ -322,6 +336,7 @@ impl Programs {
             let (other, its) = (&self.speed[!read as usize], &self.budget[!read as usize]);
             if now < other.load(Ordering::Relaxed) as f64 && other.load(Ordering::Relaxed) == SPEED {
                 other.store(now.max(1e6) as u64, Ordering::Relaxed);
+                self.guessed[!read as usize].store(true, Ordering::Relaxed);
                 its.fetch_min(((now * 3.0) as u64).max(BUDGET[1]), Ordering::Relaxed);
             }
         }
@@ -654,6 +669,8 @@ struct Work {
     to: Image,
     layer: usize,
     step: usize,
+    /// which one was done last
+    was: usize,
     band: [i32; 2],
     marks: Option<Marks>,
     /// values at the corners and whose they are, and links on the way
@@ -663,7 +680,7 @@ struct Work {
 }
 impl Work {
     fn new(to: Image) -> Work {
-        Work { to, layer: 0, step: 0, band: [0, 0], marks: None, values: None, of: None, between: None }
+        Work { to, layer: 0, step: 0, was: 0, band: [0, 0], marks: None, values: None, of: None, between: None }
     }
     fn left(&self, scale: f32) -> f64 {
         self.to.areas[self.layer..].iter().map(|a| a.cost(scale as f64)).sum()
@@ -700,8 +717,8 @@ pub struct Slots {
     plays: Option<web_time::Instant>,
     /// steps of formulas in the last picture
     pub did: f64,
-    /// ... if they were all for the borders of one formula
-    pub borders: Option<Arc<Program>>,
+    /// ... if they were all for the values or all for the borders of one formula
+    pub only: Option<(Arc<Program>, usize)>,
     behind: bool,
     /// when there was something to do for the last time
     worked: Option<web_time::Instant>,
@@ -872,7 +889,7 @@ fn pass(e: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, group: &w
 impl Slots {
     pub fn new(programs: Arc<Programs>) -> Slots {
         let desk = Desk { programs: programs.clone(), uniforms: None, used: 0, new: Default::default(), numbers: vec![], fed: vec![], nothing: None, sheets: vec![] };
-        Slots { programs, at_once: true, full: false, plays: None, did: 0.0, borders: None, behind: false, worked: None, moved: None, slots: HashMap::new(), stacks: vec![], desk, coarse: None }
+        Slots { programs, at_once: true, full: false, plays: None, did: 0.0, only: None, behind: false, worked: None, moved: None, slots: HashMap::new(), stacks: vec![], desk, coarse: None }
     }
     pub fn plays(&self) -> bool {
         self.plays.is_some_and(|p| p.elapsed().as_secs_f64() * 1e3 < AT_REST[1])
@@ -885,7 +902,7 @@ impl Slots {
     /// screen; `seen`: how large it is there.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare(&mut self, queue: &wgpu::Queue, e: &mut wgpu::CommandEncoder, runs: &[Vec<Arc<Area>>], scale: f32, inverted: bool, left: f32, seen: [f32; 2]) {
-        (self.did, self.borders, self.behind) = (0.0, None, false);
+        (self.did, self.only, self.behind) = (0.0, None, false);
         let programs = self.programs.clone();
         let mut old = std::mem::take(&mut self.stacks);
         let Some(Some(common)) = programs.common.get() else { return };
@@ -979,9 +996,10 @@ impl Slots {
                         Work::new(Image { areas: run.clone(), scale, inverted, lead, size, view })
                     });
                     while budget > 0.0 && work.layer < work.to.areas.len() && (self.at_once || begun.elapsed().as_secs_f64() * 1e3 < ORDERS && self.desk.new.get() < NEW) {
-                        let of = (work.step == 1 && work.marks.is_some()).then(|| work.to.areas[work.layer].program.clone());
-                        self.borders = if self.did == 0.0 { of } else { self.borders.take().filter(|b| of.is_some_and(|o| Arc::ptr_eq(b, &o))) };
+                        let of = work.to.areas[work.layer].program.clone();
                         let did = Slots::further(&mut self.desk, Some(&mut self.slots), common, queue, e, work, budget.max(programs.budget()), self.at_once);
+                        let same = |o: &(Arc<Program>, usize)| Arc::ptr_eq(&o.0, &of) && o.1 == work.was;
+                        self.only = if self.did == 0.0 { Some((of.clone(), work.was)) } else { self.only.take().filter(same) }.filter(|o| o.1 < 2);
                         self.did += did;
                         budget -= did;
                     }
@@ -1066,7 +1084,7 @@ impl Slots {
         };
         let (scale, inverted, places) = (w.to.scale, w.to.inverted, a.places());
         let mut costs = a.costs(scale as f64);
-        costs[1] *= a.program.dear();
+        [0, 1].into_iter().for_each(|k| costs[k] *= a.program.dear(a.read.is_some(), k));
         if w.marks.is_none() {
             let slot = slots.as_mut().and_then(|s| s.remove(&a.id));
             let fits = |s: &Slot| s.area.cells == a.cells && s.marks.links.is_some() == a.dashed();
@@ -1079,6 +1097,7 @@ impl Slots {
             }
         }
         let marks = w.marks.as_ref().unwrap();
+        w.was = w.step;
         if w.step < 2 {
             if w.values.as_ref().is_none_or(|v| v.0 != a.cells) {
                 w.values = Some((a.cells, desk.target(a.cells, CELLS)));
@@ -1648,7 +1667,7 @@ mod tests {
             // (as another program, or it would be the picture that is there)
             let read: Vec<std::sync::Arc<super::Area>> = sheet.areas.iter().map(|a| {
                 let steps = a.program.steps.as_ref().map(|s| crate::reader::Steps { all: s.all.clone(), shares: false });
-                let program = std::sync::Arc::new(super::Program { made: Default::default(), steps, there: Default::default(), shares: false, fine: true, dear: 1f32.to_bits().into() });
+                let program = std::sync::Arc::new(super::Program { made: Default::default(), steps, there: Default::default(), shares: false, fine: true, dear: [(); 2].map(|_| [(); 2].map(|_| 1f32.to_bits().into())) });
                 std::sync::Arc::new(super::Area { id: !a.id, read: program.is_read().then_some(super::Read { own: [1.0, 0.0], shares: false, guessed: false }), program, ..(**a).clone() })
             }).collect();
             assert!(read[0].read.is_some(), "{latex}: it can't be read");
