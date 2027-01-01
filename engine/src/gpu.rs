@@ -137,7 +137,7 @@ impl Clock {
 impl Gpu {
     /// draws the pictures of see-through lines that are new
     fn cover(&mut self, e: &mut wgpu::CommandEncoder, all: &[Cover]) {
-        self.covers.truncate(all.len());
+        self.covers.drain(all.len().min(self.covers.len())..).for_each(|c| c.view.texture().destroy());
         for (i, c) in all.iter().enumerate() {
             if self.covers.get(i).is_some_and(|o| o.of == *c) {
                 continue;
@@ -160,7 +160,7 @@ impl Gpu {
                 self.queue.write_buffer(&screen.0, 0, bytemuck::cast_slice(&[c.size[0] as f32, c.size[1] as f32, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0]));
                 let rooms = (room(&self.device, 1 << 16, wgpu::BufferUsages::VERTEX), room(&self.device, 1 << 14, wgpu::BufferUsages::INDEX));
                 let new = Covered { of: Cover::default(), view, group, screen, rooms };
-                if i < self.covers.len() { self.covers[i] = new } else { self.covers.push(new) }
+                if i < self.covers.len() { std::mem::replace(&mut self.covers[i], new).view.texture().destroy() } else { self.covers.push(new) }
             }
             let most = self.device.limits().max_buffer_size.min(LARGEST);
             let fits = size_of_val(&c.vertices[..]) as u64 <= most && size_of_val(&c.indices[..]) as u64 <= most;
@@ -469,7 +469,8 @@ impl Gpu {
                 view_formats: &[],
             texture_binding_view_dimension: None,
             });
-            self.smooth = Some((width, height, t.create_view(&Default::default())));
+            // (a browser gives the room of an old one back much later otherwise)
+            if let Some(old) = self.smooth.replace((width, height, t.create_view(&Default::default()))) { old.2.texture().destroy() }
         }
         #[cfg(target_arch = "wasm32")]
         if let Some(ms) = self.asked.as_ref().and_then(|a| a.0.get().copied()) {

@@ -789,7 +789,10 @@ impl Desk {
         let mut waiting = 0.0;
         self.sheets.retain(|k| {
             if k.free { waiting += places(k) }
-            !k.free || k.idle < PATIENT && waiting <= most
+            let kept = !k.free || k.idle < PATIENT && waiting <= most;
+            // (a browser would only give its room back when it clears up, seconds later: the card was full by then)
+            if !kept { k.view.texture().destroy() }
+            kept
         });
         self.fed.clear();
         if self.nothing.is_none() {

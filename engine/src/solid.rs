@@ -469,7 +469,9 @@ impl Solids {
             }).create_view(&Default::default());
             let flat = new(1, self.format, wgpu::TextureUsages::TEXTURE_BINDING);
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.pictures, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&flat) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.how) }] });
-            self.canvas = Some(([width, height], new(self.samples, self.format, wgpu::TextureUsages::empty()), new(self.samples, DEPTH, wgpu::TextureUsages::empty()), group, flat));
+            let new = ([width, height], new(self.samples, self.format, wgpu::TextureUsages::empty()), new(self.samples, DEPTH, wgpu::TextureUsages::empty()), group, flat);
+            // (a browser gives the room of old ones back much later otherwise)
+            if let Some(old) = self.canvas.replace(new) { [old.1, old.2, old.4].iter().for_each(|v| v.texture().destroy()) }
         }
         let pages: Vec<Page> = s.papers.iter().flat_map(|p| p.pages.iter().copied()).collect();
         let corners = (!pages.is_empty()).then(|| Card { device, queue, spare: &mut self.spare }.buffer(bytemuck::cast_slice(&pages), wgpu::BufferUsages::VERTEX));
