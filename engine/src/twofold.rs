@@ -16,6 +16,9 @@ const LONGEST: usize = 700;
 /// the functions' own text
 pub const TEXT: &str = include_str!("twofold.wgsl");
 
+/// without what only areas in the plane need; `beyond` is something else behind solid.wgsl
+pub fn functions() -> String { TEXT.split("fn own(").next().unwrap().replace("beyond(", "beyond_all(") }
+
 /// a number as two parts
 pub fn parts(x: f64) -> [f32; 2] {
     let h = x as f32;
@@ -51,7 +54,7 @@ fn literal(x: f64) -> String {
 
 /// None: it is too long, or something in it has no counterpart
 pub fn source(f: &Flat) -> Option<Source> {
-    let row = f.leaves();
+    let row = if f.outs.len() == 3 { None } else { f.leaves() };
     let row = row.as_ref();
     let roll = Rolled::of(f, row);
     let roll = roll.as_ref();
@@ -194,6 +197,7 @@ pub fn source(f: &Flat) -> Option<Source> {
     let out = match f.outs[..] {
         [a] if !is_test(a) => format!("v{a}.x"),
         [a, b] => format!("select(nan(), v{a}.x, v{b}.x == 0.0)"),
+        [a, b, c] => { let _ = writeln!(s, "three_now = vec3f(v{a}.x, v{b}.x, v{c}.x);"); format!("v{a}.x") }
         _ => return None,
     };
     let mut head = String::new();

@@ -5,8 +5,15 @@ struct Area {
     // the third variable
     element: f32,
     odd: vec4f,
+    // only for numbers of two parts: x: where the second parts begin; line.w: nothing, which a compiler can't know
+    fill: vec4f,
+    line: vec4f,
 }
 var<private> area: Area;
+// where the pixel is in the box: with all its bits, also where the numbers beside the axes have too few
+var<private> here_now: vec3f;
+// the three parts of the colour, if they are worked out together
+var<private> three_now: vec3f;
 @group(1) @binding(0) var numbers: texture_2d<f32>;
 fn number(k: i32) -> f32 {
     return textureLoad(numbers, vec2i(k & 1023, k >> 10u), 0).x;
@@ -118,6 +125,7 @@ fn from_ok_hue(c: vec3f) -> vec3f {
 fn tinted(c: Corner) -> @location(0) vec4f {
     let turns = turning(c);
     area.odd = eye.odd;
+    here_now = c.here;
     let v0 = colour(c.spot.x, c.spot.y, c.spot.z);
     // what has no colour isn't there
     if (beyond(c) || undefined(v0.x) || undefined(v0.y) || undefined(v0.z)) {

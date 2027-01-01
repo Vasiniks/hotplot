@@ -794,7 +794,7 @@ mod tests {
         // and whether they are tried (some are too deep, which is found out then)
         let cases = [("f((t/40,0.3),20)\\operatorname{for}t=A", true), ("f((t/40,a/9),30).x\\operatorname{for}t=A,a=[1...9]", true), ("(a/40,b/9,f((a/40,b/9),12).x)\\operatorname{for}a=A,b=[1...9]", true), ("g(A,7)", true), ("g(t/7,t)\\operatorname{for}t=A", true),
             ("h(0,0,t/30-1,0.2,50)\\operatorname{for}t=A", true), ("h(0,0,t/30-1,0.2,700)\\operatorname{for}t=A", true), ("F(A/4)", false), ("w(A)", true), ("w(200-A)", true), ("w(A+500)", true), ("a+f((a/50,0.1),50).y\\operatorname{for}a=A", true)];
-        // (`step`: a browser has room for 150 calls, and then some)
+        // (`step`: as in a browser. There the same calls take less of the stack than here: 1200 inside each other are no trouble, INSIDE left out)
         let with = move |one: bool, step: usize| cases.map(|(case, goes)| {
             ONE_BY_ONE.set(one);
             WENT.set(0);
@@ -811,7 +811,7 @@ mod tests {
             (case, v)
         });
         let on = |room: usize, one: bool, step: usize| std::thread::Builder::new().stack_size(room).spawn(move || with(one, step)).unwrap().join().unwrap();
-        for (a, b) in [(on(1 << 26, true, 10_000), on(1 << 26, false, 10_000)), (on(1 << 20, true, 150), on(1 << 20, false, 150))] {
+        for (a, b) in [(on(1 << 26, true, 10_000), on(1 << 26, false, 10_000)), (on(1 << 21, true, 150), on(1 << 21, false, 150))] {
             for ((case, a), (_, b)) in a.iter().zip(&b) {
                 assert_eq!(a.len(), b.len(), "{case}");
                 for (i, (a, b)) in a.iter().zip(b).enumerate() {

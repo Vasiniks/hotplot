@@ -459,7 +459,14 @@ impl Walk<'_> {
     fn un(&mut self, op: Un, a: Ref) -> R<Ref> {
         self.op(Op::Un(op, a))
     }
+    /// What doesn't hang on the place is worked out here: a point may count its rounds in one of its parts, and by that number an element is taken, or
+    /// the last round known.
     fn bin(&mut self, op: Bin, a: Ref, b: Ref) -> R<Ref> {
+        if let (true, Some(x), Some(y)) = (matches!(op, Bin::Add | Bin::Sub | Bin::Mul | Bin::Div | Bin::Mod), self.constant(a), self.constant(b)) {
+            let v = crate::run::bin(op, float(x), float(y)).v();
+            let fixed = [a, b].iter().all(|r| matches!(self.out.ops[*r as usize], Op::Const(_)));
+            return if fixed { self.number(v) } else { self.fact(v) };
+        }
         self.op(Op::Bin(op, a, b))
     }
     /// what a step gives, if that doesn't hang on the place
@@ -752,8 +759,12 @@ impl Walk<'_> {
                     V::Known(k) => Ix::Known(Rc::new(k.of.iter().map(|v| { let x = (v.num().v()).floor(); if (1.0..1e9).contains(&x) { x as usize - 1 } else { usize::MAX } }).collect()), k.level, k.within),
                     v => {
                         let (i, one) = (self.one(v)?, self.number(1.0)?);
-                        let i = self.un(Un::Floor, i)?;
-                        Ix::Moving(self.bin(Bin::Sub, i, one)?, None)
+                        if let Some(x) = self.constant(i).map(f64::floor) {
+                            Ix::Known(Rc::new(vec![if (1.0..1e9).contains(&x) { x as usize - 1 } else { usize::MAX }]), 0, 0)
+                        } else {
+                            let i = self.un(Un::Floor, i)?;
+                            Ix::Moving(self.bin(Bin::Sub, i, one)?, None)
+                        }
                     }
                 };
                 self.element(&l, &ix)?
@@ -1029,6 +1040,9 @@ impl Walk<'_> {
                     return Ok(together(self, a, b, &|a, b| compare(*op, a, b)));
                 }
                 let (a, b) = (self.one(&a)?, self.one(&b)?);
+                if let (Some(a), Some(b)) = (self.constant(a), self.constant(b)) {
+                    return Ok(V::Known(Known { of: Rc::new(vec![Val::Num(num::int(compare(*op, a, b) as usize))]), level: 0, within: 0, literal: false }));
+                }
                 V::Test(self.op(Op::Test(*op, a, b))?)
             }
             Node::And(a, b) | Node::Or(a, b) => {
@@ -1523,6 +1537,20 @@ impl Flat {
             new[i] = ops.len() as Ref - 1;
         }
         Some(Flat { ops, outs: vec![new[value as usize]], given: self.given.clone(), rows: self.rows.clone(), tables: self.tables.clone(), ..Flat::default() })
+    }
+    /// Steps that come to the same are one. Numbers of the formula count as the same if they are now: each place that reads one has its own, also where
+    /// it is the same formula again, as in the three parts of a colour. (Not with loops: they are left as they are.)
+    pub fn merged(&self) -> Flat {
+        if !self.loops.is_empty() || !self.areas.is_empty() { return self.clone() }
+        let (mut ops, mut to, mut seen, mut numbers) = (vec![], Vec::with_capacity(self.ops.len()), HashMap::new(), HashMap::new());
+        for op in &self.ops {
+            let op = match op.renamed(|r| to[r as usize]) {
+                Op::Given(k) => Op::Given(*numbers.entry(self.given[k as usize].to_bits()).or_insert(k)),
+                op => op,
+            };
+            to.push(*seen.entry(op).or_insert_with(|| { ops.push(op); ops.len() as Ref - 1 }));
+        }
+        Flat { ops, outs: self.outs.iter().map(|o| to[*o as usize]).collect(), ..self.clone() }
     }
     /// only what some of the values need
     pub fn only(&self, outs: &[usize]) -> Flat {

@@ -127,11 +127,16 @@ struct Painted {
     sheet: Option<Arc<Tinted>>,
     ball: Option<Arc<Tinted>>,
     group: wgpu::BindGroup,
+    /// with numbers of two parts: drawn as soon as its program is there
+    fine: Option<Box<Painted>>,
 }
 impl Painted {
     /// its program, or the one without it; None: it isn't there yet
     fn program<'a>(own: &'a Option<Arc<Tinted>>, plain: &'a wgpu::RenderPipeline) -> Option<(&'a wgpu::RenderPipeline, bool)> {
         match own.as_ref()?.get()? { Some(p) => Some((p, true)), None => Some((plain, false)) }
+    }
+    fn best(&self) -> &Painted {
+        self.fine.as_deref().filter(|f| f.sheet.as_ref().is_some_and(|s| matches!(s.get(), Some(Some(_))))).unwrap_or(self)
     }
 }
 /// a ball that is larger than this (in halves of the box) is made of more triangles
@@ -288,10 +293,15 @@ impl Solids {
             return t.clone();
         }
         let formula = include_str!("formula.wgsl").split("fn state(").next().unwrap();
-        let text = format!("{}\n{formula}\n{}\n{}", include_str!("solid.wgsl"), include_str!("tint.wgsl"), p.text);
+        let twofold = if p.text.contains("fn fine_0(") { crate::twofold::functions() } else { String::new() };
+        let text = format!("{}\n{formula}\n{twofold}\n{}\n{}", include_str!("solid.wgsl"), include_str!("tint.wgsl"), p.text);
         let (groups, format, samples, own, card) = ([self.first.clone(), self.numbers.clone()], self.format, self.samples, p.own, device.clone());
         let work = move || {
             let m = card.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(text.clone().into()) });
+            #[cfg(not(target_arch = "wasm32"))]
+            if std::env::var_os("HOTPLOT_CARD").is_some() {
+                for said in pollster::block_on(m.get_compilation_info()).messages { crate::tell(&format!("{}: {:?}", said.message, said.location.map(|l| text.lines().nth(l.line_number as usize - 1).unwrap_or("").to_string()))) }
+            }
             let place = card.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&groups[0]), Some(&groups[1])], immediate_size: 0 });
             let named = [layout::<Corner>(&CORNER, false), layout::<V>(&SPOT, false)];
             if ball {
@@ -327,6 +337,10 @@ impl Solids {
         }
         new
     }
+    #[cfg(test)]
+    pub fn all_taken(&self) -> bool {
+        self.tinted.values().all(|t| t.get().is_none_or(|t| t.is_some()))
+    }
     /// a program is still being made
     pub fn waits(&self) -> bool {
         !self.waits.is_empty()
@@ -340,6 +354,7 @@ impl Solids {
     fn painted(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, p: &Paint, [sheet, ball]: [bool; 2]) -> Option<Painted> {
         let high = p.numbers.len().div_ceil(1024).max(1);
         if high > device.limits().max_texture_dimension_2d as usize { return None }
+        let any_ball = ball;
         let [sheet, ball] = [(sheet, false), (ball, true)].map(|(any, ball)| any.then(|| self.tinted(device, p, ball)));
         let mut all = p.numbers.clone();
         all.resize(high * 1024, 0.0);
@@ -348,7 +363,8 @@ impl Solids {
             format: wgpu::TextureFormat::R32Float, usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[], texture_binding_view_dimension: None,
         }, wgpu::util::TextureDataOrder::LayerMajor, bytemuck::cast_slice(&all));
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.numbers, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&texture.create_view(&Default::default())) }] });
-        Some(Painted { sheet, ball, group })
+        let fine = p.fine.as_ref().filter(|_| !any_ball && sheet.is_some()).and_then(|f| self.painted(device, queue, f, [true, false])).map(Box::new);
+        Some(Painted { sheet, ball, group, fine })
     }
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, samples: u32) -> Solids {
         let m = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(include_str!("solid.wgsl").into()) });
@@ -452,9 +468,10 @@ impl Solids {
         let all = || s.bodies.iter().filter_map(|b| self.bodies.get(&b.0));
         for b in all() {
             let Some(m) = &b.sheet else { continue };
-            let Some((program, own)) = b.paint.as_ref().map_or(Some((&self.sheet, false)), |p| Painted::program(&p.sheet, &self.sheet)) else { continue };
+            let paint = b.paint.as_ref().map(Painted::best);
+            let Some((program, own)) = paint.map_or(Some((&self.sheet, false)), |p| Painted::program(&p.sheet, &self.sheet)) else { continue };
             pass.set_pipeline(program);
-            if let Some(p) = b.paint.as_ref().filter(|_| own) { pass.set_bind_group(1, &p.group, &[]) }
+            if let Some(p) = paint.filter(|_| own) { pass.set_bind_group(1, &p.group, &[]) }
             pass.set_vertex_buffer(0, m.corners.slice(..));
             if let (Some(l), true) = (&b.spots, own) { pass.set_vertex_buffer(1, l.slice(..)) }
             pass.set_index_buffer(m.triangles.slice(..), wgpu::IndexFormat::Uint32);

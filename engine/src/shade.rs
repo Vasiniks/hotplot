@@ -82,8 +82,9 @@ pub struct Source {
 /// The functions `common_part` of the place and `own` of what that gives, for a program that knows `number` and `area` (area.wgsl): one after the other
 /// they are the formula. They read numbers that may change (`numbers`), so that they stay the same while a slider moves. None: something in it has
 /// no counterpart on the card.
+/// Three values are the parts of a colour (tint.rs): they go into `three_now`. None of them may end the others' way early.
 pub fn source(f: &Flat) -> Option<Source> {
-    let row = f.leaves();
+    let row = if f.outs.len() == 3 { None } else { f.leaves() };
     let row = row.as_ref();
     // rounds that are the same are written once
     let roll = Rolled::of(f, row);
@@ -256,6 +257,7 @@ pub fn source(f: &Flat) -> Option<Source> {
     let out = match f.outs[..] {
         [a] if !is_test(f, a) => format!("v{a}"),
         [a, b] => format!("select(nan(), v{a}, v{b} == 0.0)"),
+        [a, b, c] => { let _ = writeln!(s, "three_now = vec3f(v{a}, v{b}, v{c});"); format!("v{a}") }
         _ => return None,
     };
     lines.push(s.len());
