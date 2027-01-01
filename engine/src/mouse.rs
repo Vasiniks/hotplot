@@ -231,10 +231,10 @@ impl Hand {
             (self.hover, self.known) = (None, Some(key));
             self.search = (g.options["pointsOfInterest"] != false).then(|| (crate::interest::Search::new(g, i), self.now));
         }
-        // what takes long waits until nothing moves
-        let Some((search, since)) = self.search.as_mut().filter(|s| !g.live || picture && !(self.slow && self.now - s.1 < 0.1)) else { return };
+        // what takes long waits until nothing moves (the next step of a wheel comes within 20 ms, a frame of a slow screen too)
+        let Some((search, since)) = self.search.as_mut().filter(|s| !g.live || picture && !(self.slow && self.now - s.1 < 0.025)) else { return };
         let begun = web_time::Instant::now();
-        if !search.go(g, g.live.then(|| begun + web_time::Duration::from_millis(3))) {
+        if !search.go(g, g.live.then(|| begun + web_time::Duration::from_millis(if self.slow && self.now - *since > 0.05 { 8 } else { 4 }))) {
             self.slow = true;
             return;
         }
