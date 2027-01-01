@@ -1,10 +1,11 @@
 //! A loop over a list, many rounds abreast: each step of the formula is done for some hundred elements before the next one. What a round
 //! gives is the same to the last bit; going through the formula once for all of them is what saves the time. Only formulas made of plain
 //! steps go this way (`goes`), all others one round after the other (run.rs).
-use crate::code::{Bin, Code, Fold, For, Id, Map, Node, Un};
+use crate::code::{Bin, Code, Fold, For, Id, Map, Node, Run, Un};
 use crate::graph::Graph;
 use crate::num::{self, Num, NAN};
-use crate::parse::Cmp;
+use crate::parse::{Big, Cmp};
+use crate::row::Row;
 use crate::run::{bin, place_in, un, Folding};
 use crate::value::{Point, Ty, Val, NO_POINT};
 use std::rc::Rc;
@@ -163,6 +164,8 @@ struct Frame<'a> {
     /// which rounds
     rows: &'a [usize],
     bound: Vec<(u32, Cols)>,
+    /// what the sums around forget after each step
+    steps: Vec<u32>,
 }
 impl Frame<'_> {
     fn known(&self, s: u32) -> Option<Cols> {
@@ -185,8 +188,8 @@ const ROOT: u32 = u32::MAX;
 /// Is this made of plain steps only?
 struct Look<'a> {
     g: &'a Graph,
-    /// what the loop forgets after each round
-    lazy: &'a [u32],
+    /// what the loop forgets after each round, and the sums in it after each step
+    lazy: Vec<u32>,
     /// the lists whose elements may stand here, each with the code it belongs to
     elements: Vec<(u32, u32)>,
     seen: Vec<(u32, Id)>,
@@ -226,6 +229,13 @@ impl Look<'_> {
                 ok
             }
             Node::MakeList(l) => list(c, n) && self.all(&here, l),
+            Node::Big(b) => c.tys[n as usize] == Ty::Num && b.kind != Big::Integral && self.all(&here, &[b.from, b.to]) && {
+                let from = self.lazy.len();
+                if code == ROOT { self.lazy.extend(&b.lazy) }
+                let ok = self.goes(c, code, b.body, deep);
+                self.lazy.truncate(from);
+                ok
+            },
             Node::Call(k, args) => {
                 let of = self.g.codes[*k as usize].clone();
                 (single || list(c, n)) && !of.again && deep < DEEP && args.iter().all(|&a| matches!(c.tys[a as usize], Ty::Num | Ty::Point) || list(c, a))
@@ -250,7 +260,7 @@ impl Graph {
             return None;
         }
         let fits = m.abreast.get().unwrap_or_else(|| {
-            let y = Look { g: self, lazy: &[], elements: m.sources.iter().map(|s| (ROOT, s.0)).collect(), seen: vec![] }.goes(c, ROOT, m.body, 0);
+            let y = Look { g: self, lazy: vec![], elements: m.sources.iter().map(|s| (ROOT, s.0)).collect(), seen: vec![] }.goes(c, ROOT, m.body, 0);
             m.abreast.set(Some(y));
             y
         });
@@ -266,7 +276,7 @@ impl Graph {
             return None;
         }
         let fits = f.abreast.get().unwrap_or_else(|| {
-            let y = Look { g: self, lazy: &f.lazy, elements: vec![], seen: vec![] }.goes(c, ROOT, f.body, 0);
+            let y = Look { g: self, lazy: f.lazy.clone(), elements: vec![], seen: vec![] }.goes(c, ROOT, f.body, 0);
             f.abreast.set(Some(y));
             y
         });
@@ -308,7 +318,7 @@ impl Graph {
         let before = std::mem::take(&mut self.too_long);
         while from < n && !self.too_long {
             rows.truncate(n - from);
-            f(self, &mut Frame { c, around: Some(a), rows: &rows, bound: vec![] });
+            f(self, &mut Frame { c, around: Some(a), rows: &rows, bound: vec![], steps: vec![] });
             from += ABREAST;
             rows.iter_mut().for_each(|r| *r += ABREAST);
         }
@@ -316,6 +326,51 @@ impl Graph {
             a.fits.set(Some(false));
         }
         !std::mem::replace(&mut self.too_long, before)
+    }
+
+    /// the body of a sum or an integral for these values of its variable
+    pub fn run_abreast(&mut self, c: &Code, b: &Run, at: Vec<Num>) -> Option<Vec<Num>> {
+        let fits = !one_by_one() && b.abreast.get().unwrap_or_else(|| {
+            let y = Look { g: self, lazy: b.lazy.clone(), elements: vec![], seen: vec![] }.goes(c, ROOT, b.body, 0);
+            b.abreast.set(Some(y));
+            y
+        });
+        let n = at.len();
+        let a = fits.then(|| Around { lists: vec![(b.slot, Val::Nums(Row::new(at)), 1)], fits: &b.abreast, lazy: &b.lazy, map: false })?;
+        self.numbers_abreast(c, &a, n, b.body)
+    }
+    /// a sum or a product in each round: all of them have as many steps
+    fn sum_abreast(&mut self, f: &mut Frame, b: &Run) -> Col {
+        let (Col::One(from), Col::One(to)) = (self.col(f, b.from), self.col(f, b.to)) else {
+            self.too_long = true;
+            return Col::One(NAN);
+        };
+        let (from, to) = (from.v(), to.v());
+        if !from.is_finite() || !to.is_finite() {
+            // (what is wrong is said one by one)
+            self.too_long = true;
+            return Col::One(NAN);
+        }
+        let (from, to) = ((from + 0.5).floor(), (to + 0.5).floor());
+        let count = if to < from { 0 } else { (to - from) as u64 + 1 };
+        let op = if b.kind == Big::Product { Bin::Mul } else { Bin::Add };
+        let plain = self.plain;
+        self.plain = plain || !b.still;
+        let (bound, steps) = (f.bound.len(), f.steps.len());
+        f.bound.push((b.slot, Cols::Still(Val::None)));
+        f.steps.extend(&b.lazy);
+        let mut y = Col::One(if op == Bin::Mul { num::ONE } else { num::ZERO });
+        for i in 0..if b.still { count.min(1) } else { count } {
+            f.bound[bound].1 = Cols::Num(Col::One(num::float(from + i as f64).plain()));
+            let x = self.col(f, b.body);
+            y = if b.still { x.bin(if op == Bin::Mul { Bin::Pow } else { Bin::Mul }, Col::One(num::float(count as f64))) } else { y.bin(op, x) };
+            f.bound.retain(|k| !b.lazy.contains(&k.0));
+            if self.too_long { break }
+        }
+        f.bound.retain(|k| k.0 != b.slot);
+        f.steps.truncate(steps);
+        self.plain = plain;
+        if plain { y.plain() } else { y.each(Num::settled) }
     }
 
     fn slot_abreast(&mut self, f: &Frame, s: u32) -> Cols {
@@ -331,7 +386,7 @@ impl Graph {
         if let Some(v) = f.known(s) {
             return v;
         }
-        if f.around.is_some_and(|a| !a.lazy.contains(&s)) {
+        if f.around.is_some_and(|a| !a.lazy.contains(&s)) && !f.steps.contains(&s) {
             let k = self.lazy(f.c, s, x);
             return Cols::of(self.slots[k].clone());
         }
@@ -386,7 +441,7 @@ impl Graph {
     fn call_abreast(&mut self, f: &mut Frame, code: u32, args: &[Id]) -> Cols {
         let bound = args.iter().enumerate().map(|(i, &a)| (i as u32, self.cols(f, a))).collect();
         let code = self.codes[code as usize].clone();
-        self.cols(&mut Frame { c: &code, around: None, rows: f.rows, bound }, code.root)
+        self.cols(&mut Frame { c: &code, around: None, rows: f.rows, bound, steps: vec![] }, code.root)
     }
     /// One of two ways for each round. Where few go a way that takes some steps, only they go it.
     fn either(&mut self, f: &mut Frame, q: Id, ways: [Id; 2]) -> (Option<Cond>, [Option<Cols>; 2]) {
@@ -408,7 +463,7 @@ impl Graph {
                 let at: Vec<usize> = (0..v.len()).filter(|&i| v[i] == (k == 0)).collect();
                 let rows: Vec<usize> = at.iter().map(|&i| f.rows[i]).collect();
                 let bound = f.bound.iter().map(|(s, b)| (*s, b.picked(&at))).collect();
-                let few = self.cols(&mut Frame { c: f.c, around: f.around, rows: &rows, bound }, way);
+                let few = self.cols(&mut Frame { c: f.c, around: f.around, rows: &rows, bound, steps: f.steps.clone() }, way);
                 // back to their places
                 let wide = |c: &Col| {
                     let mut y = vec![NAN; v.len()];
@@ -483,6 +538,7 @@ impl Graph {
             }
             Node::Length(l) => Col::One(num::int(self.cols(f, *l).len())),
             Node::Fold(k, l) => self.fold_abreast(f, *k, *l),
+            Node::Big(b) => self.sum_abreast(f, b),
             Node::Call(code, args) => self.call_abreast(f, *code, args).num(),
             _ => Col::One(NAN),
         }
@@ -613,6 +669,14 @@ fn one_by_one() -> bool { false }
 thread_local! { static ONE_BY_ONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; static WENT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 #[cfg(test)]
 fn one_by_one() -> bool { ONE_BY_ONE.get() }
+/// as it was before loops went abreast
+#[cfg(test)]
+pub fn slowly<T>(f: impl FnOnce() -> T) -> T {
+    ONE_BY_ONE.set(true);
+    let y = f();
+    ONE_BY_ONE.set(false);
+    y
+}
 
 #[cfg(test)]
 mod tests {
@@ -655,7 +719,9 @@ mod tests {
     #[test]
     fn abreast_is_the_same_as_one_by_one() {
         let mut not = vec![];
-        for l in ["A+B", "A\\cdot b-C/B", "\\left|B\\right|^{0.5}", "B^{2}+A^{3}-C^{2}", "\\operatorname{mod}\\left(A,7\\right)", "\\min\\left(A,B\\right)", "h\\left(A\\right)", "h\\left(B\\right)+h\\left(C\\right)", "P+q", "P\\cdot A-q", "F\\left(P,B\\right)", "P.x",
+        for l in ["\\sum_{n=1}^{40}\\frac{\\sin\\left(nA\\right)}{n}", "\\sum_{n=1}^{5}\\left(nu+h\\left(u+n\\right)h\\left(u+n\\right)\\right)\\operatorname{for}u=B", "\\prod_{n=1}^{3}\\left(u+n\\right)\\operatorname{for}u=A", "\\sum_{n=1}^{4}\\prod_{m=1}^{n}\\left(u+mb\\right)\\operatorname{for}u=B", "\\prod_{n=1}^{3}u+\\sum_{n=1}^{3}b\\operatorname{for}u=B", "\\sum_{n=3}^{1}u\\operatorname{for}u=A",
+            "\\left[\\sum_{n=1}^{60}h\\left(nb\\right),\\prod_{n=1}^{30}\\left(1+\\frac{1}{n}\\right)\\right]", "\\left[\\int_{0}^{2}\\left(h\\left(t\\right)+\\left\\{t>1:t^{0.5},3\\right\\}\\right)dt,\\int_{0}^{1}\\sum_{n=1}^{5}t^{n}dt\\right]", "\\sum_{n=1}^{\\operatorname{mod}\\left(u,7\\right)}n\\operatorname{for}u=A",
+            "A+B", "A\\cdot b-C/B", "\\left|B\\right|^{0.5}", "B^{2}+A^{3}-C^{2}", "\\operatorname{mod}\\left(A,7\\right)", "\\min\\left(A,B\\right)", "h\\left(A\\right)", "h\\left(B\\right)+h\\left(C\\right)", "P+q", "P\\cdot A-q", "F\\left(P,B\\right)", "P.x",
             "\\left|P\\right|", "\\operatorname{distance}\\left(P,q\\right)", "P\\cdot q", "C\\left[A\\right]+C\\left[601-A\\right]", "C\\left[A+300\\right]", "P\\left[A+300\\right]", "\\left\\{B>0:B,A\\right\\}", "\\left\\{A=17:\\sin\\left(B\\right)+h\\left(C\\right),B\\right\\}",
             "\\left\\{A>10:\\left\\{B<3:C\\right\\},P.y\\right\\}", "\\left\\{1<A<5:P,q\\right\\}", "k\\left(C,A\\right)", "C\\left[C>0.5\\right]", "A\\left[B>3\\right]+1", "\\operatorname{total}\\left(A\\cdot C\\right)", "\\max\\left(C+b\\right)", "\\operatorname{mean}\\left(h\\left(B\\right)\\right)",
             "\\left(u,v+u\\right)\\operatorname{for}u=A,v=E", "uv+w^{2}\\operatorname{for}u=E,v=\\left[1...9\\right],w=\\left[0.5,0.25...-2\\right]", "\\left\\{u>v:h\\left(u\\right),C\\left[v\\right]\\right\\}\\operatorname{for}u=B,v=E", "h\\left(z\\right)z\\operatorname{with}z=A+1",

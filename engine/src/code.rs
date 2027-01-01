@@ -70,6 +70,7 @@ pub struct Run {
     pub body: Id,
     /// the body doesn't hang on the index, and draws nothing
     pub still: bool,
+    pub abreast: std::cell::Cell<Option<bool>>,
 }
 #[derive(Debug)]
 pub struct Draw {
@@ -1235,7 +1236,7 @@ impl Compiler<'_> {
                 return wrong(format!("Cannot take the {what} of {}.", if kind == Big::Integral { y.ty } else { y.ty.element() }.text()));
             }
             let free = ends[0].free | ends[1].free | y.free & !(bit & !OVERFLOW);
-            let y = s.node(Node::Big(Run { kind, name: s.g.shown_name(v.0).into(), slot, from: ends[0].id, to: ends[1].id, lazy: l.lazy, body: y.id, still: y.free & bit == 0 }.into()), y.ty, free, y.cost.saturating_mul(8).saturating_add(20));
+            let y = s.node(Node::Big(Run { kind, name: s.g.shown_name(v.0).into(), slot, from: ends[0].id, to: ends[1].id, lazy: l.lazy, body: y.id, still: y.free & bit == 0, abreast: Default::default() }.into()), y.ty, free, y.cost.saturating_mul(8).saturating_add(20));
             if angle && kind == Big::Integral && s.g.degrees {
                 return s.each(&[y], |s, p| Ok(s.hidden(" angle", Ty::Thing(Thing::Angle), p)));
             }

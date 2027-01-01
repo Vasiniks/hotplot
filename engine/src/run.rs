@@ -1364,9 +1364,16 @@ impl Graph {
         let y = if b.kind == Big::Integral {
             // every coordinate, every element on its own
             let one = |g: &mut Self, pick: &dyn Fn(&Val) -> f64| {
-                float(crate::extra::integral(from, to, &mut |x| {
-                    set(g, float(x), 0);
-                    pick(&g.val(c, b.body))
+                float(crate::extra::integral_in_rows(from, to, &mut |xs, out| {
+                    // (all places at once where that can be)
+                    let all = if ty == Ty::Num && xs.len() > 8 { g.run_abreast(c, b, xs.iter().map(|&x| float(x)).collect()) } else { None };
+                    match all {
+                        Some(all) => out.extend(all.iter().map(|y| y.v())),
+                        None => out.extend(xs.iter().map(|&x| {
+                            set(g, float(x), 0);
+                            pick(&g.val(c, b.body))
+                        })),
+                    }
                 }))
             };
             match ty {
@@ -1414,10 +1421,15 @@ impl Graph {
                 Val::Num(if product { x.pow(count) } else { x.mul(count) })
             } else if ty == Ty::Num {
                 let mut y = if product { ONE } else { ZERO };
-                for i in 0..count {
-                    set(self, float(from + i as f64), i);
-                    let x = self.num(c, b.body);
-                    y = join(y, x);
+                let all = if (crate::abreast::LEAST as u64..100_000).contains(&count) { self.run_abreast(c, b, (0..count).map(|i| float(from + i as f64).plain()).collect()) } else { None };
+                if let Some(all) = all {
+                    y = all.into_iter().fold(y, join);
+                } else {
+                    for i in 0..count {
+                        set(self, float(from + i as f64), i);
+                        let x = self.num(c, b.body);
+                        y = join(y, x);
+                    }
                 }
                 Val::Num(y)
             } else {

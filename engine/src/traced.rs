@@ -165,15 +165,20 @@ fn lines(ink: &[u8], w: usize) -> Vec<Vec<[f32; 2]>> {
     const PIECES: [&[[usize; 2]]; 16] = [&[], &[[3, 0]], &[[0, 1]], &[[3, 1]], &[[1, 2]], &[[3, 0], [1, 2]], &[[0, 2]], &[[3, 2]], &[[2, 3]], &[[2, 0]], &[[0, 1], [2, 3]], &[[2, 1]], &[[1, 3]], &[[1, 0]], &[[0, 3]], &[]];
     // a side by its number: twice the pixel it begins at, and one more if it goes down
     let side = |at: usize, s: usize| match s { 0 => at * 2, 1 => (at + 1) * 2 + 1, 2 => (at + w) * 2, _ => at * 2 + 1 };
-    let mut next: HashMap<usize, usize> = HashMap::new();
+    // from this side on to that one, and 0: nowhere
+    let mut next = vec![0u32; ink.len() * 2 + 2];
     let mut starts = vec![];
     for y in 0..ink.len() / w - 1 {
         for x in 0..w - 1 {
             let at = y * w + x;
             let four = [ink[at], ink[at + 1], ink[at + w + 1], ink[at + w]];
+            // (most places are empty or full)
+            if four[0] == four[1] && four[1] == four[2] && four[2] == four[3] {
+                continue;
+            }
             let which = (0..4).filter(|&k| four[k] as f32 > HALF).map(|k| 1 << k).sum::<usize>();
             for &[from, to] in PIECES[which] {
-                next.insert(side(at, from), side(at, to));
+                next[side(at, from)] = side(at, to) as u32 + 1;
                 starts.push(side(at, from));
             }
         }
@@ -187,9 +192,13 @@ fn lines(ink: &[u8], w: usize) -> Vec<Vec<[f32; 2]>> {
     let mut all = vec![];
     for s in starts {
         let (mut line, mut at) = (vec![], s);
-        while let Some(to) = next.remove(&at) {
+        loop {
+            let to = std::mem::take(&mut next[at]);
+            if to == 0 {
+                break;
+            }
             line.push(place(at));
-            at = to;
+            at = to as usize - 1;
         }
         if line.len() > 2 {
             all.push(crate::words::fewer(&line, NEAR));
