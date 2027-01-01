@@ -4,7 +4,7 @@ use crate::flat::Plan;
 use crate::shade;
 use crate::tiles::Grid;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 const OWN: &str = include_str!("area.wgsl");
@@ -38,13 +38,19 @@ const COARSE: [i32; 6] = [4, 8, 16, 32, 64, 128];
 const EAGER: f64 = 2.5;
 /// Steps in a millisecond, until the card was seen at work.
 const SPEED: u64 = 250_000_000;
+/// ... and with fewer than these it is a slow one
+const SLOW: u64 = 35_000_000;
+/// Milliseconds of work in a picture when surely nothing moves anymore
+const RESTING: f64 = 22.0;
 /// Milliseconds for the first picture of a formula, if nothing moves: while there is nothing at all, while an older one is seen, and while a coarse one
 /// is and the formula has a program of its own by now.
 const FRESH: [f64; 3] = [12.0, 4.0, 25.0];
 /// ... for so many milliseconds: between two steps of a wheel there are pictures in which nothing does
-const AT_REST: f64 = 40.0;
+const AT_REST: [f64; 2] = [18.0, 45.0];
 /// share of these that a coarse one may take
 const ROUGHLY: f64 = 0.7;
+/// The steps of an area: 0 values at the corners, 1 borders between them, 2 where there are any, 3 to 9 the way along them for dashes. Then it can be drawn.
+const DONE: usize = 10;
 /// numbers in a row of their texture
 const ROW: usize = 1024;
 
@@ -67,10 +73,15 @@ pub struct Program {
     shares: bool,
     /// it counts with numbers of two parts (twofold.rs)
     pub fine: bool,
+    /// So many times as long as by its steps the card needs for the borders (as f32): with many of them it looks for their places nearly everywhere.
+    dear: AtomicU32,
 }
 impl Program {
     pub fn ready(&self) -> Option<bool> {
         self.made.get().map(|p| p.is_some())
+    }
+    fn dear(&self) -> f64 {
+        f32::from_bits(self.dear.load(Ordering::Relaxed)) as f64
     }
     /// it isn't there yet, but another program can read the formula
     pub fn is_read(&self) -> bool {
@@ -207,7 +218,7 @@ impl Programs {
         if known.len() > 64 {
             known.retain(|_, p| Arc::strong_count(p) > 1);
         }
-        let new = Arc::new(Program { made: OnceLock::new(), steps: if fine { crate::reader::Steps::twofold(flat) } else { crate::reader::Steps::of(flat) }, there: OnceLock::new(), shares, fine });
+        let new = Arc::new(Program { made: OnceLock::new(), steps: if fine { crate::reader::Steps::twofold(flat) } else { crate::reader::Steps::of(flat) }, there: OnceLock::new(), shares, fine, dear: 1f32.to_bits().into() });
         known.insert(value.clone(), new.clone());
         drop(known);
         self.begin(true, true);
@@ -272,22 +283,36 @@ impl Programs {
     /// it had nothing to do for a while: by now it runs slowly, and it takes some pictures until it is as fast as it was
     fn rested(&self) {
         for (b, s) in self.budget.iter().zip(&self.speed) {
-            b.fetch_min(BUDGET[0].max(s.load(Ordering::Relaxed) * 3 / 2), Ordering::Relaxed);
+            b.fetch_min((s.load(Ordering::Relaxed) * 3 / 2).max(BUDGET[1]), Ordering::Relaxed);
         }
+    }
+    /// how many milliseconds the card needs for so many steps
+    #[cfg(target_arch = "wasm32")]
+    pub fn time_for(&self, work: f64) -> f64 {
+        work / self.within(1.0).max(1) as f64
     }
     /// what the card can do in so many milliseconds
     fn within(&self, ms: f64) -> u64 {
         (self.speed[self.reading.load(Ordering::Relaxed) as usize].load(Ordering::Relaxed) as f64 * ms) as u64
     }
-    /// the card took so many milliseconds for a picture with so many of them
-    pub fn took(&self, work: f64, ms: f64, read: bool) {
+    /// The card took so many milliseconds for a picture with so many of them. `borders`: nothing but the borders of this formula.
+    pub fn took(&self, work: f64, ms: f64, read: bool, borders: Option<&Program>) {
         let (budget, speed) = (&self.budget[read as usize], &self.speed[read as usize]);
-        if work > SPEED as f64 / 4.0 && ms > 0.05 {
+        if let Some(p) = borders.filter(|_| ms > 1.0) {
+            let (was, now) = (p.dear(), p.dear() * ms * speed.load(Ordering::Relaxed) as f64 / work);
+            p.dear.store((if now > was { now } else { was * 0.7 + now * 0.3 }.clamp(1.0, 16.0) as f32).to_bits(), Ordering::Relaxed);
+        } else if work > (SPEED as f64 / 4.0).min(speed.load(Ordering::Relaxed) as f64 * 2.0) && ms > 0.05 || work > BUDGET[1] as f64 && ms > 5.0 {
             // (slower counts at once)
             let (was, now) = (speed.load(Ordering::Relaxed) as f64, (work / ms).min(BUDGET[2] as f64));
             // (a card isn't busy with a few pixels: that says nothing unless it takes long)
             let now = if now < was && ms < 3.0 { was } else { now };
             speed.store(if now < was { now } else { was * 0.7 + now * 0.3 }.max(1e6) as u64, Ordering::Relaxed);
+            // the other kind wasn't seen at work yet: a slow card is slow with both
+            let (other, its) = (&self.speed[!read as usize], &self.budget[!read as usize]);
+            if now < other.load(Ordering::Relaxed) as f64 && other.load(Ordering::Relaxed) == SPEED {
+                other.store(now.max(1e6) as u64, Ordering::Relaxed);
+                its.fetch_min(((now * 3.0) as u64).max(BUDGET[1]), Ordering::Relaxed);
+            }
         }
         let b = budget.load(Ordering::Relaxed) as f64;
         // a little work says nothing
@@ -296,7 +321,9 @@ impl Programs {
         }
         // (more is done for one while nothing moves)
         let ms = ms * (b / work).min(1.0);
-        let b = if ms < 1.2 { b * 1.6 } else if ms < 2.4 { b * 1.25 } else if ms > 7.0 { b * 0.5 } else if ms > 3.5 { b * 0.7 } else { b };
+        // (a slow card needs its time for the page, too)
+        let ms = if speed.load(Ordering::Relaxed) < SLOW { ms * 1.5 } else { ms };
+        let b = if ms < 1.6 { b * 1.6 } else if ms < 3.6 { b * 1.25 } else if ms > 9.0 { b * 0.5 } else if ms > 5.0 { b * 0.7 } else { b };
         budget.store((b as u64).clamp(BUDGET[1], BUDGET[2]), Ordering::Relaxed);
     }
     fn steps(&self) -> wgpu::Buffer {
@@ -471,9 +498,9 @@ impl Area {
     fn own_room(&self) -> u64 {
         (self.places() * if self.dashed() { 20.1 } else { 4.1 }) as u64
     }
-    /// steps for the values at the corners, for the borders between them, and for the picture, roughly
-    fn costs(&self, scale: f64) -> [f64; 3] {
-        [self.steps() + 10.0, self.steps() + 20.0, 30.0 * scale * scale + if self.dashed() { 150.0 } else { 10.0 }].map(|x| x * self.places())
+    /// steps for the values at the corners, for the borders between them, for one of the steps along them, and for the picture, roughly
+    fn costs(&self, scale: f64) -> [f64; 4] {
+        [self.steps() + 10.0, self.steps() + 20.0, 20.0, 30.0 * scale * scale + 10.0].map(|x| x * self.places())
     }
     /// what the first half of the formula gives is the same for the next element
     fn shares(&self) -> bool {
@@ -483,7 +510,8 @@ impl Area {
         self.work * if self.read.is_some() { crate::reader::SLOWER } else { 1.0 } * if self.program.fine { crate::twofold::SLOWER } else { 1.0 }
     }
     pub fn cost(&self, scale: f64) -> f64 {
-        self.costs(scale).iter().sum()
+        let [values, borders, way, picture] = self.costs(scale);
+        values + borders + picture + if self.dashed() { (DONE - 3) as f64 * way } else { 0.0 }
     }
     /// the same border runs through the same pixels
     fn as_before(&self, o: &Area) -> bool {
@@ -648,8 +676,12 @@ pub struct Slots {
     pub programs: Arc<Programs>,
     /// everything is worked out within the picture; otherwise what takes long comes later, and until then what was there before is moved
     pub at_once: bool,
+    /// the card still has to do what it was given for earlier pictures: then it gets nothing new that may wait, or the picture would falter
+    pub full: bool,
     /// steps of formulas in the last picture
     pub did: f64,
+    /// ... if they were all for the borders of one formula
+    pub borders: Option<Arc<Program>>,
     behind: bool,
     /// when there was something to do for the last time
     worked: Option<web_time::Instant>,
@@ -808,7 +840,7 @@ fn pass(e: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, group: &w
 impl Slots {
     pub fn new(programs: Arc<Programs>) -> Slots {
         let desk = Desk { programs: programs.clone(), uniforms: None, used: 0, new: Default::default(), numbers: vec![], fed: vec![], nothing: None, sheets: vec![] };
-        Slots { programs, at_once: true, did: 0.0, behind: false, worked: None, moved: None, slots: HashMap::new(), stacks: vec![], desk, coarse: None }
+        Slots { programs, at_once: true, full: false, did: 0.0, borders: None, behind: false, worked: None, moved: None, slots: HashMap::new(), stacks: vec![], desk, coarse: None }
     }
     /// the last picture showed something older: another one has to follow
     pub fn behind(&self) -> bool {
@@ -818,7 +850,7 @@ impl Slots {
     /// screen; `seen`: how large it is there.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare(&mut self, queue: &wgpu::Queue, e: &mut wgpu::CommandEncoder, runs: &[Vec<Arc<Area>>], scale: f32, inverted: bool, left: f32, seen: [f32; 2]) {
-        (self.did, self.behind) = (0.0, false);
+        (self.did, self.borders, self.behind) = (0.0, None, false);
         let programs = self.programs.clone();
         let mut old = std::mem::take(&mut self.stacks);
         let Some(Some(common)) = programs.common.get() else { return };
@@ -841,11 +873,13 @@ impl Slots {
         if !still || self.moved.is_none() {
             self.moved = Some(begun);
         }
-        let still = self.moved.is_some_and(|m| (begun - m).as_secs_f64() * 1e3 > AT_REST);
-        let mut budget = if self.at_once { f64::INFINITY } else { programs.budget() * if still { EAGER } else { 1.0 } };
+        let since = self.moved.map_or(0.0, |m| (begun - m).as_secs_f64() * 1e3);
+        let still = since > AT_REST[0];
+        let full = self.full && !self.at_once;
+        let mut budget = if self.at_once { f64::INFINITY } else if full { 0.0 } else if since > AT_REST[1] { (programs.budget() * EAGER).max(programs.within(RESTING) as f64) } else if still { programs.budget() * EAGER } else { programs.budget() };
         // nothing is there yet, and nothing moves that would falter: a graph that was just opened
         let mut fresh = false;
-        for (s, run) in stacks.iter().zip(runs).filter(|_| !self.at_once) {
+        for (s, run) in stacks.iter().zip(runs).filter(|_| !self.at_once && !full) {
             let stands = s.last.len() == run.len() && s.last.iter().zip(run).all(|(a, b)| a.same(b));
             let of_another = s.front.as_ref().is_some_and(|f| !f.areas.iter().zip(run).all(|(a, b)| Arc::ptr_eq(&a.program, &b.program)));
             if s.front.is_none() && (s.last.is_empty() || stands) || of_another && stands {
@@ -889,9 +923,11 @@ impl Slots {
                     let most = if fresh { budget * ROUGHLY } else { programs.budget() };
                     s.rough = Some(self.coarsely(common, queue, e, run, scale, inverted, seen, most));
                     // it goes on nevertheless, by one step
-                    budget = (budget - (self.did - before)).max(1.0);
+                    budget = (budget - (self.did - before)).max(if full { 0.0 } else { 1.0 });
                 }
                 while budget > 0.0 && work.layer < work.to.areas.len() && (self.at_once || begun.elapsed().as_secs_f64() * 1e3 < ORDERS && self.desk.new.get() < NEW) {
+                    let of = (work.step == 1 && work.marks.is_some()).then(|| work.to.areas[work.layer].program.clone());
+                    self.borders = if self.did == 0.0 { of } else { self.borders.take().filter(|b| of.is_some_and(|o| Arc::ptr_eq(b, &o))) };
                     let did = Slots::further(&mut self.desk, Some(&mut self.slots), common, queue, e, work, budget.max(programs.budget()), self.at_once);
                     self.did += did;
                     budget -= did;
@@ -973,12 +1009,13 @@ impl Slots {
             return 0.0;
         };
         let (scale, inverted, places) = (w.to.scale, w.to.inverted, a.places());
-        let costs = a.costs(scale as f64);
+        let mut costs = a.costs(scale as f64);
+        costs[1] *= a.program.dear();
         if w.marks.is_none() {
             let slot = slots.as_mut().and_then(|s| s.remove(&a.id));
             let fits = |s: &Slot| s.area.cells == a.cells && s.marks.links.is_some() == a.dashed();
             // the way along a line is only worked out for dashes, and begins where they do
-            w.step = if slot.as_ref().is_some_and(|s| fits(s) && s.area.as_before(&a) && (!a.dashed() || s.area.sight == a.sight)) { 2 } else { 0 };
+            w.step = if slot.as_ref().is_some_and(|s| fits(s) && s.area.as_before(&a) && (!a.dashed() || s.area.sight == a.sight)) { DONE } else { 0 };
             w.marks = Some(slot.filter(fits).map_or_else(|| desk.marks(&a), |s| s.marks));
             w.band = [0, 0];
             if w.step == 0 && a.shares() && w.of.as_ref().is_some_and(|o| o.read.is_some() == a.read.is_some() && o.as_shared(&a)) {
@@ -1018,32 +1055,56 @@ impl Slots {
                 if w.step == 0 { w.of = Some(a.clone()) }
                 w.band = [0, 0];
                 w.step += 1;
-                if w.step == 2 {
-                    let u = desk.uniform(queue, a.uniform(0, a.offset, scale, inverted));
-                    if a.dashed() && w.between.as_ref().is_none_or(|b| b.0 != a.cells) {
-                        w.between = Some((a.cells, desk.target(a.cells, LINKS)));
-                    }
-                    let mut step = |pipeline, second: Option<&wgpu::TextureView>, to| pass(e, pipeline, &desk.group(None, None, [Some(&marks.cells), second, None], None), u, to, None, true);
-                    step(&common.somewhere, None, &marks.blocks);
-                    if let Some(links) = &marks.links {
-                        let between = &w.between.as_ref().unwrap().1;
-                        // up to 64 and then 64 times 64 pixels straight up; 22, 22 times 22 and so on along a line: more than 10,000
-                        step(&common.ways, None, links);
-                        step(&common.follow_ways, Some(links), between);
-                        step(&common.follow_ways, Some(between), links);
-                        step(&common.links, Some(links), between);
-                        step(&common.follow, Some(between), links);
-                        step(&common.follow, Some(links), between);
-                        step(&common.follow, Some(between), links);
-                    }
-                }
             }
             return did.max(places);
+        }
+        if w.step < DONE {
+            if a.dashed() && w.between.as_ref().is_none_or(|b| b.0 != a.cells) {
+                w.between = Some((a.cells, desk.target(a.cells, LINKS)));
+            }
+            let u = desk.uniform(queue, a.uniform(0, a.offset, scale, inverted));
+            let mut step = |pipeline, second: Option<&wgpu::TextureView>, to, rows, fresh| pass(e, pipeline, &desk.group(None, None, [Some(&marks.cells), second, None], None), u, to, rows, fresh);
+            let Some(links) = marks.links.as_ref().filter(|_| w.step > 2) else {
+                step(&common.somewhere, None, &marks.blocks, None, true);
+                w.step = if a.dashed() { 3 } else { DONE };
+                return places;
+            };
+            let between = &w.between.as_ref().unwrap().1;
+            if w.band[1] == 0 {
+                w.band = [0, if at_once { 1 } else { (costs[2] / (budget * 0.5)).ceil().clamp(1.0, 64.0) as i32 }];
+            }
+            let [n, many] = w.band;
+            let rows = Some([a.cells[0] as u32, (a.cells[1] * n / many) as u32, (a.cells[1] * (n + 1) / many) as u32]);
+            // up to 64 and then 64 times 64 pixels straight up; 22, 22 times 22 and so on along a line: more than 10,000
+            let (pipeline, from, to) = match w.step {
+                3 => (&common.ways, None, links),
+                4 => (&common.follow_ways, Some(links), between),
+                5 => (&common.follow_ways, Some(between), links),
+                6 => (&common.links, Some(links), between),
+                8 => (&common.follow, Some(links), between),
+                _ => (&common.follow, Some(between), links),
+            };
+            step(pipeline, from.map(|f| &**f), to, rows, n == 0);
+            w.band[0] += 1;
+            if w.band[0] == many {
+                w.band = [0, 0];
+                w.step += 1;
+            }
+            return costs[2] / many as f64;
         }
         let there = [0, 1].map(|k| a.offset[k] - w.to.lead[k] / scale);
         let u = desk.uniform(queue, a.uniform(0, there, scale, inverted));
         let group = desk.group(None, None, [Some(&marks.cells), marks.links.as_deref(), Some(&marks.blocks)], None);
-        pass(e, &common.picture, &group, u, &w.to.view, None, w.layer == 0);
+        if w.band[1] == 0 {
+            w.band = [0, if at_once { 1 } else { (costs[3] / (budget * 0.5)).ceil().clamp(1.0, 64.0) as i32 }];
+        }
+        let ([n, many], [wide, high]) = (w.band, w.to.size);
+        pass(e, &common.picture, &group, u, &w.to.view, Some([wide as u32, (high * n / many) as u32, (high * (n + 1) / many) as u32]), w.layer == 0 && n == 0);
+        w.band[0] += 1;
+        if w.band[0] < many {
+            return costs[3] / many as f64;
+        }
+        w.band = [0, 0];
         let marks = w.marks.take().unwrap();
         if let Some(slots) = slots.as_mut().filter(|s| s.values().map(|s| s.area.own_room()).sum::<u64>() + a.own_room() <= KEPT) {
             slots.insert(a.id, Slot { area: a, marks });
@@ -1053,7 +1114,7 @@ impl Slots {
             (w.marks, w.step, w.band) = (Some(marks), shared as usize, [0, 0]);
         }
         w.layer += 1;
-        costs[2]
+        costs[3] / many as f64
     }
     /// `[left, top, width, height]`: where the graph is on the screen, and nothing else is drawn
     pub fn draw(&self, pass: &mut wgpu::RenderPass, run: usize, graph: [u32; 4]) {
@@ -1445,7 +1506,7 @@ mod tests {
             // (as another program, or it would be the picture that is there)
             let read: Vec<std::sync::Arc<super::Area>> = sheet.areas.iter().map(|a| {
                 let steps = a.program.steps.as_ref().map(|s| crate::reader::Steps { all: s.all.clone(), shares: false });
-                let program = std::sync::Arc::new(super::Program { made: Default::default(), steps, there: Default::default(), shares: false, fine: true });
+                let program = std::sync::Arc::new(super::Program { made: Default::default(), steps, there: Default::default(), shares: false, fine: true, dear: 1f32.to_bits().into() });
                 std::sync::Arc::new(super::Area { id: !a.id, read: program.is_read().then_some(super::Read { own: [1.0, 0.0], shares: false, guessed: false }), program, ..(**a).clone() })
             }).collect();
             assert!(read[0].read.is_some(), "{latex}: it can't be read");

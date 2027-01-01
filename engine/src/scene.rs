@@ -1199,15 +1199,17 @@ impl Scene {
         let part = match card.part {
             // (it stays when the paper stops: made anew its dashes would begin elsewhere)
             // (while it moves a new one is begun before the edge of this one comes into sight)
-            Some(p) if card.wide && p.holds(away, g.size, if card.loose { MORE / 2.0 } else { 0.0 }) => p,
+            Some(p) if card.wide && p.holds(away, g.size, if card.loose { card.more / 2.0 } else { 0.0 }) => p,
             _ => {
                 card.sights.clear();
                 card.wide = card.loose;
                 // it is needed a few pictures later: more of it lies where the paper is going
                 let to = card.heads.1;
                 let fast = to[0].abs().max(to[1].abs());
-                let ahead = if card.loose && fast > 1.0 { to.map(|t| (t / fast * MORE * 0.45).round()) } else { [0.0; 2] };
-                Part::new([away[0] + ahead[0], away[1] + ahead[1]], g.size, if card.loose { MORE as i32 } else { 0 })
+                // (and more on all sides of what takes long; after a zoom that is only more to wait for)
+                card.more = if self.work[1] < programs.budget() * 4.0 { MORE } else if fast > 1.0 { MORE * 1.75 } else { MORE * 0.25 };
+                let ahead = if card.loose && fast > 1.0 { to.map(|t| (t / fast * card.more * 0.45).round()) } else { [0.0; 2] };
+                Part::new([away[0] + ahead[0], away[1] + ahead[1]], g.size, if card.loose { card.more as i32 } else { 0 })
             }
         };
         card.part = Some(part);
@@ -1227,9 +1229,9 @@ impl Scene {
             }
             let beyond = [if wide > 3.0 { wide } else { 0.0 }, width + 3.0];
             let seen = [away[0] - beyond[0], away[1] - beyond[1], away[0] + g.size.0 + beyond[0], away[1] + g.size.1 + beyond[1]];
-            let more = if card.wide { MORE } else { 0.0 };
+            let more = if card.wide { card.more } else { 0.0 };
             if card.sights.len() <= k {
-                let ahead = [0, 1].map(|k| if card.wide { (part.from[k] + crate::areas::AROUND) as f64 + MORE - (away[k] + 1e-6).floor() } else { 0.0 });
+                let ahead = [0, 1].map(|k| if card.wide { (part.from[k] + crate::areas::AROUND) as f64 + card.more - (away[k] + 1e-6).floor() } else { 0.0 });
                 card.sights.push([seen[0] + ahead[0] - more, seen[1] + ahead[1] - more, seen[2] + ahead[0] + more, seen[3] + ahead[1] + more]);
             }
             let looks = Looks {

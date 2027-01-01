@@ -151,6 +151,8 @@ pub struct Card {
     pub heads: ([f64; 2], [f64; 2]),
     /// more of it is worked out than can be seen
     pub wide: bool,
+    /// ... by so many pixels on each side
+    pub more: f64,
     /// the paper as it was in the last picture, and when it moved
     pub at: Option<(View, Instant)>,
     /// a program is still being made
@@ -166,7 +168,7 @@ pub struct Card {
 }
 impl Default for Card {
     fn default() -> Card {
-        Card { steps: None, programs: vec![], fine: vec![], fine_numbers: vec![], fine_wrong: vec![], grid: Grid::default(), areas: vec![], wrong: vec![], part: None, numbers: vec![], sights: vec![], loose: false, tight: None, heads: ([0.0; 2], [0.0; 2]), wide: false, at: None, waits: false, unsure: false, draws: false, rough: false, since: Instant::now(), known: false }
+        Card { steps: None, programs: vec![], fine: vec![], fine_numbers: vec![], fine_wrong: vec![], grid: Grid::default(), areas: vec![], wrong: vec![], part: None, numbers: vec![], sights: vec![], loose: false, tight: None, heads: ([0.0; 2], [0.0; 2]), wide: false, more: MORE, at: None, waits: false, unsure: false, draws: false, rough: false, since: Instant::now(), known: false }
     }
 }
 
