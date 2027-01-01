@@ -39,7 +39,7 @@ const EAGER: f64 = 2.5;
 /// Steps in a millisecond, until the card was seen at work.
 const SPEED: u64 = 250_000_000;
 /// ... and the most of them in one picture until then
-const UNKNOWN: f64 = 1e9;
+const UNKNOWN: f64 = 6e7;
 /// ... and with fewer than these it is a slow one
 const SLOW: u64 = 35_000_000;
 /// ... while a slider moves and the paper doesn't
@@ -286,7 +286,9 @@ impl Programs {
     }
     /// steps of formulas for one picture, if it may wait
     pub fn budget(&self) -> f64 {
-        self.budget[self.reading.load(Ordering::Relaxed) as usize].load(Ordering::Relaxed) as f64
+        let b = self.budget[self.reading.load(Ordering::Relaxed) as usize].load(Ordering::Relaxed) as f64;
+        // (elsewhere nobody asks how long it took)
+        if cfg!(target_arch = "wasm32") && !self.known_by_now.load(Ordering::Relaxed) { b.min(UNKNOWN) } else { b }
     }
     /// it had nothing to do for a while: by now it runs slowly, and it takes some pictures until it is as fast as it was
     fn rested(&self) {
@@ -924,7 +926,7 @@ impl Slots {
             }
         }
         // a card that nobody knows yet may be fifty times slower than thought, and one that is busy for two seconds is taken away from the page
-        if !self.at_once && !programs.known_by_now.load(Ordering::Relaxed) {
+        if cfg!(target_arch = "wasm32") && !self.at_once && !programs.known_by_now.load(Ordering::Relaxed) {
             budget = budget.min(UNKNOWN);
         }
         // (a coarse one for each of them may be needed in the same picture)
