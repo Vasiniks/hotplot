@@ -254,6 +254,9 @@ pub struct Graph {
     pub climbed: Option<crate::climb::Climbed>,
     pub known: HashMap<(u32, Vec<u64>), Val>,
     pub known_for: u64,
+    /// so many numbers are in `known`; and what is good for all who ask (run.rs)
+    pub known_size: usize,
+    pub shares: HashMap<u32, crate::run::Shared>,
     pub acting: bool,
     /// while acting: places in `slots` that hold something drawn
     pub drawn_slots: Vec<usize>,
@@ -300,7 +303,7 @@ impl Graph {
             draw_places: vec![], writing: String::new(), own: vec![], functions: HashSet::new(), lost: HashSet::new(), defined: HashSet::new(), twice: HashSet::new(), columns: HashSet::new(), own_cells: HashMap::new(), fits: HashMap::new(), recursive: HashSet::new(), started: HashSet::new(), starts: vec![], kinds_changed: 0, said: vec![], ticker: None, min_step: None, dt: 0, index: 1, role: Role::Plain, graph: json["graph"].clone(), options: Json::Null, degrees: json["graph"]["degreeMode"] == true && json["graph"]["complex"] != true, viewport,
             size, shown: vec![], kept: HashMap::new(), slowly: HashMap::new(), close: None, near_enough: vec![], within: None, large: HashSet::new(), moving: false, live: false, tasks: HashMap::new(), busy: HashSet::new(), drawn: HashMap::new(), more: 0.0,
             number: NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed), now: 1, count: 0, reader: 0, reading: vec![], failed: None, slots: Vec::with_capacity(1 << 14), base: 0, ix: 0, trail: vec![], trail_from: 0, event: 0, plain: false, seed: json["randomSeed"].as_str().unwrap_or("").into(), by_params: json["includeFunctionParametersInRandomSeed"] == true, draws: 0,
-            depth: 0, too_deep: false, step: crate::run::STEP, around: 0, waits: None, climbed: None, known: HashMap::new(), known_for: 0,
+            depth: 0, too_deep: false, step: crate::run::STEP, around: 0, waits: None, climbed: None, known: HashMap::new(), known_for: 0, known_size: 0, shares: HashMap::new(),
             acting: false, drawn_slots: vec![], watch: false, slow: 0.0, compiling: 0.0, inside: 0 };
         for (w, v) in [(DT, f64::NAN), (INDEX, f64::NAN), ("\\width", size.0), ("\\height", size.1)] {
             let n = g.names.id(w);
@@ -1014,6 +1017,7 @@ impl Graph {
         let role = std::mem::replace(&mut self.role, Role::Plain);
         let (at, place, asked) = (self.open.len(), self.codes.len() as u32, self.unsolved.len());
         self.codes.push(Rc::default());
+        self.shares.clear();
         self.open.push(Open { key: key.clone(), code: place, guess: None });
         let done = loop {
             let from = self.made.len();
@@ -1217,6 +1221,7 @@ impl Graph {
         }
         let old = self.defs[k].ty;
         let new_kind = self.defs[k].state == State::Done && (self.defs[k].ty != ty || self.defs[k].error.is_some());
+        self.shares.clear();
         let now = self.now;
         let d = &mut self.defs[k];
         (d.val, d.ty, d.fixed, d.state, d.error, d.failed) = (v, ty, true, State::Done, None, None);

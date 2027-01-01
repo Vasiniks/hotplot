@@ -47,6 +47,8 @@ pub enum Fold {
 pub struct Map {
     pub sources: Vec<(u32, Id)>,
     pub body: Id,
+    /// whether many rounds go at once (abreast.rs), as soon as that is known
+    pub abreast: std::cell::Cell<Option<bool>>,
 }
 /// the first variable runs fastest; `lazy`: what to forget at every step
 #[derive(Debug)]
@@ -54,6 +56,7 @@ pub struct For {
     pub vars: Vec<(u32, Id)>,
     pub lazy: Vec<u32>,
     pub body: Id,
+    pub abreast: std::cell::Cell<Option<bool>>,
 }
 /// a sum, a product or an integral over the values of one slot
 #[derive(Debug)]
@@ -433,7 +436,7 @@ impl Compiler<'_> {
             singles.push(self.node(Node::Element(slot), c.ty.element(), 0, 1));
         }
         let body = f(self, &singles)?;
-        Ok(self.node(Node::Map(Map { sources, body: body.id }.into()), body.ty.list(), free | body.free, cost + body.cost))
+        Ok(self.node(Node::Map(Map { sources, body: body.id, abreast: Default::default() }.into()), body.ty.list(), free | body.free, cost + body.cost))
     }
 
     // ---------------------------------------------------------------- arithmetic
@@ -1180,7 +1183,7 @@ impl Compiler<'_> {
             return wrong(format!("Cannot store {} in a list.", y.ty.text()));
         }
         let free = lists.iter().fold(y.free & !(bit & !OVERFLOW), |f, c| f | c.1.free);
-        Ok(self.node(Node::For(For { vars, lazy: l.lazy, body: y.id }.into()), y.ty.list(), free, y.cost.saturating_mul(8).saturating_add(20)))
+        Ok(self.node(Node::For(For { vars, lazy: l.lazy, body: y.id, abreast: Default::default() }.into()), y.ty.list(), free, y.cost.saturating_mul(8).saturating_add(20)))
     }
 
     /// \sum, \prod, \int. Its variable replaces a name like `with` does, also in what the body reads.
@@ -1575,7 +1578,7 @@ impl Compiler<'_> {
                         s
                     }
                 };
-                return Ok(self.node(Node::Filter(Map { sources, body: cond }.into(), slot), l.ty, free, l.cost + cost + 20));
+                return Ok(self.node(Node::Filter(Map { sources, body: cond, abreast: Default::default() }.into(), slot), l.ty, free, l.cost + cost + 20));
             }
             [] => return wrong("Square brackets cannot be empty."),
             [_, _, ..] if index.iter().any(|x| matches!(x, Ast::List(_))) => return wrong("All elements of a list must have the same type."),

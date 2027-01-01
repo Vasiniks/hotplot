@@ -8,6 +8,7 @@ use crate::num::{self, float, Num, NAN, ONE, ZERO};
 use crate::parse::{Big, Cmp};
 use crate::things::Rows;
 use crate::value::{Data, Fact, Point, Ty, Val, NO_POINT};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 pub const LONGEST: usize = 10_000;
@@ -22,6 +23,23 @@ pub struct Waits {
     key: Vec<u64>,
     around: usize,
 }
+
+/// What a function that calls itself gave, and all its calls of others in it: good for everybody who asks as long as `now` is the same,
+/// so f(10), f(20) and f(30) in three items go the way once. `reads` are the names it hung on: who takes a value from here hangs on them too.
+#[derive(Default)]
+pub struct Shared {
+    now: u64,
+    /// it reads under a number of its own
+    reader: u64,
+    reads: Vec<u32>,
+    /// who was told of `reads` last
+    told: u64,
+    gave: HashMap<(u32, Vec<u64>), Val>,
+    /// so many numbers are kept here
+    size: usize,
+}
+/// with more than this it begins anew
+const SHARED: usize = 1 << 22;
 
 /// what is given back where counting in floats only ends (num.rs)
 trait Settle: Sized {
@@ -126,7 +144,7 @@ pub fn bin(op: Bin, a: Num, b: Num) -> Num {
     }
 }
 
-fn place_in(i: Num) -> usize {
+pub fn place_in(i: Num) -> usize {
     let k = i.floor().n;
     if k >= 1.0 && k < 1e9 { k as usize - 1 } else { usize::MAX }
 }
@@ -213,7 +231,7 @@ impl Graph {
 
     /// d is read by what is being worked out now
     #[inline]
-    fn touch(&mut self, d: u32) {
+    pub fn touch(&mut self, d: u32) {
         let k = d as usize;
         if self.defs[k].reader != self.reader {
             self.fresh(d);
@@ -282,6 +300,9 @@ impl Graph {
         if !(of.remember || self.step < DEEPEST) {
             return None;
         }
+        if self.depth == 0 && !self.acting {
+            return self.shared(c, code, args);
+        }
         let deepest = DEEPEST + of.last as usize;
         let ty = of.tys[of.root as usize];
         let mut key = Vec::with_capacity(args.len() * 2);
@@ -324,9 +345,95 @@ impl Graph {
             v = self.inner_first(Waits { code, args, key: key.1.clone(), around: 0 }, draws);
         }
         if self.draws == draws && self.known_for == self.reader && !self.too_deep {
-            self.known.insert(key, v.clone());
+            self.note(key, &v);
         }
         Some(v)
+    }
+    /// ... and the outermost call, which others may have asked for before (`Shared`)
+    fn shared(&mut self, c: &Code, code: u32, args: &[Id]) -> Option<Val> {
+        let of = self.codes[code as usize].clone();
+        let (ty, lists) = (of.tys[of.root as usize], self.step < DEEPEST);
+        if !args.iter().all(|&a| matches!(c.tys[a as usize], Ty::Num | Ty::Point | Ty::Thing(crate::value::Thing::Space)) || lists && c.tys[a as usize] == Ty::Nums) {
+            return None;
+        }
+        let (mut given, mut key) = (Vec::with_capacity(args.len()), Vec::with_capacity(args.len() * 2));
+        let mut add = |n: &Num| key.extend([n.v().to_bits(), 0]);
+        for &a in args {
+            let v = self.val(c, a);
+            match &v {
+                Val::Num(n) => add(n),
+                Val::Point(p) => p.iter().for_each(&mut add),
+                Val::Nums(l) => {
+                    add(&num::int(l.len()));
+                    l.iter().for_each(&mut add);
+                }
+                v => v.space().iter().for_each(&mut add),
+            }
+            given.push(if !self.plain || matches!(v, Val::Num(_) | Val::Point(_)) { counted(v, |n| !n.is_plain(), Num::plain) } else { v });
+        }
+        let mut s = self.shares.remove(&code).unwrap_or_default();
+        if s.now != self.now || s.size > SHARED {
+            self.count += 1;
+            s = Shared { now: self.now, reader: self.count, ..Shared::default() };
+        }
+        let key = (code, key);
+        if let Some(v) = s.gave.get(&key) {
+            let v = v.clone();
+            self.tell(&mut s, &[]);
+            self.shares.insert(code, s);
+            return Some(if self.plain { v } else { v.settled() });
+        }
+        // it reads for itself, and remembers in `s`
+        let outer = (std::mem::replace(&mut self.reader, s.reader), std::mem::replace(&mut self.known_for, s.reader),
+            std::mem::replace(&mut self.known, std::mem::take(&mut s.gave)), std::mem::replace(&mut self.known_size, s.size));
+        let (from, failed, draws, plain) = (self.reading.len(), self.failed.take(), self.draws, std::mem::replace(&mut self.plain, true));
+        let again = (self.step < DEEPEST).then(|| given.clone());
+        (self.depth, self.too_deep) = (1, false);
+        let (at, inside) = (self.slots.len(), self.go_in());
+        self.slots.extend(given);
+        let mut v = self.framed(&of, at, |g, c| g.val(c, c.root));
+        self.go_out(inside);
+        self.depth = 0;
+        if self.too_deep {
+            v = Val::undefined(ty);
+        }
+        if let Some(args) = again.filter(|_| self.waits.is_some()) {
+            v = self.inner_first(Waits { code, args, key: key.1.clone(), around: 0 }, draws);
+        }
+        let fine = self.known_for == s.reader && !self.too_deep && self.failed.is_none();
+        if self.draws == draws && fine {
+            self.note(key, &v);
+        }
+        (self.reader, self.known_for, self.plain) = (outer.0, outer.1, plain);
+        (s.gave, s.size) = (std::mem::replace(&mut self.known, outer.2), std::mem::replace(&mut self.known_size, outer.3));
+        self.failed = self.failed.take().or(failed);
+        let new: Vec<u32> = self.reading.drain(from..).collect();
+        self.tell(&mut s, &new);
+        // (what goes wrong is said by working it out)
+        if fine {
+            self.shares.insert(code, s);
+        }
+        let v = if plain { v } else { v.settled() };
+        Some(v)
+    }
+    /// who works something out now hangs on all that `s` hangs on; `new` was read for it just now
+    fn tell(&mut self, s: &mut Shared, new: &[u32]) {
+        let known = s.reads.len();
+        for &d in new {
+            if !s.reads.contains(&d) {
+                s.reads.push(d);
+            }
+        }
+        let told = if s.told == self.reader { known } else { 0 };
+        self.reading.extend_from_slice(&s.reads[told..]);
+        for &d in new.iter().chain(&s.reads[told..]) {
+            self.defs[d as usize].reader = self.reader;
+        }
+        s.told = self.reader;
+    }
+    fn note(&mut self, key: (u32, Vec<u64>), v: &Val) {
+        self.known_size += v.len().max(1);
+        self.known.insert(key, v.clone());
     }
     /// The call `first` met another one too deep in it, which waits: that one is worked out before, or what it waits for, and remembered.
     fn inner_first(&mut self, first: Waits, draws: u64) -> Val {
@@ -349,7 +456,7 @@ impl Graph {
                         self.known.clear();
                         self.known_for = self.reader;
                     }
-                    self.known.insert((w.code, w.key), v);
+                    self.note((w.code, w.key), &v);
                 }
             }
         }
@@ -557,7 +664,7 @@ impl Graph {
     fn slot(&self, s: u32) -> &Val {
         &self.slots[self.base + s as usize]
     }
-    fn lazy(&mut self, c: &Code, s: u32, n: Id) -> usize {
+    pub fn lazy(&mut self, c: &Code, s: u32, n: Id) -> usize {
         let k = self.base + s as usize;
         if matches!(self.slots[k], Val::None) {
             let draws = self.draws;
@@ -836,6 +943,10 @@ impl Graph {
                 let ix = self.ix;
                 let n = self.open(c, m);
                 let mut s = Folding::new(f);
+                if let Some(a) = self.map_abreast(c, m, n) {
+                    self.numbers_abreast(c, &a, n, m.body, |x| s.take(x));
+                    return s.done(n);
+                }
                 for i in 0..n {
                     self.ix = i;
                     let x = self.num(c, m.body);
@@ -1011,6 +1122,11 @@ impl Graph {
             Node::Map(m) => {
                 let ix = self.ix;
                 let n = self.open(c, m);
+                if matches!(ty, Ty::Nums | Ty::Points) {
+                    if let Some(a) = self.map_abreast(c, m, n) {
+                        return self.gather_abreast(c, &a, ty, n, m.body);
+                    }
+                }
                 let v = self.gather(c, ty.element(), n, m.body, |g, i| g.ix = i);
                 self.ix = ix;
                 v
@@ -1020,6 +1136,11 @@ impl Graph {
                 let n: usize = lists.iter().map(|l| l.len()).product();
                 if n > LONGEST {
                     return self.fail("Lists may not have more than 10,000 elements.");
+                }
+                if matches!(ty, Ty::Nums | Ty::Points) {
+                    if let Some(a) = self.for_abreast(c, f, &lists, n) {
+                        return self.gather_abreast(c, &a, ty, n, f.body);
+                    }
                 }
                 let round = self.trail.len();
                 self.trail.push((true, 0.0));
@@ -1045,10 +1166,15 @@ impl Graph {
                 let ix = self.ix;
                 let n = self.open(c, m);
                 let mut keep = vec![];
-                for i in 0..n {
-                    self.ix = i;
-                    if self.cond(c, m.body) {
-                        keep.push(i);
+                if let Some(a) = self.map_abreast(c, m, n) {
+                    let mut i = 0;
+                    self.conds_abreast(c, &a, n, m.body, |y| { if y { keep.push(i) } i += 1 });
+                } else {
+                    for i in 0..n {
+                        self.ix = i;
+                        if self.cond(c, m.body) {
+                            keep.push(i);
+                        }
                     }
                 }
                 self.ix = ix;
@@ -1317,6 +1443,14 @@ impl Graph {
         }
     }
 
+    fn gather_abreast(&mut self, c: &Code, a: &crate::abreast::Around, ty: Ty, n: usize, body: Id) -> Val {
+        if ty == Ty::Points {
+            return self.points_abreast(c, a, n, body);
+        }
+        let mut v = Vec::with_capacity(n);
+        self.numbers_abreast(c, a, n, body, |x| v.push(x));
+        Val::Nums(Row::new(v))
+    }
     /// the body n times as a list
     fn gather(&mut self, c: &Code, ty: Ty, n: usize, body: Id, mut step: impl FnMut(&mut Self, usize)) -> Val {
         match ty {
@@ -1430,13 +1564,13 @@ impl Graph {
     }
 }
 
-struct Folding(Fold, Num, f64);
+pub struct Folding(Fold, Num, f64);
 impl Folding {
-    fn new(f: Fold) -> Folding {
+    pub fn new(f: Fold) -> Folding {
         Folding(f, ZERO, if f == Fold::Min { f64::INFINITY } else { f64::NEG_INFINITY })
     }
     #[inline]
-    fn take(&mut self, x: Num) {
+    pub fn take(&mut self, x: Num) {
         match self.0 {
             Fold::Min | Fold::Max => {
                 let x = x.v();
@@ -1449,7 +1583,7 @@ impl Folding {
             _ => self.1 = self.1.add(x),
         }
     }
-    fn done(self, n: usize) -> Num {
+    pub fn done(self, n: usize) -> Num {
         match self.0 {
             Fold::Total => self.1,
             Fold::Mean => self.1.div(num::int(n)),
@@ -1474,5 +1608,84 @@ pub fn choose(l: &Val, at: &[usize]) -> Val {
         Val::Things(s) if s.first().is_some_and(|d| d.space().is_some()) => Val::collect(Ty::Thing(crate::value::Thing::Space), at.iter().map(|&i| l.at(i))),
         Val::Things(l) => Val::Things(Rc::new(at.iter().map(|&i| l.get(i).cloned().unwrap_or(Rc::new(crate::value::Data::None))).collect())),
         v => v.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::graph::Graph;
+    use crate::num::float;
+    use crate::value::{Ty, Val};
+    use serde_json::json;
+
+    fn load(list: &[&str]) -> Graph {
+        let list: Vec<_> = list.iter().enumerate().map(|(i, l)| json!({ "type": "expression", "id": i.to_string(), "latex": l, "color": "#c74440" })).collect();
+        Graph::load(&json!({ "expressions": { "list": list }, "graph": { "viewport": {} } }), (600.0, 600.0)).unwrap()
+    }
+    fn value(g: &mut Graph, i: usize) -> Val {
+        let d = g.items[i].def.unwrap();
+        g.fresh(d);
+        g.defs[d as usize].val.clone()
+    }
+    fn numbers(g: &mut Graph, i: usize) -> Vec<f64> {
+        match value(g, i) {
+            Val::Nums(l) => l.iter().map(|n| n.v()).collect(),
+            v => vec![v.num().v()],
+        }
+    }
+    fn set(g: &mut Graph, i: usize, x: f64) {
+        let d = g.items[i].def.unwrap();
+        g.now += 1;
+        g.set_value(d, Val::Num(float(x)), Ty::Num);
+    }
+
+    /// what one item has worked out the next one takes over, and both follow when a name behind it changes
+    #[test]
+    fn what_a_function_gave_is_shared() {
+        for step in [super::DEEPEST, 150] {
+            let mut g = load(&["a=1", "b=1", r"f\left(n\right)=\left\{n\le1:b,f\left(n-1\right)+af\left(n-2\right)\right\}", r"P=f\left(200\right)", r"Q=f\left(200\right)+f\left(300\right)",
+                r"R=f\left(\left[3,4,5\right]\right)", "S=7b"]);
+            g.step = step;
+            let slowly = |n: usize, a: f64, b: f64| { let (mut p, mut q) = (b, b); for _ in 1..n { (p, q) = (q, q + a * p) } q };
+            for (a, b) in [(1.0, 1.0), (0.5, 1.0), (0.5, 2.0), (0.25, 2.0), (0.25, 3.0), (1.0, 3.0)] {
+                set(&mut g, 0, a);
+                set(&mut g, 1, b);
+                // (the last is only asked for after others have worked it out)
+                for i in [4, 3, 5] {
+                    let want = match i { 3 => vec![slowly(200, a, b)], 4 => vec![slowly(200, a, b) + slowly(300, a, b)], _ => vec![3, 4, 5].into_iter().map(|n| slowly(n, a, b)).collect() };
+                    for (x, y) in numbers(&mut g, i).iter().zip(&want) {
+                        assert!((x - y).abs() <= y.abs() * 1e-12, "item {i}, a {a}, b {b}, {step} at once: {x}, not {y}");
+                    }
+                    let d = g.items[i].def.unwrap() as usize;
+                    let (pa, pb) = (g.items[0].def.unwrap(), g.items[1].def.unwrap());
+                    for p in [pa, pb] { assert_eq!(g.defs[d].reads.iter().filter(|r| **r == p).count(), 1, "item {i} reads each name once: {:?}", g.defs[d].reads); }
+                }
+            }
+        }
+    }
+    /// a name that only one way through the function needs isn't read by those who go another one; mistakes are everybody's own
+    #[test]
+    fn what_is_shared_keeps_its_mistakes() {
+        let mut g = load(&["a=1", r"f\left(n\right)=\left\{n\le1:a,f\left(n-1\right)+f\left(n-2\right)+\left[1...m\right]\left[1\right]\right\}", "m=3", r"P=f\left(5\right)", r"Q=f\left(5\right)+1", r"R=f\left(1\right)"]);
+        let fine = (numbers(&mut g, 3), numbers(&mut g, 4));
+        assert_eq!(fine.1[0], fine.0[0] + 1.0);
+        set(&mut g, 2, f64::NAN);
+        for i in [3, 4] {
+            assert!(numbers(&mut g, i)[0].is_nan());
+            let d = g.items[i].def.unwrap() as usize;
+            assert!(g.defs[d].failed.is_some(), "item {i} says what is wrong");
+        }
+        assert_eq!(numbers(&mut g, 5), [1.0]);
+        set(&mut g, 2, 3.0);
+        assert_eq!((numbers(&mut g, 3), numbers(&mut g, 4)), fine);
+    }
+    /// chance: each place draws its own
+    #[test]
+    fn what_is_drawn_is_not_shared() {
+        let mut g = load(&[r"f\left(n\right)=\left\{n\le1:\operatorname{random}\left(\right),f\left(n-1\right)+f\left(n-2\right)\right\}", r"P=f\left(3\right)", r"Q=f\left(3\right)"]);
+        let first = (numbers(&mut g, 1), numbers(&mut g, 2));
+        let mut h = load(&[r"f\left(n\right)=\left\{n\le1:\operatorname{random}\left(\right),f\left(n-1\right)+f\left(n-2\right)\right\}", r"P=f\left(3\right)", r"Q=f\left(3\right)"]);
+        let second = (numbers(&mut h, 2), numbers(&mut h, 1));
+        assert_eq!((first.0, first.1), (second.1, second.0));
     }
 }

@@ -60,6 +60,7 @@ mod run;
 mod reader;
 mod scene;
 mod rolled;
+mod abreast;
 mod carry;
 mod cube;
 mod solid;
