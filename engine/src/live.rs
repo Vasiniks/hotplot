@@ -145,6 +145,10 @@ pub struct Card {
     pub numbers: Vec<Numbers>,
     pub sights: Vec<[f64; 4]>,
     pub loose: bool,
+    /// the size and scale of the graph at which there is no room for more than can be seen
+    pub tight: Option<((f64, f64), f64)>,
+    /// where the graph was on the grid in the last picture, and where it is going: pixels for one picture
+    pub heads: ([f64; 2], [f64; 2]),
     /// more of it is worked out than can be seen
     pub wide: bool,
     /// the paper as it was in the last picture, and when it moved
@@ -162,7 +166,7 @@ pub struct Card {
 }
 impl Default for Card {
     fn default() -> Card {
-        Card { steps: None, programs: vec![], fine: vec![], fine_numbers: vec![], fine_wrong: vec![], grid: Grid::default(), areas: vec![], wrong: vec![], part: None, numbers: vec![], sights: vec![], loose: false, wide: false, at: None, waits: false, unsure: false, draws: false, rough: false, since: Instant::now(), known: false }
+        Card { steps: None, programs: vec![], fine: vec![], fine_numbers: vec![], fine_wrong: vec![], grid: Grid::default(), areas: vec![], wrong: vec![], part: None, numbers: vec![], sights: vec![], loose: false, tight: None, heads: ([0.0; 2], [0.0; 2]), wide: false, at: None, waits: false, unsure: false, draws: false, rough: false, since: Instant::now(), known: false }
     }
 }
 

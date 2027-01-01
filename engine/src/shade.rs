@@ -437,7 +437,7 @@ mod tests {
         let code = g.codes[code as usize].clone();
         g.begin_reading();
         let s = g.stretches(&[code], 2, many).unwrap();
-        (Plan::new(s.flat), Grid { from: [view[0], view[3]], unit: [1000.0 / (view[1] - view[0]), 600.0 / (view[3] - view[2])], log: [false; 2] })
+        (Plan::new(s.flat), Grid { from: [view[0], view[3]], unit: [1000.0 / (view[1] - view[0]), 600.0 / (view[3] - view[2])], log: [false; 2], shaken: false })
     }
     /// near by the card is good enough, deep in it is not
     #[test]
@@ -462,6 +462,12 @@ mod tests {
             "\\sum_{n=1}^{12}\\frac{\\sin(nx)}{n}>[1,2,3][\\operatorname{floor}(y)]", "\\left\\{x<0:x^2-y^2,x+y^3\\right\\}>\\log(x)"] {
             assert!(finer(&[l], home) < MOST_WRONG, "{l}");
         }
+        // whole numbers of up to 32 bits
+        let far = [-1.5e8, 1.5e8, -9e7, 9e7];
+        for l in ["\\operatorname{gcd}(x,y)<2", "\\operatorname{lcm}(x,12)>3\\left|y\\right|", "\\operatorname{round}(x,-2)>\\operatorname{round}(y,1)"] {
+            assert!(finer(&[l], far) < MOST_WRONG, "{l}");
+        }
+        assert!(sees(&["\\operatorname{gcd}(x,y)<2"], far) > MOST_WRONG);
     }
     #[test]
     fn some_have_no_counterpart() {
@@ -601,10 +607,22 @@ mod tests {
     #[test]
     fn places_in_a_row_are_those_of_the_grid() {
         for log in [[false; 2], [true, false], [true; 2]] {
-            let g = Grid { from: [0.37, 12.9], unit: [173.3, 91.7], log };
+            let g = Grid { from: [0.37, 12.9], unit: [173.3, 91.7], log, shaken: false };
             let (xs, ys) = (g.row(0, -40, 300), g.row(1, -7, 300));
             assert!((0..300).all(|k| xs[k as usize] == g.at(k - 40, 0)[0] && ys[k as usize] == g.at(0, k - 7)[1]), "{log:?}");
         }
+    }
+    /// pixels of exactly 38750 units: gcd(x, y) < 2 would be true nowhere, and it is true for 61 of 100 pairs of whole numbers
+    #[test]
+    fn whole_numbers_from_far_away() {
+        let share = |shaken: bool| {
+            let g = Grid { from: [0.0; 2], unit: [1.0 / 38750.0; 2], log: [false; 2], shaken };
+            let (xs, ys) = (g.row(0, 5, 300), g.row(1, 5, 300));
+            assert!(xs.iter().enumerate().all(|(k, x)| (x - g.at(k as i32 + 5, 0)[0]).abs() <= 30.0));
+            xs.iter().flat_map(|x| ys.iter().map(move |y| (x.round() as i64, y.round() as i64))).filter(|&(x, y)| { let (mut a, mut b) = (x.abs(), y.abs()); while b > 0 { (a, b) = (b, a % b) } a < 2 }).count() as f64 / 90000.0
+        };
+        assert_eq!(share(false), 0.0);
+        assert!((share(true) - 0.608).abs() < 0.03, "{}", share(true));
     }
     /// what the card draws is only worked out again when something it hangs on has changed
     #[test]
@@ -655,7 +673,7 @@ mod tests {
                 if name == "home" {
                     said += &format!("{many:3} areas {:6} steps, work {:7.0}, made in {made:6.1} ms, card {:5}", p.flat.ops.len(), p.flat.work(), source(&p.flat).is_some());
                 }
-                let grid = Grid { from: [v[0], v[3]], unit: [1000.0 / (v[1] - v[0]), 600.0 / (v[3] - v[2])], log: [false; 2] };
+                let grid = Grid { from: [v[0], v[3]], unit: [1000.0 / (v[1] - v[0]), 600.0 / (v[3] - v[2])], log: [false; 2], shaken: false };
                 let below = matches!(g.items[last].curve.as_ref().unwrap().parts[0].1, Cmp::Lt | Cmp::Le);
                 let [exact, near] = wrong(p, 0, Some(below), &grid, [1000.0, 600.0], false).map(|w| w * 100.0);
                 said += &format!(" | {name} {exact:5.1}% {near:5.1}%");

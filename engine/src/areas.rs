@@ -18,10 +18,11 @@ pub const AROUND: i32 = 24;
 /// a line this wide or wider is left to the processor, in pixels of the graph: the card looks at every pixel that near
 pub const WIDEST: f64 = 8.0;
 /// what all areas together may take on the card, and how many there are at most
-pub const ROOM: u64 = if cfg!(target_arch = "wasm32") { 256 << 20 } else { 512 << 20 };
+/// (a screen of 2560 by 1440 points with one and a half pixels each takes 380 MB for an area with dashes)
+pub const ROOM: u64 = 512 << 20;
 pub const MOST: usize = 64;
 /// how much of that is kept of single areas, so that other colours need no other calculation
-const KEPT: u64 = ROOM / 2;
+const KEPT: u64 = if cfg!(target_arch = "wasm32") { 128 << 20 } else { 256 << 20 };
 /// Steps of formulas that the card may do for one picture while an older one can be shown instead: to begin with, and at the least and the most.
 /// How long the card takes for them says what it is from then on.
 const BUDGET: [u64; 3] = [200_000_000, 20_000_000, 40_000_000_000];
@@ -686,8 +687,10 @@ struct Kept {
     free: bool,
     idle: u32,
 }
-/// so many pixels wait for their next use at most, and for so many pictures
+/// So many pixels wait for their next use at most, or so many images of the largest size: what one picture of an area goes through, otherwise all of them
+/// would be made anew for each picture on a large screen. And for so many pictures.
 const WAITING: f64 = 2.4e7;
+const SHEETS: f64 = 7.0;
 const PATIENT: u32 = 60;
 impl Desk {
     fn texture(&self, size: [i32; 2], format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::Texture {
@@ -722,11 +725,12 @@ impl Desk {
         self.new.set(0.0);
         // (one that is given back within a picture may still be shown by it)
         let mut waiting = 0.0;
+        let most = self.sheets.iter().map(|k| k.size[0] as f64 * k.size[1] as f64).fold(0.0, f64::max) * SHEETS;
         self.sheets.retain_mut(|k| {
             k.free = Arc::strong_count(&k.view) == 1;
             k.idle = if k.free { k.idle + 1 } else { 0 };
             if k.free { waiting += k.size[0] as f64 * k.size[1] as f64 }
-            !k.free || k.idle < PATIENT && waiting <= WAITING
+            !k.free || k.idle < PATIENT && waiting <= WAITING.max(most)
         });
         self.fed.clear();
         if self.nothing.is_none() {
@@ -857,8 +861,9 @@ impl Slots {
             // nothing has moved: a coarse one from the last picture will do
             let stands = s.last.len() == run.len() && s.last.iter().zip(run).all(|(a, b)| a.same(b));
             s.rough = s.rough.take().filter(|r| stands && r.scale == scale && r.inverted == inverted && COARSE.iter().any(|c| r.size == Slots::coarse_size(seen, *c)));
-            if s.front.as_ref().is_some_and(whole) || good && still {
-                s.work = None;
+            if s.front.as_ref().is_some_and(whole) || good && stands {
+                // (the next one is only needed if it goes on)
+                s.work = s.work.take().filter(|w| good && !still && !s.front.as_ref().is_some_and(whole) && whole(&w.to));
             } else {
                 // nothing moves anymore, or something else is wanted at once: what was begun for another view isn't waited for
                 if s.front.as_ref().is_some_and(|f| f.inverted != inverted || f.place(&run[0], scale).is_none()) {

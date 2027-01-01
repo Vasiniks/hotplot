@@ -375,7 +375,7 @@ impl Graph {
         let log = self.log_axes();
         let [left, right, bottom, top] = self.viewport;
         let on = |v: f64, k: usize| if log[k] { log10(v) } else { v };
-        let grid = Grid { from: [left, top], unit: [self.size.0 / (on(right, 0) - on(left, 0)), self.size.1 / (on(top, 1) - on(bottom, 1))], log };
+        let grid = Grid { from: [left, top], unit: [self.size.0 / (on(right, 0) - on(left, 0)), self.size.1 / (on(top, 1) - on(bottom, 1))], log, shaken: false };
         let half = if self.degrees { 180.0 } else { PI };
         // values for the steps, and those that belong to a place
         let values = |places: &[[f64; 2]]| {
@@ -473,7 +473,7 @@ impl Graph {
         let turned: Vec<bool> = c.parts.iter().map(|p| matches!(p.1, Cmp::Lt | Cmp::Le)).collect();
         let mut kept = self.kept.remove(&i).filter(|k| k.turned == turned && k.line_only == line_only).unwrap_or_default();
         let [x, y] = kept.grid.away([left, top], unit, log).unwrap_or_else(|| {
-            kept.grid = Grid { from: [left, top], unit, log };
+            kept.grid = Grid { from: [left, top], unit, log, shaken: false };
             kept.tiles.clear();
             [0.0; 2]
         });

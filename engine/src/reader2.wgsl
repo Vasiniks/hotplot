@@ -22,7 +22,7 @@ fn whole2(x: vec2f, n: f32) -> vec2f {
 const SIN = 13u; const COS = 14u; const EXP = 15u; const LN = 16u; const POWER = 27u;
 const CEIL = 64u; const NEAREST = 65u; const DIRECTION = 66u; const LOG = 67u; const TAN = 68u; const ARCSIN = 69u; const ARCCOS = 70u; const ARCTAN = 71u;
 const SINH = 72u; const COSH = 73u; const TANH = 74u; const CSC = 75u; const SEC = 76u; const COT = 77u; const LOG_BASE = 79u; const MIN = 80u; const MAX = 81u;
-const MOD = 82u; const ARCTAN2 = 83u; const ROOT = 87u; const ROOT_OPPOSITE = 88u;
+const MOD = 82u; const ARCTAN2 = 83u; const GCD = 84u; const LCM = 85u; const ROUND_TO = 86u; const ROOT = 87u; const ROOT_OPPOSITE = 88u;
 fn arc(what: u32, x: vec2f, y: vec2f) -> vec2f {
     var a = x;
     var b = y;
@@ -90,6 +90,9 @@ fn longer(what: u32, x: vec2f, y: vec2f) -> vec2f {
         case MIN: { return smaller2(x, y); }
         case MAX: { return larger2(x, y); }
         case MOD: { return rest2(x, y); }
+        case GCD: { return divisor2(x, y); }
+        case LCM: { return multiple2(x, y); }
+        case ROUND_TO: { return nearest_to2(x, y); }
         case SIN, COS, TAN, CSC, SEC, COT: {
             let w = waves2(x);
             if (what == SIN) { return w.xy; }

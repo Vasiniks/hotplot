@@ -1118,7 +1118,17 @@ impl Scene {
         let programs = self.programs.clone()?;
         let mut card = item.card.take().unwrap_or_default();
         (card.waits, card.unsure) = (false, false);
-        let out = self.card_areas(g, i, view, sheet, &mut card, &programs);
+        let room = self.room;
+        let mut out = self.card_areas(g, i, view, sheet, &mut card, &programs);
+        if self.room == 0 {
+            // (`card_areas` says it that way)
+            self.room = room;
+            if card.wide {
+                (card.tight, card.part) = (Some((g.size, self.scale)), None);
+                out = self.card_areas(g, i, view, sheet, &mut card, &programs);
+                if self.room == 0 { self.room = room }
+            }
+        }
         item.card = Some(card);
         out
     }
@@ -1164,6 +1174,8 @@ impl Scene {
         }
         let unit = [view.unit / self.scale, view.unit_y / self.scale];
         let under = view.under(0.0, 0.0);
+        let whole = |op: &crate::flat::Op| matches!(op, crate::flat::Op::Bin(crate::code::Bin::Gcd | crate::code::Bin::Lcm, ..));
+        let shaken = unit.iter().all(|u| *u < 1.0) && !card.programs.is_empty() && steps.plan(0).flat.ops.iter().any(whole);
         let moved = card.at.is_some_and(|a| a.0 != *view);
         if moved || card.at.is_none() {
             card.at = Some((*view, Instant::now()));
@@ -1171,19 +1183,32 @@ impl Scene {
         // while the paper is dragged more than can be seen is worked out, and only moved then
         // (what the card can do in one picture is worked out as it is, every time: then nothing is left to be put right when it stops)
         let light = self.work[1] * if card.wide { 0.8 } else { 1.25 } < programs.budget();
-        card.loose = (moved || card.loose) && !light && card.at.unwrap().1.elapsed() < STILL;
+        let tight = card.tight == Some((g.size, self.scale));
+        card.loose = (moved || card.loose) && !light && !tight && card.at.unwrap().1.elapsed() < STILL;
         let heavy = card.grid != Grid::default() && self.work[1] > programs.budget();
         let away = card.grid.away(under, unit, view.log).unwrap_or_else(|| {
-            card.grid = Grid { from: under, unit, log: view.log };
+            card.grid = Grid { from: under, unit, log: view.log, shaken };
             // what takes the card more than one picture is moved until it is done: then more than can be seen has to be there
-            (card.part, card.loose) = (None, heavy);
+            (card.part, card.loose, card.heads) = (None, heavy && !tight, ([0.0; 2], [0.0; 2]));
             [0.0; 2]
         });
+        if moved {
+            let (last, to) = card.heads;
+            card.heads = (away, [0, 1].map(|k| to[k] * 0.7 + (away[k] - last[k]) * 0.3));
+        }
         let part = match card.part {
             // (it stays when the paper stops: made anew its dashes would begin elsewhere)
             // (while it moves a new one is begun before the edge of this one comes into sight)
             Some(p) if card.wide && p.holds(away, g.size, if card.loose { MORE / 2.0 } else { 0.0 }) => p,
-            _ => { card.sights.clear(); card.wide = card.loose; Part::new(away, g.size, if card.loose { MORE as i32 } else { 0 }) }
+            _ => {
+                card.sights.clear();
+                card.wide = card.loose;
+                // it is needed a few pictures later: more of it lies where the paper is going
+                let to = card.heads.1;
+                let fast = to[0].abs().max(to[1].abs());
+                let ahead = if card.loose && fast > 1.0 { to.map(|t| (t / fast * MORE * 0.45).round()) } else { [0.0; 2] };
+                Part::new([away[0] + ahead[0], away[1] + ahead[1]], g.size, if card.loose { MORE as i32 } else { 0 })
+            }
         };
         card.part = Some(part);
         if part.cells.iter().any(|&c| c as f64 * self.scale.max(1.0) > programs.widest() as f64) {
@@ -1204,7 +1229,8 @@ impl Scene {
             let seen = [away[0] - beyond[0], away[1] - beyond[1], away[0] + g.size.0 + beyond[0], away[1] + g.size.1 + beyond[1]];
             let more = if card.wide { MORE } else { 0.0 };
             if card.sights.len() <= k {
-                card.sights.push([seen[0] - more, seen[1] - more, seen[2] + more, seen[3] + more]);
+                let ahead = [0, 1].map(|k| if card.wide { (part.from[k] + crate::areas::AROUND) as f64 + MORE - (away[k] + 1e-6).floor() } else { 0.0 });
+                card.sights.push([seen[0] + ahead[0] - more, seen[1] + ahead[1] - more, seen[2] + ahead[0] + more, seen[3] + ahead[1] + more]);
             }
             let looks = Looks {
                 fill: if how != crate::parse::Cmp::Eq && fill[3] > 0.0 { fill } else { [0.0; 4] },
@@ -1228,14 +1254,18 @@ impl Scene {
             self.work[0] += a.cost(self.scale);
             // those that lie on each other are one picture
             if areas.is_empty() && !matches!(sheet.parts.last(), Some((Paint::Area(_), _))) {
-                self.room = self.room.checked_sub(a.room(self.scale))?;
+                let Some(left) = self.room.checked_sub(a.room(self.scale)) else {
+                    self.room = 0;
+                    return None;
+                };
+                self.room = left;
             }
             areas.push(Arc::new(a));
         }
         let numbers_work = numbers.iter().map(|n| n.work).fold(0.0, f64::max);
         card.numbers = numbers;
         let size = g.size;
-        let here = Grid { from: under, unit, log: view.log };
+        let here = Grid { from: under, unit, log: view.log, shaken };
         let below = (how != crate::parse::Cmp::Eq).then_some(matches!(how, crate::parse::Cmp::Lt | crate::parse::Cmp::Le));
         // as long as the paper moves, what was found out near here will do
         let moves = card.at.unwrap().1.elapsed() < STILL;

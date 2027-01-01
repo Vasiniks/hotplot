@@ -18,6 +18,9 @@ pub struct Grid {
     /// pixels to a unit
     pub unit: P,
     pub log: [bool; 2],
+    /// Each row and column stands a little beside its place (`row`). Whole numbers need that from far away: with pixels of exactly 100 units
+    /// gcd(x, y) would be a multiple of 100 everywhere.
+    pub shaken: bool,
 }
 impl Grid {
     pub fn at(&self, x: i32, y: i32) -> P {
@@ -35,7 +38,11 @@ impl Grid {
     pub fn row(&self, axis: usize, first: i32, many: i32) -> Vec<f64> {
         let (from, unit) = (self.from[axis], self.unit[axis] * [1.0, -1.0][axis]);
         let all = first..first + many;
-        if self.log[axis] { all.map(|k| from * 10f64.powf(k as f64 / unit)).collect() } else { all.map(|k| from + k as f64 / unit).collect() }
+        if self.log[axis] { return all.map(|k| from * 10f64.powf(k as f64 / unit)).collect() }
+        // (30 units: as many of them are even, multiples of 3 or of 5 as elsewhere)
+        let most = if self.shaken { (0.3 / self.unit[axis]).min(30.0) } else { 0.0 };
+        let beside = |k: i32| ((k as u32 ^ (axis as u32) << 20).wrapping_mul(0x9e3779b9).rotate_left(13).wrapping_mul(0x85ebca6b) >> 8) as f64 / (1u32 << 23) as f64 - 1.0;
+        all.map(|k| from + k as f64 / unit + if most > 0.0 { beside(k) * most } else { 0.0 }).collect()
     }
     pub fn between(&self, x: f64, y: f64) -> P {
         let along = |from: f64, by: f64, log: bool| if log { from * power10(by) } else { from + by };

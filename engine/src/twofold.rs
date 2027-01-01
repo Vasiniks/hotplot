@@ -107,6 +107,7 @@ pub fn source(f: &Flat) -> Option<Source> {
             Op::Bin(Bin::LogBase, a, b) => format!("over(ln2(v{a}), ln2(v{b}))"),
             Op::Bin(op, a, b) => format!("{}(v{a}, v{b})", match op {
                 Bin::Add => "plus", Bin::Sub => "minus", Bin::Mul => "times", Bin::Div => "over", Bin::Min => "smaller2", Bin::Max => "larger2", Bin::Mod => "rest2", Bin::Arctan2 => "angle22",
+                Bin::Gcd => "divisor2", Bin::Lcm => "multiple2", Bin::RoundTo => "nearest_to2",
                 _ => return None,
             }),
             Op::Long(a, b) => format!("long2(v{a}, v{b})"),

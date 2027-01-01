@@ -89,6 +89,41 @@ fn rest2(a: vec2f, b: vec2f) -> vec2f {
     if (r.x != 0.0 && (r.x < 0.0) != (b.x < 0.0)) { return plus(r, b); }
     return select(r, vec2f(0.0), equal2(r, b));
 }
+// (as `divisor` in formula.wgsl: counted in whole numbers)
+fn whole_number(x: vec2f) -> u32 { return u32(x.x) + bitcast<u32>(i32(x.y)); }
+fn of_whole(n: u32) -> vec2f { return fit(f32(n & 0xffff0000u), f32(n & 0xffffu)); }
+fn divisor_of(m: u32, n: u32) -> u32 {
+    var p = m;
+    var q = n;
+    while (q != 0u) {
+        let r = p % q;
+        p = q;
+        q = r;
+    }
+    return p;
+}
+fn divisor2(a: vec2f, b: vec2f) -> vec2f {
+    let m = nearest2(abs2(a));
+    let n = nearest2(abs2(b));
+    if (!(m.x < 4294967040.0 && n.x < 4294967040.0)) { return none(); }
+    return of_whole(divisor_of(whole_number(m), whole_number(n)));
+}
+fn multiple2(a: vec2f, b: vec2f) -> vec2f {
+    let m = nearest2(abs2(a));
+    let n = nearest2(abs2(b));
+    if (!(m.x < 4294967040.0 && n.x < 4294967040.0)) { return none(); }
+    let d = divisor_of(whole_number(m), whole_number(n));
+    if (d == 0u) { return vec2f(0.0); }
+    return times(of_whole(whole_number(m) / d), n);
+}
+fn nearest_to2(x: vec2f, places: vec2f) -> vec2f {
+    let n = nearest2(places).x;
+    if (undefined(n) || abs(n) > 38.0) { return none(); }
+    var p = single(1.0);
+    for (var i = 0; i < i32(abs(n)); i++) { p = times(p, single(10.0)); }
+    if (n < 0.0) { return times(nearest2(over(x, p)), p); }
+    return over(nearest2(times(x, p)), p);
+}
 fn part_of_one2(x: vec2f) -> vec2f { return minus(x, below2(x)); }
 fn root2(x: vec2f) -> vec2f {
     if (x.x < 0.0) { return none(); }
