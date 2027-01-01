@@ -29,6 +29,8 @@ from .names import Names
 
 DEFAULTS = {"output": "graph.txt", "root": ".", "graphNames": "source", "webPictures": "", "formulaNotes": None,
             "builds": [], "extraNames": [], "hooks": None}
+# the folder of a graph in a notebook that holds the names of the page (notebook.py); it is never in the finished graph
+NOTEBOOK = "**notebook**"
 EMPTY = {"items": [], "names": {}, "locals": {}, "spelling": {}}
 
 
@@ -70,7 +72,7 @@ def lay_out(files, folder, main="main.plot"):
         if not path.resolve().is_relative_to(Path(folder).resolve()):
             raise SystemExit(f"{name} is outside of the project")
         path.parent.mkdir(parents=True, exist_ok=True)
-        if name.startswith("pictures/"):
+        if "pictures" in name.split("/")[:-1]:
             path.write_bytes(base64.b64decode(text.partition(",")[2]))
         else:
             path.write_text(text, "utf-8", newline="\n")

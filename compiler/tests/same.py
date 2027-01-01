@@ -12,7 +12,7 @@ Groups: examples (the playground's, the manual's), desmos (every function and no
 spellings.txt, built and taken over), docs (the blocks in the documentation and the manual), texts (quotes and labels over
 several rows, today's way and the old one), tests (every program and graph that
 the Python tests touch), made (all of those with random mistakes in them), graphs (the graphs they make, taken over, and with
-random changes in them), back (such changes written back into the programs), deep (brackets in brackets), commands (the
+random changes in them), notebooks (a notebook with random changes in its page, its graphs and its programs), back (such changes written back into the programs), deep (brackets in brackets), commands (the
 command line: what it says, the number it ends with, and the files it leaves)."""
 import contextlib
 import hashlib
@@ -32,7 +32,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 SKILL = ROOT / "plugin" / "skills" / "hotplot"
-GROUPS = ["examples", "desmos", "docs", "texts", "tests", "made", "graphs", "back", "renames", "deep", "settings", "commands"]
+GROUPS = ["examples", "desmos", "docs", "texts", "tests", "made", "graphs", "back", "renames", "deep", "settings", "notebooks", "commands"]
 PROGRAMS, EXE = Path(os.environ.get("HOTPLOT_PROGRAMS") or HERE.parent / "target" / "release"), ".exe" if os.name == "nt" else ""
 LONG = 1500                                                    # a recorded answer that is longer is only its sha1
 
@@ -55,9 +55,9 @@ def files_in(folder):
     out = {}
     for p in sorted(Path(folder).rglob("*")):
         name = p.relative_to(folder).as_posix()
-        if name.endswith(".plot") or name in ("project.json", "names.txt", "memory.json", "graph.json", "graph.settings"):
+        if name.endswith(".plot") or p.name in ("notebook.json", "project.json", "names.txt", "memory.json", "graph.json", "graph.settings"):
             out[name] = p.read_bytes().decode("utf-8", "replace").replace("\r\n", "\n")
-        elif name.startswith("pictures/") and p.is_file():
+        elif p.parent.name == "pictures" and p.is_file():
             out[name] = project.data_address(name, p.read_bytes())
     return out
 
@@ -379,6 +379,60 @@ def settings(seed=6, many=1500):
         yield {"do": "compile", "files": files}
         some = {k: r.choice([True, False, 1, 0, 2.5, -1, "BOTH", "NONE", "linear", "logarithmic", "\u00e9\n\"", None, 1.0, 10 ** 20]) for k in r.sample([k for k in KNOWN if k not in ("viewport", "randomSeed")], r.randrange(5))}
         yield {"do": "import", "graph": {"version": 11, **({"randomSeed": r.choice(["", "abc", 3])} if r.random() < 0.5 else {}), "graph": {**paper, **some}, "expressions": {"list": [{"type": "expression", "id": "1", "latex": "a=1"}]}}}
+
+
+PAGE_ROWS = [r"a=3", r"b=a+1", r"f\left(x\right)=ax", r"y=x^2", r"k+1", r"w=\left[1,2,3\right]", r"P=\left(1,2\right)", r"\left(a,b\right)", r"T_{wo}=2", r"y=\left(", "", r"x=3", r"c=0"]
+
+
+def notebook(r):
+    """a page with some expressions and some graphs, some of whose names are also the page's"""
+    state = json.loads((ROOT / "tests" / "graphs" / "notebook.json").read_text("utf-8"))
+    if r.random() < 0.3:
+        return state
+    cells, rows = {}, []
+    for i in r.sample(range(30), r.randrange(1, 7)):
+        if r.random() < 0.5:
+            c = {"id": str(i), "type": "expression-cell", "latex": r.choice(PAGE_ROWS), "color": "#2d70b3", **r.choice([{}, {}, {"hidden": True}, {"slider": {"min": "1"}}])}
+        else:
+            own = graph_of(r.choices(PAGE_ROWS + [r"y=f\left(x\right)+a", r"c=b", r"y=T_{wo}x", r"q=\operatorname{total}\left(w\right)"], k=r.randrange(5)))
+            c = {"id": str(i), "type": "graph-cell", "calculatorState": changed(own, r) if r.random() < 0.3 else own}
+        cells[c["id"]] = c
+        rows.append({"type": "row", "content": [{"type": "column", "content": [{"type": c["type"], "attrs": {"id": c["id"]}}]}]})
+        if r.random() < 0.3:
+            rows.append({"type": "row", "content": [{"type": "column", "content": [{"type": "paragraph", "attrs": {"format": "p"}, "content": [{"type": "text", "text": "a \"text\" é"}]}]}]})
+    return {"version": 1, "cells": cells, "doc": {"type": "doc", "content": rows}}
+
+
+def notebooks(seed=8, many=500):
+    """notebooks taken over; then with something changed in a file, compiled, and the graphs in them alone"""
+    r = random.Random(seed)
+    for n in range(many):
+        page = notebook(r)
+        q = {"do": "import", "graph": page}
+        yield q
+        files = python(q).get("files")
+        if not files:
+            continue
+        yield {"do": "compile", "files": files}
+        plots = [name for name in files if name.endswith(".plot")]
+        for _ in range(3):
+            name, new = r.choice(plots), dict(files)
+            new[name] = r.choice([broken(files[name], r), files[name] + r.choice(["num c5 = 8\n", "num a = 9\n", "quote \"no\"\n", 'folder "f"\n    num z9 = 1\n', "ticker\n    a -> 1\n", 'include "../main.plot"\n', "num s9 = a + b\n"])])
+            if "./main" not in new[name].replace("../main", ""):   # (Python finds that file on the disk; here there is none)
+                yield {"do": "compile", "files": new}
+        told = json.loads(files["notebook.json"])
+        for c in told["cells"].values():
+            if "graph" in c and r.random() < 0.2:
+                c["graph"] = r.choice(["graph-1", "none", "../x", 3])
+        if told["cells"] and r.random() < 0.5:
+            del told["cells"][r.choice(list(told["cells"]))]
+        yield {"do": "compile", "files": {**files, "notebook.json": dump(told)}}
+        yield {"do": "compile", "files": {name: text for name, text in files.items() if not name.endswith(("memory.json", "project.json"))}}      # as if written by hand
+        if n % 12 == 0:
+            other = notebook(r)
+            yield {"do": "commands", "files": {"a.json": dump(page), "b.json": dump(other), **{f"n/{name}": text for name, text in files.items()}},
+                   "rows": [["check", "n"], ["check", "--strict", "n"], ["types", "n"], ["build", "n"], ["differ", "a.json", "n/notebook.txt"], ["differ", "a.json", "b.json"], ["tidy", "--types", "n"], ["import", "b.json", "n"],
+                            ["build", "n", "--out", "o"], ["differ", "b.json", "o/notebook.txt"], ["import", "a.json", "n", "--draft"], ["import", "a.json", "m"], ["check", "m/graph-1"], ["explain", "b", "m/graph-1"]]}
 
 
 def commands(seed=4):

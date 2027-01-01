@@ -34,7 +34,7 @@ impl Files for Texts {
 
     fn picture(&self, name: &str) -> Option<String> {
         let text = self.get(name)?;
-        let data = if name.starts_with("pictures/") { text.split_once(',').map_or("", |(_, data)| data).into() } else { base64(text.as_bytes()) };
+        let data = if name.rsplit_once('/').is_some_and(|(folder, _)| folder.split('/').any(|part| part == "pictures")) { text.split_once(',').map_or("", |(_, data)| data).into() } else { base64(text.as_bytes()) };
         Some(data_address(name, &data))
     }
 
@@ -52,6 +52,9 @@ pub fn data_address(name: &str, data: &str) -> String {
     };
     format!("data:image/{kind};base64,{data}")
 }
+
+/// the folder of a graph in a notebook that holds the names of the page (notebook.rs); it is never in the finished graph
+pub const NOTEBOOK: &str = "**notebook**";
 
 /// project.json
 pub struct Settings {

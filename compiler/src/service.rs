@@ -4,12 +4,13 @@
 //! compile       files, main           {"graph", "count", "places", "ids", "types", "parts", "hidden", "notes", "warnings"} or {"mistakes"}
 //!                                     places: {file: {line: [first, last] item number}}, ids: {item id: [file, line, made together with others]}
 //! back          files, main, before, after    back.rs: changes made in the graph, as changes of the program
-//! import        graph                 {"files", "said"}, a program that makes this graph
+//! import        graph                 {"files", "said"}, a program that makes this graph (or notebook)
 //! tidy          text, types (true, false or null: leave them)     {"text"} or {"error", "line"}
 //! from_desmos   text                  {"text", "left"}
 //! explain       files, main, name     {"text"}
 //! words         {}                    everything the language knows by itself, for colours, completing and explaining
 //! ```
+//! A notebook (notebook.rs; one of its files is notebook.json) compiles to {"notebook", "count", "notes"} or {"mistakes"}.
 //! files is {name: text}; the text of a picture is its data address. A mistake is {"file", "line", "text"}; file and line
 //! may be null.
 use crate::back::write_back;
@@ -20,8 +21,9 @@ use crate::formula::{self, split_define};
 use crate::fragile::FRAGILE;
 use crate::functions::about;
 use crate::graphs::{items, text_of, whole};
-use crate::importer::take_over;
+use crate::importer::{Imported, take_over};
 use crate::json::{self, Object};
+use crate::notebook;
 use crate::project::{Project, Texts};
 use crate::python::{split_lines, strip};
 use crate::settings;
@@ -72,6 +74,7 @@ pub fn answer(q: &Value) -> Value {
             let graph = |key: &str| whole(q[key].as_object().cloned().unwrap_or_default());
             Ok(write_back(files, main, graph("before"), graph("after"))?)
         }),
+        "import" if q["graph"].as_object().is_some_and(notebook::is_page) => page_imported(&q["graph"]),
         "import" => imported(q["graph"].as_object().cloned().unwrap_or_default()),
         "tidy" => tidied(text("text"), q["types"].as_bool()),
         "from_desmos" => from_desmos(text("text")),
@@ -114,7 +117,7 @@ pub fn mistakes(said: &str, main: &str) -> Vec<Value> {
             continue;
         }
         let own = |end: &'static str| row.split_once(&format!("{end}:")).map(|(file, rest)| (format!("{file}{end}"), rest));
-        let placed = own(".plot").filter(|(file, _)| file != ".plot" && !file.contains(':')).or_else(|| own(settings::FILE).filter(|(file, _)| file == settings::FILE));
+        let placed = own(".plot").filter(|(file, _)| file != ".plot" && !file.contains(':')).or_else(|| own(settings::FILE).filter(|(file, _)| file.strip_suffix(settings::FILE).is_some_and(|before| before.is_empty() || before.ends_with('/') && !before.contains([':', ' ']))));
         let placed = placed.and_then(|(file, rest)| {
             let (line, message) = rest.split_once(": ")?;
             Some((file, line.parse::<usize>().ok()?, message))
@@ -133,6 +136,15 @@ fn own_name<'a>(file: &'a str, main: &'a str) -> &'a str {
 }
 
 fn compiled(files: &Texts, main: &str) -> Answer {
+    if notebook::is_notebook(files) {
+        return Ok(match notebook::compiled(files) {
+            Ok(done) => {
+                let notes: Vec<Value> = done.notes().iter().filter_map(|m| mistakes(m, main).into_iter().next()).collect();
+                json!({"count": done.page["cells"].as_object().map_or(0, |cells| cells.len()), "notebook": done.page, "notes": notes})
+            }
+            Err(Refused(said)) => json!({"mistakes": mistakes(&said, main)}),
+        });
+    }
     let made = || {
         let project = Project::new(files)?;
         let mut done = compile(&project)?;
@@ -194,9 +206,22 @@ fn imported(graph: Object) -> Answer {
     if let Ok(typed) = types_into(&made.files, "") {
         made.files.extend(typed.into_iter().map(|(file, text, _)| (file.to_string(), text)));
     }
+    Ok(told_files(made))
+}
+
+fn told_files(mut made: Imported) -> Value {
     made.files.sort_by(|a, _, b, _| a.split('/').cmp(b.split('/')));
     let files: Object = made.files.into_iter().map(|(name, text)| (name, text.into())).collect();
-    Ok(json!({"files": files, "said": made.said.join("\n") + "\n"}))
+    json!({"files": files, "said": made.said.join("\n") + "\n"})
+}
+
+fn page_imported(page: &Value) -> Answer {
+    let none = Texts::new();
+    let made = notebook::take_page(&none, page.as_object().unwrap_or(&Object::new()), true, &|_| HashMap::new())?;
+    if made.wrong > 0 {
+        return Err(Refused(made.wrong.to_string()).into());
+    }
+    Ok(told_files(made))
 }
 
 fn tidied(text: &str, types: Option<bool>) -> Answer {

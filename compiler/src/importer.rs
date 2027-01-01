@@ -4,7 +4,7 @@
 //! One that has a project.json and a names.txt (names.rs) gets those names and folders; what they leave out is told.
 //! Building the result gives the graph back exactly; that is checked at the end.
 use crate::arrange::{Arranger, Dot, Slot, each_slot};
-use crate::build::{Builder, Refused, compile_with, field_of, is_complex, roomy};
+use crate::build::{without_page, Builder, Refused, compile_with, field_of, is_complex, roomy};
 use crate::bytes::{base64, from_base64, sha1_hex};
 use crate::check::{Actions, is_free, rings, sets_of};
 use crate::declaration::{Decl, Field, Fields, Kind, Var};
@@ -1330,7 +1330,7 @@ fn try_over(project: &Project, state: &Object, draft: bool, rows: &HashMap<Str, 
         again.set.source_names = project.set.source_names;
         roomy(|| learn_spelling(memory, &items, &taker.state, &again))?;
         let mut made = compile_with(&again, memory.clone())?;
-        Ok(differences(&made.graph(&again, true)?, &taker.state))
+        Ok(differences(&made.graph(&again, true)?, &without_page(taker.state.clone())))
     })();
     done.different = match built {
         Ok(different) => different,

@@ -15,7 +15,7 @@ FORMULAS = ("center", "width", "height", "angle", "opacity", "mask", "colorLatex
 # formulas one level further down
 INSIDE = {"clickableInfo": ("latex",), "slider": ("min", "max", "step", "animationPeriod"), "domain": ("min", "max"),
           "parametricDomain": ("min", "max"), "polarDomain": ("min", "max"), "parametricDomain3Du": ("min", "max"), "parametricDomain3Dv": ("min", "max"),
-          "parametricDomain3Dphi": ("min", "max"), "cdf": ("min", "max"),
+          "parametricDomain3Dr": ("min", "max"), "parametricDomain3Dphi": ("min", "max"), "cdf": ("min", "max"),
           "vizProps": ("binAlignment", "breadth", "axisOffset")}
 IN_LABEL = re.compile(r"\$\{([A-Za-z])_(?:\{([A-Za-z0-9]+)\}|([A-Za-z0-9]+))\}|\$\{([A-Za-z])\}")
 RADIUS = re.compile(r"(?:\\ |\s)*r(?:\\ |\s)*=")
@@ -23,6 +23,10 @@ PICTURE = re.compile(r"data:image/([a-z+]+);base64,")
 
 
 def load(path):
+    return whole(opened(path))
+
+
+def opened(path):
     """a graph file: its JSON, or that JSON as a quoted string (what copying Calc.getState() out of a console gives)"""
     text = Path(path).read_text("utf-8").strip()
     if text[:1] in "'\"" and text[:1] == text[-1:]:
@@ -30,7 +34,7 @@ def load(path):
             text = json.loads(text)
         except ValueError:
             text = re.sub(r"\\(['\"\\])", r"\1", text[1:-1]) if "\\\\" in text else text[1:-1]
-    return whole(json.loads(text))
+    return json.loads(text)
 
 
 UNSAID = {"center": "\\left(0,0\\right)", "width": "10", "height": "10"}

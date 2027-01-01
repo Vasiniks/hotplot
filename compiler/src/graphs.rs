@@ -14,9 +14,9 @@ pub const FORMULAS: [&str; 15] = ["center", "width", "height", "angle", "opacity
     "pointOpacity", "pointSize", "movablePointSize", "labelSize", "labelAngle"];
 /// formulas one level further down
 #[rustfmt::skip]
-pub const INSIDE: [(&str, &[&str]); 10] = [("clickableInfo", &["latex"]), ("slider", &["min", "max", "step", "animationPeriod"]), ("domain", &["min", "max"]),
+pub const INSIDE: [(&str, &[&str]); 11] = [("clickableInfo", &["latex"]), ("slider", &["min", "max", "step", "animationPeriod"]), ("domain", &["min", "max"]),
     ("parametricDomain", &["min", "max"]), ("polarDomain", &["min", "max"]), ("parametricDomain3Du", &["min", "max"]), ("parametricDomain3Dv", &["min", "max"]),
-    ("parametricDomain3Dphi", &["min", "max"]), ("cdf", &["min", "max"]), ("vizProps", &["binAlignment", "breadth", "axisOffset"])];
+    ("parametricDomain3Dr", &["min", "max"]), ("parametricDomain3Dphi", &["min", "max"]), ("cdf", &["min", "max"]), ("vizProps", &["binAlignment", "breadth", "axisOffset"])];
 
 /// has it something no graph of Desmos has: a slider that is a number, a formula that is a list?
 pub fn is_odd(e: &Object) -> bool {

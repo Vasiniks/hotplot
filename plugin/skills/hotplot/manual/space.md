@@ -37,6 +37,7 @@ shape ball = sphere((0, 0, 1), 2)
 ```
 
 - Letters with a meaning: `x`, `y`, `z`; `r`, `theta` and `z` around the z axis; `ρ`, `theta` and `φ` around the middle (`ρ = 2 + sin(φ)`); `t` goes along a curve, `u` and `v` over a surface. `z`, `ρ` and `φ` can't be names.
+- How far the letters go is said with the options `parametricDomain` (t), `parametricDomain3Du`, `parametricDomain3Dv`, `polarDomain` (theta), `parametricDomain3Dr` and `parametricDomain3Dphi`, each like `0 to 2`.
 - `P.z` is the third part of a point, `abs(P)` how far it is from the middle, `P * Q` the dot product. The cross product has no word yet: `latex "P\\times Q"`.
 - A surface has a `color`, but no opacity. A formula without z, like `y = x^2`, is a flat curve; with `extendTo3D: yes` it goes up as a wall.
 - Shapes: `segment(P, Q)`, `vector(P, Q)`, `triangle(P, Q, R)`, `sphere(center, radius)`. `polygon`, `circle`, `line` and what turns or moves shapes aren't there.

@@ -17,8 +17,8 @@ Text that compiles to a Desmos graph. A project is a folder with a `main.plot`; 
 | `manual/data.md` | `match`, `record`, `when`, all of `table`, `enum` and `part` |
 | `manual/matrices.md` | matrices: `[1, 2; 3, 4]`, solving equations, turning points |
 | `manual/testing.md` | a longer `play` script, what a mistake means |
-| `manual/projects.md` | `import` of a graph, several files, all commands |
-| `manual/geometry.md`, `manual/space.md` | Desmos Geometry, 3D |
+| `manual/projects.md` | `import`, several files, all commands |
+| `manual/geometry.md`, `manual/space.md`, `manual/notebook.md` | Geometry, 3D, notebooks |
 | `manual/functions.md` | Desmos's functions, the hidden ones too. Search it, don't read it |
 
 Complete programs: `examples/shop` (table, part, sequence), `examples/motion` (ticker, lists), `examples/plots` (curves, data), `examples/catch-the-star` (several files, a picture).

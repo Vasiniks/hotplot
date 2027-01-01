@@ -200,6 +200,7 @@ parametricDomain | parametricDomain: 0 to 2 * pi | From where to where t goes in
 polarDomain | polarDomain: 0 to 6 * pi | From where to where theta goes in a curve like r = theta.
 parametricDomain3Du | parametricDomain3Du: -1 to 1 | From where to where u goes in a surface like (u, v, u * v) (Desmos 3D).
 parametricDomain3Dv | parametricDomain3Dv: -1 to 1 | From where to where v goes in a surface like (u, v, u * v) (Desmos 3D).
+parametricDomain3Dr | parametricDomain3Dr: 1 to 2 | From where to where r goes in a surface like z = r (Desmos 3D).
 parametricDomain3Dphi | parametricDomain3Dphi: 0 to pi | From where to where φ goes in a surface like ρ = φ (Desmos 3D).
 clickDescription | clickDescription: "throws the ball" | What a screen reader says of something that can be clicked.
 dragMode | dragMode: "XY" | How it can be dragged: "NONE", "X", "Y", "XY" or "AUTO". A point with a click is not dragged: Desmos would ignore the click.

@@ -25,7 +25,7 @@ YIELDS = set("""derivative nthroot arccsch arcsech arccoth det trace rref rank r
 chisqtest chisqgof tscore null pleft pright score dof stderr conf lower upper estimate
 parallel perpendicular anglebisector glider angles directedangles supplement sphere""".split())      # functions of Desmos, too, but no reserved words: what a program itself calls so comes first (build.py, given_back)
 WORDS = {"pi", "tau", "theta", "infinity", "dt", "index", "width", "height"}
-RANGES = ("domain", "parametricDomain", "polarDomain", "parametricDomain3Du", "parametricDomain3Dv", "parametricDomain3Dphi")          # options that go from here to there
+RANGES = ("domain", "parametricDomain", "polarDomain", "parametricDomain3Du", "parametricDomain3Dv", "parametricDomain3Dr", "parametricDomain3Dphi")          # options that go from here to there
 SYNTAX = set("if then else for in with and or not match when enum table record layers sequence test var fcn draw action image "
              "folder include every raw latex json yes no to".split())
 RESERVED = BUILTINS | WORDS | SYNTAX | {"sum", "product", "integral"}

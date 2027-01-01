@@ -14,7 +14,7 @@ use crate::json::{Object, equal};
 use crate::load::load;
 use crate::names::{Locals, desmos};
 use crate::parts::Parts;
-use crate::project::{Memory, NamesOf, Project};
+use crate::project::{Memory, NOTEBOOK, NamesOf, Project};
 use crate::python::close_matches;
 use crate::rename::rename;
 use crate::room;
@@ -216,8 +216,8 @@ impl Builder {
         if let Some(id) = self.ids.get(key) {
             return id.clone();
         }
-        if key.strip_prefix("folder:") == Some(CONSTRUCTION) {
-            return CONSTRUCTION.into();
+        if let Some(own) = [CONSTRUCTION, NOTEBOOK].into_iter().find(|own| key.strip_prefix("folder:") == Some(own)) {
+            return own.into();
         }
         let words: Vec<&str> = key.split(|c: char| !c.is_ascii_alphanumeric()).filter(|s| !s.is_empty()).collect();
         let base = format!("src-{}", words.join("-"));
@@ -961,12 +961,27 @@ fn written_twice(every: &[Decl], both: Vec<(usize, Str)>) -> Vec<String> {
     }))
 }
 
+/// a graph of a notebook without the names of the page
+pub fn without_page(mut state: Object) -> Object {
+    let is_page = |e: &Value| e["id"] == NOTEBOOK || e["folderId"] == NOTEBOOK;
+    if items(&state).iter().any(|e| e["id"] == NOTEBOOK)
+        && let Some(list) = state.get_mut("expressions").and_then(|e| e.get_mut("list")).and_then(Value::as_array_mut)
+    {
+        list.retain(|e| !is_page(e));
+    }
+    state
+}
+
 impl Compiled {
     /// the finished graph; old_names: with the names it had before (memory.json)
     pub fn graph(&mut self, project: &Project, old_names: bool) -> Result<Object> {
         if old_names {
-            return Ok(self.state.clone());
+            return Ok(without_page(self.state.clone()));
         }
+        Ok(without_page(self.with_page(project)?))
+    }
+    /// ... and with the names of the notebook's page
+    fn with_page(&mut self, project: &Project) -> Result<Object> {
         let state = self.in_source_order(project)?;
         if !project.set.source_names {
             return Ok(state);
@@ -1057,7 +1072,7 @@ impl Compiled {
 
     /// the Desmos formula of a name (or of a drawing, picture ... by its title) as the built graph has it
     pub fn explain(&mut self, project: &Project, name: &str) -> Result<String> {
-        let mut graph = self.graph(project, false)?;
+        let mut graph = self.with_page(project)?;
         let path: Vec<&str> = name.split('.').collect();
         let is_word = |s: &&str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_');
         let mut name: Str = name.into();

@@ -27,7 +27,7 @@ pub fn differences(a: &Object, b: &Object) -> Vec<String> {
     out
 }
 
-fn fields(a: &Object, b: &Object, of: &str, width: usize, but: &str) -> Vec<String> {
+pub fn fields(a: &Object, b: &Object, of: &str, width: usize, but: &str) -> Vec<String> {
     let get = |o: &Object, k: &str| o.get(k).cloned().unwrap_or(Value::Null);
     let said = |v: &Value| head(&if let Value::String(s) = v { s.clone() } else { value_repr(v) }, width).to_string();
     let keys = a.keys().chain(b.keys().filter(|k| !a.contains_key(*k)));

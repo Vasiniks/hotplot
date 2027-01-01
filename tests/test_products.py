@@ -1,10 +1,13 @@
 """Programs for Desmos Geometry and Desmos 3D. tests/graphs: what those pages gave when their own tools were used (engine/tools/pages.mjs), taken over and built again."""
 import json
+import tempfile
 import unittest
 from pathlib import Path
 
-from hotplot import service
+from hotplot import notebook, service
+from hotplot.build import compile_project, explain
 from hotplot.graphs import CONSTRUCTION
+from hotplot.project import Project, lay_out
 
 GRAPHS = Path(__file__).resolve().parent / "graphs"
 GEOMETRY = 'product: "geometry-calculator"\n'
@@ -33,9 +36,10 @@ class Products(unittest.TestCase):
         for path in sorted(GRAPHS.glob("*.json")):
             with self.subTest(path.name):
                 r = taken(json.loads(path.read_text("utf-8")))
-                self.assertIn("built again: the same graph", r["said"])
+                self.assertIn("built again: the same", r["said"])
+                self.assertNotIn("DIFFERENCES", r["said"])
                 for name, text in r["files"].items():
-                    if name.endswith(".plot"):
+                    if name.endswith(".plot") and path.name != "notebook.json":         # (its page has a row on purpose that reads what isn't there)
                         self.assertEqual(text.count("latex"), text.count("times") + text.count("surface"), text)      # what the language has no word for
                         self.assertNotIn("raw", text)
 
@@ -108,6 +112,59 @@ class Products(unittest.TestCase):
 
     def test_a_z_of_its_own_elsewhere(self):
         self.assertEqual([e["latex"] for e in self.rows("num z = 3\nnum a = z + 1\n", "")], ["z=3", "a=z+1"])
+
+
+class Notebooks(unittest.TestCase):
+    def setUp(self):
+        self.page = json.loads((GRAPHS / "notebook.json").read_text("utf-8"))
+        self.files = taken(self.page)["files"]
+
+    def test_programs(self):
+        self.assertEqual(self.files["graph-2/main.plot"], 'include "../main.plot"\n\ny = a * x\n    color: red\n')
+        self.assertIn("num b = a + 1\n", self.files["main.plot"])
+        told = json.loads(self.files["notebook.json"])
+        self.assertEqual([c["graph"] for c in told["cells"].values()], ["graph-1", "graph-2", "graph-3", "graph-4"])
+        self.assertEqual(told["doc"], self.page["doc"])
+
+    def test_there_and_back(self):
+        made = service.call({"do": "compile", "files": self.files})
+        self.assertEqual(notebook.differences(made["notebook"], self.page), [])
+        self.assertEqual(list(made["notebook"]["cells"]), sorted(self.page["cells"], key=int))
+        self.assertEqual(taken(made["notebook"])["files"], self.files)
+
+    def test_names_of_the_page(self):
+        files = {**self.files, "main.plot": "num a = 3\n"}
+        self.assertEqual([(m["file"], m["line"], m["text"]) for m in service.call({"do": "compile", "files": files})["mistakes"]], [("graph-1/main.plot", n, "nothing is called f") for n in (5, 7)])
+        files = {**self.files, "graph-2/main.plot": 'include "../main.plot"\n\nnum b = 7\ny = b * x\n'}      # its own b, not the page's
+        cells = service.call({"do": "compile", "files": files})["notebook"]["cells"]
+        self.assertEqual([e["latex"] for e in cells["4"]["calculatorState"]["expressions"]["list"]], ["b=7", r"y=b\cdot x"])
+
+    def test_a_name_of_the_page_is_explained(self):
+        with tempfile.TemporaryDirectory() as folder:
+            lay_out(self.files, folder)
+            self.assertEqual(explain(Project(Path(folder, "graph-2")), "b").splitlines()[-1], "b=a+1")
+
+    def test_rows_of_the_page(self):
+        text = self.files["main.plot"].replace("num b = a + 1", "num b = a + 1\nnum c5 = 8").replace("y = x\n    color: blue\n", "")
+        page = service.call({"do": "compile", "files": {**self.files, "main.plot": text}})["notebook"]
+        fresh = [i for i, c in page["cells"].items() if c.get("latex") == "c_{5}=8"]
+        self.assertEqual(len(fresh), 1)
+        self.assertNotIn("8", notebook.in_doc(page["doc"]))                            # y = x is gone
+        self.assertEqual(notebook.in_doc(page["doc"])[-1], fresh[0])
+        self.assertEqual(set(notebook.in_doc(page["doc"])), set(page["cells"]))
+
+    def test_what_a_page_cannot_hold(self):
+        for more, want in (('quote "no"\n', "no text"), ("folder \"f\"\n    num z9 = 1\n", "no folder"), ("ticker\n    a -> 1\n", "no ticker")):
+            said = service.call({"do": "compile", "files": {**self.files, "main.plot": self.files["main.plot"] + more}})
+            self.assertIn(want, said["mistakes"][0]["text"])
+
+    def test_other_projects_include_as_before(self):
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "shared.plot").write_text("num a = 3\n", "utf-8")
+            Path(folder, "p").mkdir()
+            Path(folder, "p", "main.plot").write_text('include "../shared.plot"\nnum b = a\n', "utf-8")
+            graph = compile_project(Project(Path(folder, "p")))[1]()
+            self.assertEqual([e["latex"] for e in graph["expressions"]["list"]], ["a=3", "b=a"])
 
 
 if __name__ == "__main__":

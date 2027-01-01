@@ -2,7 +2,7 @@
 use crate::fragile::is_fragile;
 
 /// options that go from here to there: `parametricDomain: 0 to 2pi`
-pub const RANGES: [&str; 6] = ["domain", "parametricDomain", "polarDomain", "parametricDomain3Du", "parametricDomain3Dv", "parametricDomain3Dphi"];
+pub const RANGES: [&str; 7] = ["domain", "parametricDomain", "polarDomain", "parametricDomain3Du", "parametricDomain3Dv", "parametricDomain3Dr", "parametricDomain3Dphi"];
 
 /// the functions of Desmos (sorted, as all of these)
 #[rustfmt::skip]

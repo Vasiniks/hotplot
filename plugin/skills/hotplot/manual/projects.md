@@ -62,7 +62,7 @@ Only in Desmos 3D, whose `viewport` has a third part, `z -5 to 5`:
 | `worldRotation3D` | how the space is turned: nine numbers with commas, a matrix row by row |
 | `axis3D`, `speed3D` | around which axis it turns by itself (three numbers), and how fast (0: not at all) |
 | `perspectiveDistortion` | how much smaller things get far away: 0 not at all, 1 is usual |
-| `showAxis3D`, `showNumbers3D`, `showAxisLabels3D`, `showPlane3D`, `showBox3D` | `no`: without the axes, their numbers, their letters, the plane z = 0, the box |
+| `showAxis3D`, `showNumbers3D`, `showAxisLabels3D`, `showPlane3D`, `showBox3D` | `no`: without the axes, their numbers, their letters, the plane z = 0, the box. Without the box nothing is cut off at its sides, either |
 | `disableLighting` | `yes`: surfaces without light and shade |
 | `userLockedRotation` | `yes`: nobody can turn it |
 

@@ -23,7 +23,7 @@ from .groups import apart, doings, joined
 from .names import Locals, desmos
 from .parts import NAMED, put_in_place
 from .parts import walk as within
-from .project import Project, data_address
+from .project import NOTEBOOK, Project, data_address
 from .rename import rename
 from .short import ONE, expand_all, writes
 from .steps import Cannot, late, merged, nested
@@ -272,6 +272,7 @@ def given_back(items):
 def load(project):
     """every declaration of the source in order (d["home"]: its folder or None); the ticker or None; graph.json; its parts (parts.py)"""
     decls, tickers = [], []
+    in_notebook = os.path.exists(project.path("..", "notebook.json"))
 
     def file(name, asked):
         """[declaration] of a file and those it includes"""
@@ -279,8 +280,17 @@ def load(project):
         if name in seen or not os.path.exists(path):
             raise Refused(f"{asked}: " + ("included twice: " if name in seen else "no such file: ") + name)
         seen.add(name)
-        return [y for d in syntax.read(Path(path).read_text("utf-8"), name)
-                for y in (file(d["name"], f"{d['file']}:{d['line']}") if d["kind"] == "include" else [d])]
+        out = []
+        for d in syntax.read(Path(path).read_text("utf-8"), name):
+            if d["kind"] != "include":
+                out.append(d)
+            elif name.startswith("../") or not in_notebook or not d["name"].startswith("../"):
+                out += file("../" * (in_notebook and name.startswith("../")) + d["name"], f"{d['file']}:{d['line']}")
+            else:                                             # the names of its page
+                around = syntax.read(f'folder "{NOTEBOOK}"\n    p = 0\n', d["file"])[0]
+                around["items"], around["line"] = file(d["name"], f"{d['file']}:{d['line']}"), d["line"]
+                out.append(around)
+        return out
 
     def walk(ds, home):
         for d in ds:
@@ -311,6 +321,10 @@ def load(project):
         items, parts = put_in_place(items)
         parts.loops, parts.words = loops, words
         walk([y for d in items for y in apart(d)], None)
+        if in_notebook:                                       # a name of the page that this graph defines once more is its own here
+            page = lambda d: d["home"] and d["home"]["name"] == NOTEBOOK  # noqa: E731
+            own = {d["name"] for d in decls if named(d) and not page(d)}
+            decls[:] = [d for d in decls if not page(d) or named(d) and d["name"] not in own]
     except syntax.SourceError as e:
         raise Refused(str(e))
     defined = {d["name"] for d in decls if named(d)}
@@ -432,8 +446,8 @@ class Builder:
             return self.was[key]["id"]
         if key in self.ids:
             return self.ids[key]
-        if key == "folder:" + CONSTRUCTION:
-            return CONSTRUCTION
+        if key in ("folder:" + CONSTRUCTION, "folder:" + NOTEBOOK):
+            return key[7:]
         base = i = "src-" + re.sub(r"[^A-Za-z0-9]+", "-", key).strip("-")
         k = 2
         while i in self.ids.values():
@@ -903,15 +917,25 @@ def compile_(project, memory=None):
         raise Refused("\n".join(once([told(d, m) for d, m, refused in matrices(b.decls) if refused]) or wrong))       # A[1] of a matrix: its type isn't what is wrong
     state = project.hook("after", state)
 
-    def finish(old_names=False):
+    def finish(old_names=False, page=False):
+        """page: with the names of the notebook's page, which are in no finished graph"""
         if old_names:
-            return state
+            return without_page(state)
         done = in_source_order(state, order, b, new_names)
+        done = done if page else without_page(done)
         return with_new_names(done) if new_names else done
 
     def with_new_names(s):
         return rename(s, b.now(), project.set["formulaNotes"], project.set["extraNames"])
     return state, finish, with_new_names if new_names else (lambda s: s), b
+
+
+def without_page(state):
+    """a graph of a notebook without the names of the page"""
+    items = state["expressions"]["list"]
+    if not any(e["id"] == NOTEBOOK for e in items):
+        return state
+    return {**state, "expressions": {**state["expressions"], "list": [e for e in items if NOTEBOOK not in (e["id"], e.get("folderId"))]}}
 
 
 def build(project, out=None, old_names=False, only_graph=False, say=print):
@@ -954,7 +978,7 @@ def build(project, out=None, old_names=False, only_graph=False, say=print):
 def explain(project, name):
     """the Desmos formula of a name (or of a drawing, picture ... by its title) as the built graph has it"""
     state, finish, _, b = compile_project(project)
-    done = {e["id"]: e for e in finish()["expressions"]["list"]}
+    done = {e["id"]: e for e in finish(False, True)["expressions"]["list"]}
     if re.fullmatch(r"[A-Za-z0-9]+\.[A-Za-z0-9]+", name) and joined(*name.split(".")) in b.names:
         name = joined(*name.split("."))                       # jokers.cost
     found = [d for d in b.decls if d.get("name") == name or name in d.get("defines", ())]

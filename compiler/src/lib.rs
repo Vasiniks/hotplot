@@ -15,6 +15,7 @@ pub mod importer;
 pub mod json;
 mod load;
 mod names;
+pub mod notebook;
 mod parts;
 pub mod project;
 pub mod python;

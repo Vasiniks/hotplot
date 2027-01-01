@@ -14,10 +14,10 @@ import re
 from pathlib import Path
 
 from . import settings, syntax
-from .build import FIELD_OF, FREE, IN_LABEL, WORD, Builder, compile_project, is_complex, load as load_source
+from .build import FIELD_OF, FREE, IN_LABEL, WORD, Builder, compile_project, is_complex, load as load_source, without_page
 from .differ import differences
 from .formula import SUMS, raw, read, show, split_define
-from .graphs import CONSTRUCTION, FORMULAS, INSIDE, ONLY_THERE, SPACE, SURFACE, MOVES, PICTURE, Kinds, formula_of, functions, labels, letters, load, object_of, product, odd, spots, ticker_spots, tint
+from .graphs import CONSTRUCTION, FORMULAS, INSIDE, ONLY_THERE, SPACE, SURFACE, MOVES, PICTURE, Kinds, formula_of, functions, labels, letters, load, object_of, product, odd, spots, ticker_spots, tint, whole
 from .check import endless, late, rings, sets_of
 from .groups import arrange, dot, inner
 from .names import desmos, guess, guess_local
@@ -742,7 +742,7 @@ def take_over(graph, folder, draft=False):
     project = Project(folder)
     if not project.known:
         project.set["graphNames"] = "kept"
-    state = load(graph)
+    state = whole(graph) if isinstance(graph, dict) else load(graph)
     plain, first = set(), None
     while True:                                               # a row that can't be told in the source is kept as Desmos has it
         taker = Taker(project, state, draft, plain=frozenset(plain))
@@ -755,7 +755,7 @@ def take_over(graph, folder, draft=False):
             write_project(project, files, pictures, memory)
             memory = learn_spelling(taker, project)
             write_project(project, files, pictures, memory)
-            different = differences(compile_project(project, memory)[1](True), state)
+            different = differences(compile_project(project, memory)[1](True), without_page(state))
             rows_there = {e["id"] for e in taker.items if e["type"] in ("expression", "image")}
             ids = {d.split(" ")[1].rstrip(":") for d in different if d.startswith("item ")} & rows_there | {"ticker" for d in different if d.startswith("ticker:")}
         except (SystemExit, ValueError, LookupError, TypeError, syntax.SourceError) as e:

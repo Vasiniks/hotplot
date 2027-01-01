@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from hotplot import functions, settings
+from hotplot import functions, notebook, settings
 from hotplot.build import compile_project
 from hotplot.project import Project
 from hotplot.syntax import BUILTINS, YIELDS
@@ -57,6 +57,21 @@ class Manual(unittest.TestCase):
                     Path(folder, "graph.settings").write_text(told, "utf-8")
                     self.right(folder)
                     self.assertEqual(tidy(code), code)
+
+    def test_programs_for_notebooks(self):
+        page, graph = (re.findall(rf"^```{kind}\n(.*?)^```", read(SKILL / "manual" / "notebook.md"), re.M | re.S)[0] for kind in ("page", "graph"))
+        cell = {"id": "0", "type": "graph-cell", "graph": "graph-1"}
+        doc = {"type": "doc", "content": [{"type": "row", "content": [{"type": "column", "content": [{"type": "graph-cell", "attrs": {"id": "0"}}]}]}]}
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "graph-1").mkdir()
+            Path(folder, "main.plot").write_text(page, "utf-8")
+            Path(folder, "graph-1", "main.plot").write_text(graph, "utf-8")
+            Path(folder, "notebook.json").write_text(json.dumps({"version": 1, "cells": {"0": cell}, "doc": doc}), "utf-8")
+            made, builders = notebook.compiled(folder)
+            self.assertEqual([m for _, b in builders for m in b.missing_types() + b.slow + b.notes], [])
+            self.assertEqual([e["latex"] for e in made["cells"]["0"]["calculatorState"]["expressions"]["list"]], [r"y=w_{ave}\left(x\right)+a"])
+            self.assertEqual(len(notebook.in_doc(made["doc"])), 3)
+        self.assertEqual((tidy(page), tidy(graph)), (page, graph))
 
     def test_example_projects(self):
         for folder in (SKILL / "examples").iterdir():
