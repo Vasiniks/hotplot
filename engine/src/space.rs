@@ -1324,12 +1324,12 @@ mod tests {
         }
     }
 
-    /// A part of the plane is coarse in the first picture of a window, and in the end what it is without one. (Beside something with a height it goes
+    /// A part of the plane is coarse in the first picture of a window, and in the end what it is without one. (With its own switch for that it goes
     /// through the whole box.)
     #[test]
     fn a_part_of_the_plane_gets_finer() {
-        let deep = ["F(p)=(p.x^2-p.y^2+x,2p.xp.y+y)", "G(p)=F(F(F(F(F(F(F(F(p))))))))", "\\left|G(G(G(G(G(G(G(G((x,y)))))))))\\right|<2", "x^2+y^2<4", "z=1.5"];
-        let list: Vec<Json> = deep.iter().enumerate().map(|(i, l)| json!({ "type": "expression", "id": i.to_string(), "latex": l, "color": "#c74440" })).collect();
+        let deep = ["F(p)=(p.x^2-p.y^2+x,2p.xp.y+y)", "G(p)=F(F(F(F(F(F(F(F(p))))))))", "\\left|G(G(G(G(G(G(G(G((x,y)))))))))\\right|<2", "x^2+y^2<4"];
+        let list: Vec<Json> = deep.iter().enumerate().map(|(i, l)| json!({ "type": "expression", "id": i.to_string(), "latex": l, "color": "#c74440", "extendTo3D": true })).collect();
         let view = json!({ "xmin": -2, "xmax": 2, "ymin": -2, "ymax": 2, "zmin": -2, "zmax": 2 });
         let load = || Graph::load(&json!({ "version": 11, "expressions": { "list": list }, "graph": { "viewport": view, "product": "graphing-3d" } }), (1000.0, 600.0)).unwrap();
         let (mut still, mut live) = (load(), load());
