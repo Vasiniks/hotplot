@@ -5,7 +5,6 @@ use crate::code::{Bin, Code, Fold, For, Id, Map, Node, Un};
 use crate::graph::Graph;
 use crate::num::{self, Num, NAN};
 use crate::parse::Cmp;
-use crate::row::Row;
 use crate::run::{bin, place_in, un, Folding};
 use crate::value::{Point, Ty, Val, NO_POINT};
 use std::rc::Rc;
@@ -113,12 +112,34 @@ impl Cond {
 enum Cols {
     Num(Col),
     Point([Col; 2]),
-    /// a list or the like, the same for all
+    /// a list, the same for all
     Still(Val),
+    /// a list for each, element by element; all are equally long
+    Lists(Rc<Vec<Cols>>),
 }
+/// longer ones would fill the memory: then it goes round by round
+const LONG: usize = 1000;
 impl Cols {
     fn of(v: Val) -> Cols {
         match v { Val::Num(n) => Cols::Num(Col::One(n)), Val::Point(p) => Cols::Point(p.map(Col::One)), v => Cols::Still(v) }
+    }
+    fn len(&self) -> usize {
+        match self { Cols::Still(l) => l.len(), Cols::Lists(l) => l.len(), _ => 0 }
+    }
+    /// element i, as `Element` reads it
+    fn element(&self, i: usize, plain: bool) -> Cols {
+        match match self { Cols::Lists(l) => l[i].clone(), Cols::Still(l) => Cols::of(l.at(i)), _ => unreachable!("a list") } {
+            Cols::Num(c) if plain => Cols::Num(c.plain()),
+            c => c,
+        }
+    }
+    fn picked(&self, at: &[usize]) -> Cols {
+        match self {
+            Cols::Num(c) => Cols::Num(c.picked(at)),
+            Cols::Point(p) => Cols::Point([p[0].picked(at), p[1].picked(at)]),
+            Cols::Still(v) => Cols::Still(v.clone()),
+            Cols::Lists(l) => Cols::Lists(Rc::new(l.iter().map(|c| c.picked(at)).collect())),
+        }
     }
     fn num(self) -> Col {
         if let Cols::Num(c) = self { c } else { Col::One(NAN) }
@@ -131,6 +152,7 @@ impl Cols {
 /// the loop itself: its lists with their slots, and how many rounds each element stays; what is forgotten after each round
 pub struct Around<'a> {
     lists: Vec<(u32, Val, usize)>,
+    fits: &'a std::cell::Cell<Option<bool>>,
     lazy: &'a [u32],
     /// over the elements of lists, which it reads as `Element`; otherwise a `for`, whose variables lie in slots
     map: bool,
@@ -158,41 +180,56 @@ impl Frame<'_> {
     }
 }
 
-/// Is this made of plain steps only? `vars`: the slots a `for` fills
+/// stands for the code the loop is written in
+const ROOT: u32 = u32::MAX;
+/// Is this made of plain steps only?
 struct Look<'a> {
     g: &'a Graph,
     /// what the loop forgets after each round
     lazy: &'a [u32],
+    /// the lists whose elements may stand here, each with the code it belongs to
+    elements: Vec<(u32, u32)>,
     seen: Vec<(u32, Id)>,
 }
 impl Look<'_> {
-    fn all(&mut self, &(c, code, over, map, deep): &(&Code, u32, Option<&[(u32, Id)]>, bool, usize), l: &[Id]) -> bool {
-        l.iter().all(|&x| self.goes(c, code, x, over, map, deep))
+    fn all(&mut self, &(c, code, deep): &(&Code, u32, usize), l: &[Id]) -> bool {
+        l.iter().all(|&x| self.goes(c, code, x, deep))
     }
-    fn goes(&mut self, c: &Code, code: u32, n: Id, over: Option<&[(u32, Id)]>, map: bool, deep: usize) -> bool {
+    fn goes(&mut self, c: &Code, code: u32, n: Id, deep: usize) -> bool {
         if self.seen.contains(&(code, n)) {
             return true;
         }
         let single = matches!(c.tys[n as usize], Ty::Num | Ty::Point | Ty::Cond);
-        let here = (c, code, over, map, deep);
+        let here = (c, code, deep);
         let y = match &c.nodes[n as usize] {
             Node::Num(_) | Node::Val(_) | Node::Global(_) => true,
             Node::Undefined => single,
             Node::Slot(_) => true,
-            Node::Element(s) => single && map && over.is_some_and(|o| o.iter().any(|l| l.0 == *s)),
+            Node::Element(s) => single && self.elements.contains(&(code, *s)),
             // (in the loop's own code it is worked out as ever, unless it hangs on the round)
-            Node::Lazy(s, x) => over.is_some() && !self.lazy.contains(s) || (single || still(c, *x)) && self.goes(c, code, *x, over, map, deep),
+            Node::Lazy(s, x) => code == ROOT && !self.lazy.contains(s) || self.goes(c, code, *x, deep),
             Node::Un(_, a) | Node::X(a) | Node::Y(a) | Node::Norm(a) => self.all(&here, &[*a]),
             Node::Bin(_, a, b) | Node::Compare(_, a, b) | Node::And(a, b) | Node::Or(a, b) | Node::MakePoint(a, b) | Node::PointAdd(a, b) | Node::PointSub(a, b)
             | Node::PointMul(a, b) | Node::PointDiv(a, b) | Node::Dot(a, b) | Node::Far(a, b) => self.all(&here, &[*a, *b]),
             Node::If(a, b, d) => single && self.all(&here, &[*a, *b, *d]),
-            Node::At(l, i) => single && still(c, *l) && self.all(&here, &[*l, *i]),
-            Node::Length(l) => still(c, *l) && self.all(&here, &[*l]),
-            Node::Fold(f, l) => *f != Fold::Median && c.tys[n as usize] == Ty::Num && still(c, *l) && self.all(&here, &[*l]),
+            Node::At(l, i) => single && list(c, *l) && self.all(&here, &[*l, *i]),
+            Node::Length(l) => list(c, *l) && self.goes(c, code, *l, deep),
+            Node::Fold(f, l) => *f != Fold::Median && c.tys[n as usize] == Ty::Num && list(c, *l) && self.goes(c, code, *l, deep),
+            // a list for each round: its elements are as many in all of them, and each is worked out for all rounds at once
+            Node::Map(m) => {
+                let lists: Vec<Id> = m.sources.iter().map(|s| s.1).collect();
+                let ok = list(c, n) && lists.iter().all(|&l| list(c, l)) && self.all(&here, &lists);
+                let from = self.elements.len();
+                self.elements.extend(m.sources.iter().map(|s| (code, s.0)));
+                let ok = ok && self.goes(c, code, m.body, deep);
+                self.elements.truncate(from);
+                ok
+            }
+            Node::MakeList(l) => list(c, n) && self.all(&here, l),
             Node::Call(k, args) => {
                 let of = self.g.codes[*k as usize].clone();
-                single && !of.again && deep < DEEP && args.iter().all(|&a| matches!(c.tys[a as usize], Ty::Num | Ty::Point) || still(c, a))
-                    && args.iter().all(|&a| self.goes(c, code, a, over, map, deep)) && self.goes(&of, *k, of.root, None, false, deep + 1)
+                (single || list(c, n)) && !of.again && deep < DEEP && args.iter().all(|&a| matches!(c.tys[a as usize], Ty::Num | Ty::Point) || list(c, a))
+                    && self.all(&here, args) && self.goes(&of, *k, of.root, deep + 1)
             }
             _ => false,
         };
@@ -202,19 +239,18 @@ impl Look<'_> {
         y
     }
 }
-/// a list that lies there already
-fn still(c: &Code, l: Id) -> bool {
-    matches!(c.tys[l as usize], Ty::Nums | Ty::Points) && matches!(c.nodes[l as usize], Node::Global(_) | Node::Slot(_) | Node::Lazy(..) | Node::Val(_))
+fn list(c: &Code, l: Id) -> bool {
+    matches!(c.tys[l as usize], Ty::Nums | Ty::Points)
 }
 
 impl Graph {
     /// the body of a loop over lists, if it goes many rounds abreast
-    pub fn map_abreast(&mut self, c: &Code, m: &Map, n: usize) -> Option<Around<'static>> {
+    pub fn map_abreast<'a>(&mut self, c: &Code, m: &'a Map, n: usize) -> Option<Around<'a>> {
         if n < LEAST || one_by_one() {
             return None;
         }
         let fits = m.abreast.get().unwrap_or_else(|| {
-            let y = Look { g: self, lazy: &[], seen: vec![] }.goes(c, u32::MAX, m.body, Some(&m.sources), true, 0);
+            let y = Look { g: self, lazy: &[], elements: m.sources.iter().map(|s| (ROOT, s.0)).collect(), seen: vec![] }.goes(c, ROOT, m.body, 0);
             m.abreast.set(Some(y));
             y
         });
@@ -222,7 +258,7 @@ impl Graph {
             return None;
         }
         let lists: Vec<_> = m.sources.iter().map(|s| (s.0, self.slots[self.base + s.0 as usize].clone(), 1)).collect();
-        lists.iter().all(|l| matches!(l.1, Val::Nums(_) | Val::Points(_))).then_some(Around { lists, lazy: &[], map: true })
+        lists.iter().all(|l| matches!(l.1, Val::Nums(_) | Val::Points(_))).then_some(Around { lists, fits: &m.abreast, lazy: &[], map: true })
     }
     /// ... and of a `for`
     pub fn for_abreast<'a>(&mut self, c: &Code, f: &'a For, lists: &[Val], n: usize) -> Option<Around<'a>> {
@@ -230,49 +266,56 @@ impl Graph {
             return None;
         }
         let fits = f.abreast.get().unwrap_or_else(|| {
-            let y = Look { g: self, lazy: &f.lazy, seen: vec![] }.goes(c, u32::MAX, f.body, Some(&f.vars), false, 0);
+            let y = Look { g: self, lazy: &f.lazy, elements: vec![], seen: vec![] }.goes(c, ROOT, f.body, 0);
             f.abreast.set(Some(y));
             y
         });
         let mut stay = 1;
         fits.then(|| Around {
             lists: f.vars.iter().zip(lists).map(|(v, l)| { let s = stay; stay *= l.len(); (v.0, l.clone(), s) }).collect(),
+            fits: &f.abreast,
             lazy: &f.lazy,
             map: false,
         })
     }
-    /// the numbers of all n rounds, some hundred at a time
-    pub fn numbers_abreast(&mut self, c: &Code, a: &Around, n: usize, body: Id, mut give: impl FnMut(Num)) {
+    /// The numbers of all n rounds, some hundred at a time. None: the lists in it are too long for that, and always were (it isn't tried again).
+    pub fn numbers_abreast(&mut self, c: &Code, a: &Around, n: usize, body: Id) -> Option<Vec<Num>> {
+        let mut all = Vec::with_capacity(n);
         self.abreast(c, a, n, |g, f| {
             let y = g.col(f, body);
-            (0..f.rows.len()).for_each(|i| give(y.at(i)));
-        });
+            all.extend((0..f.rows.len()).map(|i| y.at(i)));
+        }).then_some(all)
     }
-    pub fn points_abreast(&mut self, c: &Code, a: &Around, n: usize, body: Id) -> Val {
-        let mut all: Vec<Point> = Vec::with_capacity(n);
+    pub fn points_abreast(&mut self, c: &Code, a: &Around, n: usize, body: Id) -> Option<Vec<Point>> {
+        let mut all = Vec::with_capacity(n);
         self.abreast(c, a, n, |g, f| {
             let [x, y] = g.pair(f, body);
             all.extend((0..f.rows.len()).map(|i| [x.at(i), y.at(i)]));
-        });
-        Val::Points(Row::new(all))
+        }).then_some(all)
     }
-    pub fn conds_abreast(&mut self, c: &Code, a: &Around, n: usize, body: Id, mut give: impl FnMut(bool)) {
-        self.abreast(c, a, n, |g, f| {
-            let y = g.conds(f, body);
-            (0..f.rows.len()).for_each(|i| give(match &y { Cond::One(x) => *x, Cond::Many(v) => v[i] }));
-        });
+    pub fn conds_abreast(&mut self, c: &Code, a: &Around, n: usize, body: Id) -> Option<Vec<bool>> {
+        let mut all = Vec::with_capacity(n);
+        self.abreast(c, a, n, |g, f| match g.conds(f, body) {
+            Cond::One(x) => all.resize(all.len() + f.rows.len(), x),
+            Cond::Many(v) => all.extend(v),
+        }).then_some(all)
     }
-    fn abreast(&mut self, c: &Code, a: &Around, n: usize, mut f: impl FnMut(&mut Self, &mut Frame)) {
+    fn abreast(&mut self, c: &Code, a: &Around, n: usize, mut f: impl FnMut(&mut Self, &mut Frame)) -> bool {
         #[cfg(test)]
         WENT.set(WENT.get() + 1);
         let mut rows: Vec<usize> = (0..n.min(ABREAST)).collect();
         let mut from = 0;
-        while from < n {
+        let before = std::mem::take(&mut self.too_long);
+        while from < n && !self.too_long {
             rows.truncate(n - from);
             f(self, &mut Frame { c, around: Some(a), rows: &rows, bound: vec![] });
             from += ABREAST;
             rows.iter_mut().for_each(|r| *r += ABREAST);
         }
+        if self.too_long {
+            a.fits.set(Some(false));
+        }
+        !std::mem::replace(&mut self.too_long, before)
     }
 
     fn slot_abreast(&mut self, f: &Frame, s: u32) -> Cols {
@@ -308,12 +351,36 @@ impl Graph {
                     Cols::Still(self.defs[*d as usize].val.clone())
                 }
                 Node::Val(v) => Cols::Still(v.clone()),
-                _ => unreachable!("only lists that lie there already"),
+                Node::Call(code, args) => self.call_abreast(f, *code, args),
+                Node::MakeList(l) => Cols::Lists(Rc::new(l.iter().map(|&x| self.cols(f, x)).collect())),
+                Node::Map(m) => {
+                    let mut all = vec![];
+                    self.elements_abreast(f, m, true, |g, f| { let y = g.cols(f, m.body); all.push(y) });
+                    Cols::Lists(Rc::new(all))
+                }
+                n => unreachable!("{n:?} isn't such a list"),
             },
         }
     }
-    fn list(&mut self, f: &mut Frame, n: Id) -> Val {
-        if let Cols::Still(v) = self.cols(f, n) { v } else { Val::None }
+    /// the elements of a list one after the other, each for all rounds
+    fn elements_abreast(&mut self, f: &mut Frame, m: &Map, kept: bool, mut each: impl FnMut(&mut Self, &mut Frame)) -> usize {
+        let lists: Vec<Cols> = m.sources.iter().map(|s| self.cols(f, s.1)).collect();
+        let mut n = lists.iter().map(Cols::len).min().unwrap_or(0);
+        if kept && n > LONG {
+            self.too_long = true;
+            n = 0;
+        }
+        let from = f.bound.len();
+        f.bound.extend(m.sources.iter().map(|s| (s.0, Cols::Still(Val::None))));
+        for i in 0..n {
+            for (j, l) in lists.iter().enumerate() {
+                f.bound[from + j].1 = l.element(i, self.plain);
+            }
+            each(self, f);
+        }
+        // (what was remembered meanwhile hangs on the round only and may stay)
+        f.bound.drain(from..from + lists.len());
+        n
     }
     /// a function, for all rounds at once
     fn call_abreast(&mut self, f: &mut Frame, code: u32, args: &[Id]) -> Cols {
@@ -340,11 +407,7 @@ impl Graph {
             } else {
                 let at: Vec<usize> = (0..v.len()).filter(|&i| v[i] == (k == 0)).collect();
                 let rows: Vec<usize> = at.iter().map(|&i| f.rows[i]).collect();
-                let bound = f.bound.iter().map(|(s, b)| (*s, match b {
-                    Cols::Num(c) => Cols::Num(c.picked(&at)),
-                    Cols::Point(p) => Cols::Point([p[0].picked(&at), p[1].picked(&at)]),
-                    Cols::Still(v) => Cols::Still(v.clone()),
-                })).collect();
+                let bound = f.bound.iter().map(|(s, b)| (*s, b.picked(&at))).collect();
                 let few = self.cols(&mut Frame { c: f.c, around: f.around, rows: &rows, bound }, way);
                 // back to their places
                 let wide = |c: &Col| {
@@ -382,7 +445,7 @@ impl Graph {
                     op => a.each(|n| un(*op, n)),
                 }
             }
-            Node::Element(s) => f.elements(*s, self.plain).unwrap().num(),
+            Node::Element(s) => f.known(*s).or_else(|| f.elements(*s, self.plain)).unwrap().num(),
             Node::Slot(s) => self.slot_abreast(f, *s).num(),
             Node::Lazy(s, x) => self.lazy_abreast(f, *s, *x).num(),
             Node::Global(d) => {
@@ -411,19 +474,47 @@ impl Graph {
             }
             Node::At(l, i) => {
                 let i = self.col(f, *i);
-                let l = self.list(f, *l);
-                let (l, plain) = (l.nums(), self.plain);
-                i.each(|i| { let n = l.get(place_in(i)).copied().unwrap_or(NAN); if plain { n.plain() } else { n } })
+                let y = match self.cols(f, *l) {
+                    Cols::Lists(l) => one_of(f.rows.len(), &i, |r, i| match l.get(i) { Some(Cols::Num(c)) => c.at(r), _ => NAN }),
+                    Cols::Still(l) => { let l = l.nums(); i.each(|i| l.get(place_in(i)).copied().unwrap_or(NAN)) }
+                    _ => Col::One(NAN),
+                };
+                if self.plain { y.plain() } else { y }
             }
-            Node::Length(l) => Col::One(num::int(self.list(f, *l).len())),
-            Node::Fold(k, l) => {
-                let l = self.list(f, *l);
-                let mut s = Folding::new(*k);
-                l.nums().iter().for_each(|&x| s.take(x));
-                Col::One(s.done(l.len()))
-            }
+            Node::Length(l) => Col::One(num::int(self.cols(f, *l).len())),
+            Node::Fold(k, l) => self.fold_abreast(f, *k, *l),
             Node::Call(code, args) => self.call_abreast(f, *code, args).num(),
             _ => Col::One(NAN),
+        }
+    }
+
+    /// the total of a list, or what else is made of its elements
+    fn fold_abreast(&mut self, f: &mut Frame, k: Fold, l: Id) -> Col {
+        let ends = matches!(k, Fold::Min | Fold::Max);
+        let (mut sum, mut ends) = (Col::One(num::ZERO), vec![Folding::new(k); if ends { f.rows.len() } else { 0 }]);
+        let mut take = |y: Col| if ends.is_empty() {
+            sum = std::mem::replace(&mut sum, Col::One(NAN)).bin(Bin::Add, y);
+        } else {
+            ends.iter_mut().enumerate().for_each(|(i, e)| e.take(y.at(i)));
+        };
+        let n = match &f.c.nodes[l as usize] {
+            Node::Map(m) => self.elements_abreast(f, m, false, |g, f| take(g.col(f, m.body))),
+            _ => match self.cols(f, l) {
+                Cols::Still(l) => {
+                    let mut s = Folding::new(k);
+                    l.nums().iter().for_each(|&x| s.take(x));
+                    return Col::One(s.done(l.len()));
+                }
+                l => {
+                    (0..l.len()).for_each(|i| take(l.element(i, false).num()));
+                    l.len()
+                }
+            },
+        };
+        match k {
+            Fold::Min | Fold::Max => Col::of(ends.into_iter().map(|e| e.done(n)).collect()),
+            Fold::Mean => sum.bin(Bin::Div, Col::One(num::int(n))),
+            _ => sum,
         }
     }
 
@@ -445,7 +536,7 @@ impl Graph {
                 [x.bin(op, k.clone()), y.bin(op, k)]
             }
             Node::Slot(s) => self.slot_abreast(f, *s).point(),
-            Node::Element(s) => f.elements(*s, false).unwrap().point(),
+            Node::Element(s) => f.known(*s).or_else(|| f.elements(*s, false)).unwrap().point(),
             Node::Lazy(s, x) => self.lazy_abreast(f, *s, *x).point(),
             Node::Global(d) => {
                 self.touch(*d);
@@ -458,9 +549,11 @@ impl Graph {
             }
             Node::At(l, i) => {
                 let i = self.col(f, *i);
-                let Val::Points(l) = self.list(f, *l) else { return NO_POINT.map(Col::One) };
-                let at = |k: usize| i.clone().each(|i| l.get(place_in(i)).copied().unwrap_or(NO_POINT)[k]);
-                [at(0), at(1)]
+                match self.cols(f, *l) {
+                    Cols::Lists(l) => [0, 1].map(|k| one_of(f.rows.len(), &i, |r, i| match l.get(i) { Some(Cols::Point(p)) => p[k].at(r), _ => NAN })),
+                    Cols::Still(Val::Points(l)) => [0, 1].map(|k| i.clone().each(|i| l.get(place_in(i)).copied().unwrap_or(NO_POINT)[k])),
+                    _ => NO_POINT.map(Col::One),
+                }
             }
             Node::Call(code, args) => self.call_abreast(f, *code, args).point(),
             Node::Val(v) => v.point().map(Col::One),
@@ -499,6 +592,10 @@ impl Graph {
         }
     }
 }
+/// in each round the element with its own index
+fn one_of(rounds: usize, i: &Col, f: impl Fn(usize, usize) -> Num) -> Col {
+    Col::of((0..rounds).map(|r| f(r, place_in(i.at(r)))).collect())
+}
 fn split(p: Option<Cols>) -> [Option<Col>; 2] {
     p.map_or([None, None], |p| p.point().map(Some))
 }
@@ -523,9 +620,9 @@ mod tests {
     use serde_json::json;
 
     /// names to read: lists of whole numbers, fractions, floats and undefined ones, points, single values, functions
-    const NAMES: [&str; 14] = ["A=\\left[1...600\\right]", "B=\\frac{\\left[1...600\\right]-300}{7}", "C=\\sin\\left(A\\right)", "D=\\left\\{B>2:C,A>500:B\\right\\}", "P=\\left(C,B\\right)", "a=3", "b=0.1",
+    const NAMES: [&str; 16] = ["S\\left(x\\right)=\\operatorname{mod}\\left(x+E,9\\right)", "A=\\left[1...600\\right]", "B=\\frac{\\left[1...600\\right]-300}{7}", "C=\\sin\\left(A\\right)", "D=\\left\\{B>2:C,A>500:B\\right\\}", "P=\\left(C,B\\right)", "a=3", "b=0.1",
         "q=\\left(2,-1.5\\right)", "f\\left(x,y\\right)=\\left\\{x<y:x^{2}+ay,x>100:\\sqrt{x},yx\\right\\}", "h\\left(x\\right)=f\\left(x,b\\right)+f\\left(b,x\\right)", "F\\left(p,t\\right)=p\\cdot t+\\left(p.y,t\\right)",
-        "k\\left(l,i\\right)=l\\left[i\\right]+\\operatorname{total}\\left(l\\right)", "g\\left(n\\right)=\\left\\{n\\le1:C,g\\left(n-1\\right)\\cdot b+g\\left(n-2\\right)\\cdot A-\\left\\{B>0:A,C\\right\\}\\right\\}", "E=\\left[2,4,8\\right]"];
+        "k\\left(l,i\\right)=l\\left[i\\right]+\\operatorname{total}\\left(l\\right)", "g\\left(n\\right)=\\left\\{n\\le1:C,g\\left(n-1\\right)\\cdot b+g\\left(n-2\\right)\\cdot A-\\left\\{B>0:A,C\\right\\}\\right\\}", "E=\\left[2,4,8\\right]", "t\\left(i,k,p\\right)=\\operatorname{total}\\left(k\\cdot p\\left[\\min\\left(\\operatorname{mod}\\left(i,20\\right)+k,300\\right)\\right]\\right)"];
 
     fn numbers(v: &Val) -> Vec<Num> {
         match v { Val::Nums(l) => l.to_vec(), Val::Points(l) => l.iter().flatten().copied().collect(), Val::Num(n) => vec![*n], Val::Point(p) => p.to_vec(), v => panic!("{v:?}") }
@@ -557,14 +654,22 @@ mod tests {
 
     #[test]
     fn abreast_is_the_same_as_one_by_one() {
+        let mut not = vec![];
         for l in ["A+B", "A\\cdot b-C/B", "\\left|B\\right|^{0.5}", "B^{2}+A^{3}-C^{2}", "\\operatorname{mod}\\left(A,7\\right)", "\\min\\left(A,B\\right)", "h\\left(A\\right)", "h\\left(B\\right)+h\\left(C\\right)", "P+q", "P\\cdot A-q", "F\\left(P,B\\right)", "P.x",
             "\\left|P\\right|", "\\operatorname{distance}\\left(P,q\\right)", "P\\cdot q", "C\\left[A\\right]+C\\left[601-A\\right]", "C\\left[A+300\\right]", "P\\left[A+300\\right]", "\\left\\{B>0:B,A\\right\\}", "\\left\\{A=17:\\sin\\left(B\\right)+h\\left(C\\right),B\\right\\}",
             "\\left\\{A>10:\\left\\{B<3:C\\right\\},P.y\\right\\}", "\\left\\{1<A<5:P,q\\right\\}", "k\\left(C,A\\right)", "C\\left[C>0.5\\right]", "A\\left[B>3\\right]+1", "\\operatorname{total}\\left(A\\cdot C\\right)", "\\max\\left(C+b\\right)", "\\operatorname{mean}\\left(h\\left(B\\right)\\right)",
             "\\left(u,v+u\\right)\\operatorname{for}u=A,v=E", "uv+w^{2}\\operatorname{for}u=E,v=\\left[1...9\\right],w=\\left[0.5,0.25...-2\\right]", "\\left\\{u>v:h\\left(u\\right),C\\left[v\\right]\\right\\}\\operatorname{for}u=B,v=E", "h\\left(z\\right)z\\operatorname{with}z=A+1",
             "h\\left(z\\right)z\\operatorname{with}z=u+1\\operatorname{for}u=A", "\\sum_{n=1}^{5}\\operatorname{total}\\left(C\\cdot n+B\\right)", "\\sum_{n=1}^{5}C\\left[A+n\\right]", "g\\left(6\\right)", "g\\left(6\\right)+g\\left(9\\right)", "D+1", "\\left\\{D>0:1,D<0:2,3\\right\\}", "\\operatorname{round}\\left(B,2\\right)",
+            "-A", "\\operatorname{total}\\left(E\\cdot C\\left[u+E\\right]\\right)\\operatorname{for}u=A", "\\max\\left(h\\left(u+E\\right)-E\\right)\\operatorname{for}u=B", "\\operatorname{mean}\\left(E^{u}-E\\right)\\operatorname{for}u=C", "t\\left(A,E,B\\right)", "t\\left(u,E\\cdot b,C\\right)^{2}-u\\operatorname{for}u=A",
+            "\\operatorname{total}\\left(\\frac{A-u}{\\left|A-u\\right|^{3}+1}\\right)\\operatorname{for}u=B", "\\min\\left(\\operatorname{distance}\\left(P,\\left(u,1\\right)\\right)\\right)\\operatorname{for}u=B", "\\operatorname{total}\\left(\\left\\{E>u:P.y\\left[E\\right]+u,C\\left[u\\right]\\right\\}\\right)\\operatorname{for}u=A",
+            "S\\left(A\\right)", "\\operatorname{total}\\left(S\\left(u\\right)\\right)+S\\left(u\\right)\\left[2\\right]\\operatorname{for}u=B", "\\max\\left(S\\left(u\\right)^{2}-C\\left[S\\left(u\\right)\\right]\\right)\\operatorname{for}u=A", "S\\left(u\\right)\\left[\\operatorname{mod}\\left(u,5\\right)\\right]\\operatorname{for}u=A", "\\operatorname{total}\\left(\\left(S\\left(u\\right),u\\right).x\\right)\\operatorname{for}u=A", "\\operatorname{total}\\left(\\left[u,u^{2},3\\right]\\right)+\\left[u,u^{2},3\\right]\\left[2\\right]\\operatorname{for}u=B", "\\operatorname{total}\\left(h\\left(C\\right)\\cdot u\\right)\\operatorname{for}u=A", "\\left(u+A^{2}+\\left[1...1200\\right]\\left[A\\right]\\right)\\left[u\\right]\\operatorname{for}u=A", "k\\left(C+u,u\\right)\\operatorname{for}u=A",
             "-A", "\\operatorname{sign}\\left(B\\right)B", "\\operatorname{floor}\\left(B\\right)+\\operatorname{ceil}\\left(C\\right)", "\\frac{1}{A-20}", "\\left(A-20\\right)^{-1}", "\\left(\\frac{B}{3}\\right)^{\\frac{1}{3}}"] {
-            both(l);
+            if both(l) == 0 {
+                not.push(l);
+            }
         }
+        // (only three numbers long)
+        assert_eq!(not, ["S\\left(A\\right)"], "one by one");
     }
     /// formulas made by chance
     #[test]

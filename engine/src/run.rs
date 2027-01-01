@@ -37,6 +37,8 @@ pub struct Shared {
     gave: HashMap<(u32, Vec<u64>), Val>,
     /// so many numbers are kept here
     size: usize,
+    /// the lists that were given, so that no other one comes to lie in their place
+    given: Vec<Val>,
 }
 /// with more than this it begins anew
 const SHARED: usize = 1 << 22;
@@ -415,6 +417,55 @@ impl Graph {
         }
         let v = if plain { v } else { v.settled() };
         Some(v)
+    }
+    /// a function that gives a list for a list, and nothing but numbers and points beside it
+    fn lists_go_in(&self, c: &Code, code: u32, args: &[Id]) -> bool {
+        let tys = || args.iter().map(|&a| c.tys[a as usize]);
+        !self.codes[code as usize].again && tys().any(|t| matches!(t, Ty::Nums | Ty::Points)) && tys().all(|t| matches!(t, Ty::Num | Ty::Point | Ty::Nums | Ty::Points))
+    }
+    /// What it gives for the same lists is worked out once (`Shared`). They are the same if they lie in the same place.
+    fn shared_list(&mut self, c: &Code, code: u32, args: &[Id]) -> Val {
+        let given: Vec<Val> = args.iter().map(|&a| self.val(c, a)).collect();
+        let mut key = vec![self.plain as u64];
+        for v in &given {
+            match v {
+                Val::Nums(l) => key.extend(l.place()),
+                Val::Points(l) => key.extend(l.place()),
+                Val::Point(p) => key.extend(p.iter().flat_map(|n| [n.n.to_bits(), n.d.to_bits()])),
+                v => { let n = v.num(); key.extend([n.n.to_bits(), n.d.to_bits()]) }
+            }
+        }
+        let mut s = self.shares.remove(&code).unwrap_or_default();
+        if s.now != self.now || s.size > SHARED {
+            self.count += 1;
+            s = Shared { now: self.now, reader: self.count, ..Shared::default() };
+        }
+        let key = (code, key);
+        if let Some(v) = s.gave.get(&key) {
+            let v = v.clone();
+            self.tell(&mut s, &[]);
+            self.shares.insert(code, s);
+            return v;
+        }
+        let (outer, from, failed, draws) = (std::mem::replace(&mut self.reader, s.reader), self.reading.len(), self.failed.take(), self.draws);
+        let (of, at, inside) = (self.codes[code as usize].clone(), self.slots.len(), self.go_in());
+        self.slots.extend(given.iter().cloned());
+        let v = self.framed(&of, at, |g, c| g.val(c, c.root));
+        self.go_out(inside);
+        self.reader = outer;
+        let fine = self.failed.is_none();
+        self.failed = self.failed.take().or(failed);
+        let new: Vec<u32> = self.reading.drain(from..).collect();
+        self.tell(&mut s, &new);
+        if fine {
+            if self.draws == draws {
+                s.size += v.len() + given.iter().map(Val::len).sum::<usize>();
+                s.given.extend(given);
+                s.gave.insert(key, v.clone());
+            }
+            self.shares.insert(code, s);
+        }
+        v
     }
     /// who works something out now hangs on all that `s` hangs on; `new` was read for it just now
     fn tell(&mut self, s: &mut Shared, new: &[u32]) {
@@ -943,8 +994,9 @@ impl Graph {
                 let ix = self.ix;
                 let n = self.open(c, m);
                 let mut s = Folding::new(f);
-                if let Some(a) = self.map_abreast(c, m, n) {
-                    self.numbers_abreast(c, &a, n, m.body, |x| s.take(x));
+                let all = self.map_abreast(c, m, n).and_then(|a| self.numbers_abreast(c, &a, n, m.body));
+                if let Some(all) = all {
+                    all.into_iter().for_each(|x| s.take(x));
                     return s.done(n);
                 }
                 for i in 0..n {
@@ -1032,6 +1084,7 @@ impl Graph {
             }
             Node::Call(code, args) => match self.value_of(c, *code, args) {
                 Some(v) => v,
+                None if matches!(ty, Ty::Nums | Ty::Points) && self.depth == 0 && !self.acting && self.lists_go_in(c, *code, args) => self.shared_list(c, *code, args),
                 None => self.call(c, *code, args, Val::undefined(c.tys[n as usize]), |g, c| g.val(c, c.root)),
             },
             Node::At(l, i) => {
@@ -1123,8 +1176,8 @@ impl Graph {
                 let ix = self.ix;
                 let n = self.open(c, m);
                 if matches!(ty, Ty::Nums | Ty::Points) {
-                    if let Some(a) = self.map_abreast(c, m, n) {
-                        return self.gather_abreast(c, &a, ty, n, m.body);
+                    if let Some(v) = self.map_abreast(c, m, n).and_then(|a| self.gather_abreast(c, &a, ty, n, m.body)) {
+                        return v;
                     }
                 }
                 let v = self.gather(c, ty.element(), n, m.body, |g, i| g.ix = i);
@@ -1138,8 +1191,8 @@ impl Graph {
                     return self.fail("Lists may not have more than 10,000 elements.");
                 }
                 if matches!(ty, Ty::Nums | Ty::Points) {
-                    if let Some(a) = self.for_abreast(c, f, &lists, n) {
-                        return self.gather_abreast(c, &a, ty, n, f.body);
+                    if let Some(v) = self.for_abreast(c, f, &lists, n).and_then(|a| self.gather_abreast(c, &a, ty, n, f.body)) {
+                        return v;
                     }
                 }
                 let round = self.trail.len();
@@ -1166,9 +1219,9 @@ impl Graph {
                 let ix = self.ix;
                 let n = self.open(c, m);
                 let mut keep = vec![];
-                if let Some(a) = self.map_abreast(c, m, n) {
-                    let mut i = 0;
-                    self.conds_abreast(c, &a, n, m.body, |y| { if y { keep.push(i) } i += 1 });
+                let all = self.map_abreast(c, m, n).and_then(|a| self.conds_abreast(c, &a, n, m.body));
+                if let Some(all) = all {
+                    keep.extend((0..n).filter(|&i| all[i]));
                 } else {
                     for i in 0..n {
                         self.ix = i;
@@ -1443,13 +1496,11 @@ impl Graph {
         }
     }
 
-    fn gather_abreast(&mut self, c: &Code, a: &crate::abreast::Around, ty: Ty, n: usize, body: Id) -> Val {
+    fn gather_abreast(&mut self, c: &Code, a: &crate::abreast::Around, ty: Ty, n: usize, body: Id) -> Option<Val> {
         if ty == Ty::Points {
-            return self.points_abreast(c, a, n, body);
+            return Some(Val::Points(Row::new(self.points_abreast(c, a, n, body)?)));
         }
-        let mut v = Vec::with_capacity(n);
-        self.numbers_abreast(c, a, n, body, |x| v.push(x));
-        Val::Nums(Row::new(v))
+        Some(Val::Nums(Row::new(self.numbers_abreast(c, a, n, body)?)))
     }
     /// the body n times as a list
     fn gather(&mut self, c: &Code, ty: Ty, n: usize, body: Id, mut step: impl FnMut(&mut Self, usize)) -> Val {
@@ -1564,6 +1615,7 @@ impl Graph {
     }
 }
 
+#[derive(Clone)]
 pub struct Folding(Fold, Num, f64);
 impl Folding {
     pub fn new(f: Fold) -> Folding {
@@ -1678,6 +1730,19 @@ mod tests {
         assert_eq!(numbers(&mut g, 5), [1.0]);
         set(&mut g, 2, 3.0);
         assert_eq!((numbers(&mut g, 3), numbers(&mut g, 4)), fine);
+    }
+    /// functions of lists: once for each list, and again when the list or a name behind the function changes
+    #[test]
+    fn what_a_function_gave_for_a_list_is_shared() {
+        let mut g = load(&["a=1", "b=2", r"f\left(l\right)=al+\operatorname{total}\left(l\right)", r"A=\left[1...40\right]", r"B=bA", r"P=f\left(A\right)+f\left(B\right)", r"Q=f\left(B\right)-f\left(A\right)", r"R=f\left(\left[1,2,b\right]\right)+f\left(\left[1,2,a\right]\right)"]);
+        for (a, b) in [(1.0, 2.0), (3.0, 2.0), (3.0, 5.0), (1.0, 5.0), (1.0, 2.0)] {
+            set(&mut g, 0, a);
+            set(&mut g, 1, b);
+            let f = |k: f64, i: usize| a * k * (i + 1) as f64 + k * 820.0;
+            assert_eq!(numbers(&mut g, 6), (0..40).map(|i| f(b, i) - f(1.0, i)).collect::<Vec<_>>());
+            assert_eq!(numbers(&mut g, 5), (0..40).map(|i| f(b, i) + f(1.0, i)).collect::<Vec<_>>());
+            assert_eq!(numbers(&mut g, 7), [1.0, 2.0].map(|k| 2.0 * a * k + 6.0 + a + b).into_iter().chain([a * (a + b) + 6.0 + a + b]).collect::<Vec<_>>());
+        }
     }
     /// chance: each place draws its own
     #[test]
