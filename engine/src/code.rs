@@ -213,6 +213,8 @@ pub struct Code {
     /// ... always as the last thing it does: then it may do so once more
     pub last: bool,
     pub climb: Option<crate::climb::Climb>,
+    /// ... always with one less for this argument, and the others as they are (abreast.rs)
+    pub rises: Option<u32>,
     /// so many nodes lie on each other that going down all of them at once takes more stack than a browser has (`beneath`)
     pub tall: bool,
 }
@@ -379,7 +381,7 @@ fn compile_all(g: &mut Graph, ast: &Ast, params: &[(Name, Ty)], replaced: usize,
             if let Node::Call(f, args) = &c.nodes[call as usize] { c.nodes[k.c.id as usize] = Node::Call(*f, args.clone()) }
         }
     }
-    Ok((Rc::new(Code { tall: tall(&c.nodes), certain, nodes: c.nodes, tys: c.tys, root: root.id, slots: c.slots, again: false, remember, once, line, last: false, climb: None }), root.ty))
+    Ok((Rc::new(Code { tall: tall(&c.nodes), certain, nodes: c.nodes, tys: c.tys, root: root.id, slots: c.slots, again: false, remember, once, line, last: false, climb: None, rises: None }), root.ty))
 }
 
 /// a regression as a definition
@@ -1191,7 +1193,7 @@ impl Compiler<'_> {
             }
         }
         // (f(n-1).x and f(n-1).y are one call, if it draws nothing)
-        let alone = self.loops.is_empty() && kinds.iter().chain([&ty]).all(|k| matches!(k, Ty::Num | Ty::Point | Ty::Thing(Thing::Space))) && self.g.calls_itself(f) && !self.g.draws_itself(f);
+        let alone = self.loops.is_empty() && kinds.iter().chain([&ty]).all(|k| matches!(k, Ty::Num | Ty::Point | Ty::Thing(Thing::Space)) || crate::run::is_row(*k)) && self.g.calls_itself(f) && !self.g.draws_itself(f);
         if alone {
             let known = self.calls.iter().position(|k| k.code == code && k.values.len() == values.len() && k.values.iter().zip(&values).all(|(a, b)| self.same(a.id, b.id)));
             if let Some(k) = known {

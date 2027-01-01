@@ -28,20 +28,25 @@ pub struct Waits {
 /// so f(10), f(20) and f(30) in three items go the way once. `reads` are the names it hung on: who takes a value from here hangs on them too.
 #[derive(Default)]
 pub struct Shared {
-    now: u64,
+    pub now: u64,
     /// it reads under a number of its own
-    reader: u64,
+    pub reader: u64,
     reads: Vec<u32>,
     /// who was told of `reads` last
     told: u64,
     gave: HashMap<(u32, Vec<u64>), Val, Quick>,
+    /// How far those got that count up (abreast.rs): where each began, where it is, and what it gave there.
+    pub stood: HashMap<(u32, Vec<u64>), (f64, f64, Vec<Num>), Quick>,
     /// so many numbers are kept here
-    size: usize,
+    pub size: usize,
     /// the lists that were given, so that no other one comes to lie in their place
     given: Vec<Val>,
 }
+impl Shared {
+    pub fn begun(now: u64, reader: u64) -> Shared { Shared { now, reader, ..Shared::default() } }
+}
 /// with more than this it begins anew
-const SHARED: usize = 1 << 22;
+pub const SHARED: usize = 1 << 22;
 
 /// what is given back where counting in floats only ends (num.rs)
 trait Settle: Sized {
@@ -79,6 +84,30 @@ impl std::hash::Hasher for Mixed {
     fn write_u32(&mut self, n: u32) { self.write_u64(n as u64) }
     fn write_usize(&mut self, n: usize) { self.write_u64(n as u64) }
     fn finish(&self) -> u64 { self.0.wrapping_mul(0xd6e8_feb8_6659_fd93) }
+}
+
+/// a list of numbers, points or points in space
+pub fn is_row(t: Ty) -> bool {
+    matches!(t, Ty::Nums | Ty::Points | Ty::Things(crate::value::Thing::Space))
+}
+/// Stands for the numbers in such a list, 128 bits long: two lists with the same one are the same. (The numbers themselves would fill the memory: a function
+/// that calls itself 1000 times with a list of 1000 points remembers them each time.)
+fn digest(v: &Val) -> [u64; 3] {
+    let mut h = [0x9e37_79b9_7f4a_7c15u64, 0xc2b2_ae3d_27d4_eb4f];
+    let mut add = |x: u64| {
+        for (h, k) in h.iter_mut().zip([0xa076_1d64_78bd_642fu64, 0xe703_7ed1_a0b4_28db]) {
+            let y = (*h ^ x) as u128 * (k ^ x.rotate_left(32)) as u128;
+            *h = (y as u64 ^ (y >> 64) as u64).wrapping_add(h.rotate_left(23));
+        }
+    };
+    match v {
+        Val::Nums(l) => l.iter().for_each(|n| add(n.v().to_bits())),
+        Val::Points(l) => l.iter().flatten().for_each(|n| add(n.v().to_bits())),
+        Val::Things(l) => l.iter().flat_map(|d| d.space().unwrap_or([NAN; 3])).for_each(|n| add(n.v().to_bits())),
+        _ => {}
+    }
+    add(v.len() as u64);
+    [h[0], h[1], v.len() as u64]
 }
 
 impl Settle for Val {
@@ -345,12 +374,7 @@ impl Graph {
                 }
                 Ty::Point => key.extend(self.point(c, a).iter().flat_map(|n| [n.v().to_bits(), 0])),
                 Ty::Thing(crate::value::Thing::Space) => key.extend(self.val(c, a).space().iter().flat_map(|n| [n.v().to_bits(), 0])),
-                // lists only where the stack asks for it
-                Ty::Nums if self.step < DEEPEST => {
-                    let v = self.val(c, a);
-                    key.push(v.len() as u64);
-                    key.extend(v.nums().iter().flat_map(|n| [n.v().to_bits(), 0]));
-                }
+                t if is_row(t) => key.extend(digest(&self.val(c, a))),
                 _ => return None,
             }
         }
@@ -390,22 +414,18 @@ impl Graph {
     /// ... and the outermost call, which others may have asked for before (`Shared`)
     fn shared(&mut self, c: &Code, code: u32, args: &[Id]) -> Option<Val> {
         let of = self.codes[code as usize].clone();
-        let (ty, lists) = (of.tys[of.root as usize], self.step < DEEPEST);
-        if !args.iter().all(|&a| matches!(c.tys[a as usize], Ty::Num | Ty::Point | Ty::Thing(crate::value::Thing::Space)) || lists && c.tys[a as usize] == Ty::Nums) {
+        let ty = of.tys[of.root as usize];
+        if !args.iter().all(|&a| matches!(c.tys[a as usize], Ty::Num | Ty::Point | Ty::Thing(crate::value::Thing::Space)) || is_row(c.tys[a as usize])) {
             return None;
         }
         let (mut given, mut key) = (Vec::with_capacity(args.len()), Vec::with_capacity(args.len() * 2));
-        let mut add = |n: &Num| key.extend([n.v().to_bits(), 0]);
         for &a in args {
             let v = self.val(c, a);
             match &v {
-                Val::Num(n) => add(n),
-                Val::Point(p) => p.iter().for_each(&mut add),
-                Val::Nums(l) => {
-                    add(&num::int(l.len()));
-                    l.iter().for_each(&mut add);
-                }
-                v => v.space().iter().for_each(&mut add),
+                Val::Num(n) => key.extend([n.v().to_bits(), 0]),
+                Val::Point(p) => p.iter().for_each(|n| key.extend([n.v().to_bits(), 0])),
+                v if is_row(c.tys[a as usize]) => key.extend(digest(v)),
+                v => v.space().iter().for_each(|n| key.extend([n.v().to_bits(), 0])),
             }
             given.push(if !self.plain || matches!(v, Val::Num(_) | Val::Point(_)) { counted(v, |n| !n.is_plain(), Num::plain) } else { v });
         }
@@ -504,7 +524,7 @@ impl Graph {
         v
     }
     /// who works something out now hangs on all that `s` hangs on; `new` was read for it just now
-    fn tell(&mut self, s: &mut Shared, new: &[u32]) {
+    pub fn tell(&mut self, s: &mut Shared, new: &[u32]) {
         let known = s.reads.len();
         for &d in new {
             if !s.reads.contains(&d) {

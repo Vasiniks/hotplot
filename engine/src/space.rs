@@ -63,6 +63,7 @@ pub struct Space {
     /// colours that hang on the place (tint.rs)
     pub tints: HashMap<usize, crate::tint::Tint>,
     known: HashMap<usize, Known>,
+    round: Round,
     /// milliseconds that are left for shapes in this picture, and whether one that was just made is coarse
     pub left: f64,
     coarse: bool,
@@ -92,6 +93,16 @@ struct Known {
     json: Json,
     /// a finer one that is being worked out: the functions, and a net for each element
     finer: Option<Finer>,
+}
+/// One round through the items. What takes long is spread over several pictures (`Graph::bodies`).
+#[derive(Default)]
+struct Round {
+    /// what the last whole round gave, and the box it was for
+    last: Option<([f64; 6], Vec<(u64, Arc<Body>)>)>,
+    /// a round that isn't through: when the values were written, the box, how many items there are, the next one, and what the ones before it gave
+    open: Option<(u64, [f64; 6], usize, usize, Vec<(u64, Arc<Body>)>)>,
+    /// when one was overtaken by new values
+    hurried: Option<Instant>,
 }
 struct Finer {
     functions: Functions,
@@ -127,7 +138,7 @@ impl Space {
             view, turn,
             bend: graph["perspectiveDistortion"].as_f64().filter(|b| *b >= 0.0).unwrap_or(1.0),
             shows: Shows { cube: on("showBox3D"), plane: on("showPlane3D"), axes: on("showAxis3D"), numbers: on("showNumbers3D"), letters: on("showAxisLabels3D"), light: graph["disableLighting"] != true },
-            forms: HashMap::new(), verdicts: HashMap::new(), tints: HashMap::new(), known: HashMap::new(), left: 0.0, coarse: false,
+            forms: HashMap::new(), verdicts: HashMap::new(), tints: HashMap::new(), known: HashMap::new(), round: Round::default(), left: 0.0, coarse: false,
             locked: [graph["userLockedViewport"] == true, graph["userLockedRotation"] == true],
             grab: None,
             speed: graph["speed3D"].as_f64().filter(|s| s.is_finite()).unwrap_or(0.0),
@@ -337,6 +348,37 @@ impl Graph {
         let s = self.space.as_mut()?;
         s.known.insert(i, Known { id, body: body.clone(), used, built, view: s.view, json, finer });
         (!body.is_empty()).then_some((id, body))
+    }
+
+    /// What all items put into the box, for a window: after so many milliseconds the rest is left to the next picture, so that the page never stands still
+    /// for all of them together. Until the round is through the box shows what it had before, or in a new graph what is there already. True: something is left.
+    /// Values that change meanwhile (a slider that plays) would begin it again and again: then, and for a while after, everything is done at once.
+    pub fn bodies(&mut self, most: f64) -> (Vec<(u64, Arc<Body>)>, bool) {
+        let (start, now, n) = (Instant::now(), self.now, self.items.len());
+        let Some(s) = &mut self.space else { return (vec![], false) };
+        let view = s.view;
+        let (mut at, mut out, mut whole) = (0, vec![], s.round.hurried.is_some_and(|t| t.elapsed().as_millis() < 300));
+        match s.round.open.take() {
+            Some((was, box_, many, next, done)) if (was, box_, many) == (now, view, n) => (at, out) = (next, done),
+            Some(_) => (whole, s.round.hurried) = (true, Some(start)),
+            None => {}
+        }
+        // (shapes for another box can't be shown in this one)
+        whole |= s.round.last.as_ref().is_some_and(|l| l.0 != view);
+        while at < n {
+            out.extend(self.body(at));
+            at += 1;
+            if !whole && at < n && start.elapsed().as_secs_f64() * 1e3 > most {
+                let round = &mut self.space.as_mut().unwrap().round;
+                let shown = round.last.as_ref().map_or_else(|| out.clone(), |l| l.1.clone());
+                round.open = Some((now, view, n, at, out));
+                return (shown, true);
+            }
+        }
+        let round = &mut self.space.as_mut().unwrap().round;
+        if whole && start.elapsed().as_secs_f64() * 1e3 > most && round.hurried.is_some() { round.hurried = Some(Instant::now()) }
+        round.last = Some((view, out.clone()));
+        (out, false)
     }
 
     /// is a shape still coarse?
@@ -1108,11 +1150,12 @@ fn surface(out: &mut Body, ink: Ink, solid: bool, f: &mut dyn FnMut(&[f64], &[f6
 struct Net {
     n: usize,
     value: Vec<f64>,
-    /// where the edge crosses the sides of the squares
-    found: HashMap<(usize, usize), usize>,
+    /// where the edge crosses the sides of the squares: for each corner the side to the right of it and the one above
+    found: Vec<[u32; 2]>,
     low: Vec<[f64; 2]>,
     high: Vec<[f64; 2]>,
-    /// so many of those are found, and so often were they halved
+    /// those whose place isn't known well enough yet; so many of them are through this time, and so often were they gone through
+    open: Vec<usize>,
     halved: (usize, u32),
 }
 /// squares along a side: as fine as can be seen
@@ -1120,7 +1163,7 @@ const FINE: usize = 512;
 type OnPlane<'a> = dyn FnMut(&[f64], &[f64]) -> Vec<f64> + 'a;
 impl Net {
     fn new(n: usize) -> Net {
-        Net { n, value: Vec::with_capacity((n + 1) * (n + 1)), found: HashMap::new(), low: vec![], high: vec![], halved: (0, 0) }
+        Net { n, value: Vec::with_capacity((n + 1) * (n + 1)), found: vec![], low: vec![], high: vec![], open: vec![], halved: (0, 0) }
     }
     fn side(&self, i: usize) -> f64 {
         -1.0 + 2.0 * i as f64 / self.n as f64
@@ -1136,13 +1179,13 @@ impl Net {
             }
             let above = |n: usize| self.value[n] > 0.0;
             let at = |n: usize| [self.side(n % m), self.side(n / m)];
-            let (mut found, mut low, mut high) = (HashMap::new(), vec![], vec![]);
+            let (mut found, mut low, mut high) = (vec![[u32::MAX; 2]; m * m], vec![], vec![]);
             for j in 0..m {
                 for i in 0..m {
                     let a = i + m * j;
-                    for (there, b) in [(i < n, a + 1), (j < n, a + m), (i < n && j < n, a + m + 1)] {
+                    for (k, (there, b)) in [(i < n, a + 1), (j < n, a + m)].into_iter().enumerate() {
                         if there && above(a) != above(b) {
-                            found.insert((a, b), low.len());
+                            found[a][k] = low.len() as u32;
                             let (l, h) = if above(a) { (b, a) } else { (a, b) };
                             low.push(at(l));
                             high.push(at(h));
@@ -1150,16 +1193,46 @@ impl Net {
                     }
                 }
             }
+            self.open = (0..low.len()).collect();
             (self.found, self.low, self.high) = (found, low, high);
         }
-        // closer and closer to the edge
-        while self.halved.1 < 8 {
-            while self.halved.0 < self.low.len() {
+        // Where a smooth function crosses zero is known from its values on both sides and one between them.
+        while self.halved.1 == 0 {
+            if self.halved.0 < self.low.len() {
                 if !time() { return false }
                 let part = self.halved.0..(self.halved.0 + 512).min(self.low.len());
-                let (x, y): (Vec<f64>, Vec<f64>) = part.clone().map(|k| ((self.low[k][0] + self.high[k][0]) / 2.0, (self.low[k][1] + self.high[k][1]) / 2.0)).unzip();
+                let near = |p: [f64; 2]| { let k = |x: f64| ((x + 1.0) / 2.0 * n as f64).round() as usize; self.value[k(p[0]) + m * k(p[1])] };
+                let on = |a: [f64; 2], b: [f64; 2], t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                let ends: Vec<[f64; 2]> = part.clone().map(|k| [near(self.low[k]), near(self.high[k])]).collect();
+                let smooth = |e: &[f64; 2]| (e[1] - e[0]).is_finite();
+                let (x, y): (Vec<f64>, Vec<f64>) = part.clone().zip(&ends).map(|(k, e)| { let p = on(self.low[k], self.high[k], if smooth(e) { e[0] / (e[0] - e[1]) } else { 0.5 }); (p[0], p[1]) }).unzip();
                 let v = f(&x, &y);
-                for (c, k) in part.clone().enumerate() { *(if v[c] > 0.0 { &mut self.high[k] } else { &mut self.low[k] }) = [x[c], y[c]] }
+                for (c, k) in part.clone().enumerate() {
+                    let (p, v, e) = ([x[c], y[c]], v[c], ends[c]);
+                    // (nearer to zero than both sides, or it is a jump)
+                    let settled = smooth(&e) && v.abs() <= ((e[1] - e[0]) / 8.0).min(e[1].min(-e[0]) / 2.0);
+                    if v > 0.0 { self.high[k] = if settled { on(self.low[k], p, e[0] / (e[0] - v)) } else { p } }
+                    else if settled { self.high[k] = on(p, self.high[k], v / (v - e[1])) }
+                    else { self.low[k] = p }
+                    if settled { self.low[k] = [f64::NAN; 2] }
+                }
+                self.halved.0 = part.end;
+                continue;
+            }
+            let low = &self.low;
+            self.open.retain(|&k| !low[k][0].is_nan());
+            self.halved = (0, 1);
+        }
+        // So many that they are everywhere have no direction that could be seen: a quarter of a square is enough.
+        let most = if self.open.len() > 32 * n { 3 } else { 8 };
+        // closer and closer to the edge
+        while self.halved.1 < most {
+            while self.halved.0 < self.open.len() {
+                if !time() { return false }
+                let part = self.halved.0..(self.halved.0 + 512).min(self.open.len());
+                let (x, y): (Vec<f64>, Vec<f64>) = self.open[part.clone()].iter().map(|&k| ((self.low[k][0] + self.high[k][0]) / 2.0, (self.low[k][1] + self.high[k][1]) / 2.0)).unzip();
+                let v = f(&x, &y);
+                for (c, &k) in self.open[part.clone()].iter().enumerate() { *(if v[c] > 0.0 { &mut self.high[k] } else { &mut self.low[k] }) = [x[c], y[c]] }
                 self.halved.0 = part.end;
             }
             self.halved = (0, self.halved.1 + 1);
@@ -1168,7 +1241,8 @@ impl Net {
     }
     /// whole squares side by side are one piece
     fn show(&self, out: &mut Body, ink: Ink) {
-        let (n_all, m, found, high) = (self.n, self.n + 1, &self.found, &self.high);
+        let (n_all, m) = (self.n, self.n + 1);
+        let cut = |a: usize, b: usize| { let (a, b) = (a.min(b), a.max(b)); self.high[self.found[a][(b - a == m) as usize] as usize] };
         let side = |i: usize| self.side(i);
         let above = |n: usize| self.value[n] > 0.0;
         let at = |n: usize| [side(n % m), side(n / m)];
@@ -1196,16 +1270,27 @@ impl Net {
                 if whole { start.get_or_insert(i); continue }
                 if let Some(s) = start.take() { flat(out, &[[side(s), side(j)], [side(i), side(j)], [side(i), side(j + 1)], [side(s), side(j + 1)]]) }
                 if i == n_all { continue }
-                for t in [[n, n + 1, n + m + 1], [n, n + m + 1, n + m]] {
-                    let (mut p, mut cuts) = (vec![], vec![]);
-                    for k in 0..3 {
-                        let (a, b) = (t[k], t[(k + 1) % 3]);
-                        if above(a) { p.push(at(a)) }
-                        if above(a) != above(b) { let c = high[found[&(a.min(b), a.max(b))]]; p.push(c); cuts.push((c, above(a))) }
+                let t = [n, n + 1, n + m + 1, n + m];
+                let is = t.map(above);
+                if is == [false; 4] { continue }
+                if is[0] == is[2] && is[1] == is[3] {
+                    // two corners across from each other, each for itself
+                    for k in (0..4).filter(|&k| is[k]) {
+                        let (away, back) = (cut(t[k], t[(k + 1) % 4]), cut(t[(k + 3) % 4], t[k]));
+                        flat(out, &[at(t[k]), away, back]);
+                        wall(out, away, back);
                     }
-                    if p.len() > 2 { flat(out, &p) }
-                    if let [a, b] = cuts[..] { if a.1 { wall(out, a.0, b.0) } else { wall(out, b.0, a.0) } }
+                    continue;
                 }
+                let (mut p, mut away, mut back) = ([[0.0; 2]; 5], [0.0; 2], [0.0; 2]);
+                let mut many = 0;
+                for k in 0..4 {
+                    let (a, b) = (t[k], t[(k + 1) % 4]);
+                    if is[k] { p[many] = at(a); many += 1 }
+                    if is[k] != is[(k + 1) % 4] { let c = cut(a, b); p[many] = c; many += 1; if is[k] { away = c } else { back = c } }
+                }
+                flat(out, &p[..many]);
+                wall(out, away, back);
             }
         }
         // the four sides of the box
@@ -1215,7 +1300,7 @@ impl Net {
                 let n = first.wrapping_add(step.wrapping_mul(k));
                 let last = n.wrapping_sub(step);
                 if k > 0 && above(n) != above(last) {
-                    let c = high[found[&(n.min(last), n.max(last))]];
+                    let c = cut(n, last);
                     if above(n) { start = Some(c) } else if let Some(s) = start.take() { wall(out, s, c) }
                 } else if k == 0 && above(n) { start = Some(at(n)) }
                 if k == n_all { if let Some(s) = start.take() { wall(out, s, at(n)) } }
@@ -1260,6 +1345,7 @@ fn walls(out: &mut Body, ink: Ink, value: &[f64], m: usize) {
 #[cfg(test)]
 mod tests {
     use crate::graph::Graph;
+    use crate::value::Val;
     use serde_json::{json, Value as Json};
 
     /// what the page counts as drawn although nothing can be seen of it, values in place of a height, and a function whose message changes from
@@ -1324,10 +1410,53 @@ mod tests {
         }
     }
 
+    /// Items that take long come over several pictures, and in the end it is what it would be at once.
+    #[test]
+    fn many_items_over_several_pictures() {
+        let list: Vec<Json> = ["a=1", "(1,2,a)", "(a,2,1)", "x^2+y^2+z^2=a", "(1,1,1)a"].iter().enumerate().map(|(i, l)| json!({ "type": "expression", "id": i.to_string(), "latex": l, "color": "#c74440" })).collect();
+        let load = || Graph::load(&json!({ "version": 11, "expressions": { "list": list }, "graph": { "product": "graphing-3d" } }), (1000.0, 600.0)).unwrap();
+        let (mut still, mut live) = (load(), load());
+        let at_once = |g: &mut Graph| -> Vec<std::sync::Arc<crate::solid::Body>> { (0..5).filter_map(|i| g.body(i)).map(|b| b.1).collect() };
+        let same = |a: &[(u64, std::sync::Arc<crate::solid::Body>)], b: &[std::sync::Arc<crate::solid::Body>]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.1.balls.iter().map(|b| b.center).eq(b.balls.iter().map(|b| b.center)) && a.1.corners.len() == b.corners.len());
+        // in a new graph what is there is shown
+        let right = at_once(&mut still);
+        let seen: Vec<(usize, bool)> = (0..5).map(|_| { let (b, left) = live.bodies(0.0); (b.len(), left) }).collect();
+        assert_eq!(seen, [(0, true), (1, true), (2, true), (3, true), (4, false)]);
+        let first = live.bodies(1e9).0;
+        assert!(same(&first, &right));
+        // another value: as before until all of them have it
+        let a = still.items[0].def.unwrap();
+        for g in [&mut still, &mut live] { g.write(vec![(a, Val::Num(crate::num::float(0.5)))]) }
+        let right = at_once(&mut still);
+        for _ in 0..4 {
+            let (b, left) = live.bodies(0.0);
+            assert!(left && b.iter().zip(&first).all(|(a, b)| a.0 == b.0));
+        }
+        let (b, left) = live.bodies(0.0);
+        assert!(!left && same(&b, &right));
+        // and again while it isn't through: at once
+        for (k, whole) in [(0.25, false), (0.75, true), (0.5, true)] {
+            for g in [&mut still, &mut live] { g.write(vec![(a, Val::Num(crate::num::float(k)))]) }
+            let (b, left) = live.bodies(0.0);
+            assert!(left != whole && same(&b, &at_once(&mut still)) == whole, "{k}");
+        }
+    }
+
     /// A part of the plane is coarse in the first picture of a window, and in the end what it is without one. (With its own switch for that it goes
     /// through the whole box.)
     #[test]
     fn a_part_of_the_plane_gets_finer() {
+        // the places on the edge: smooth ones, one that jumps, one that isn't defined outside, and corners
+        type F = fn(f64, f64) -> f64;
+        let all: [(F, F); 5] = [(|x, y| 0.49 - x * x - y * y, |x, y| (x.hypot(y) - 0.7).abs()), (|x, y| (9.0 * x).sin() * y.exp(), |x, _| { let k = 9.0 * x / std::f64::consts::PI; (k - k.round()).abs() / 9.0 * std::f64::consts::PI }),
+            (|x, y| if 3.0 * x + y < 0.123 { 1.0 } else { -7.0 }, |x, y| (3.0 * x + y - 0.123).abs() / 3.0), (|x, y| (0.3 - x * y - y).sqrt(), |x, y| (0.3 - x * y - y).abs()),
+            (|x, y| (0.37 - x.abs()).min(0.61 - y.abs()), |x, y| ((0.37 - x.abs()).min(0.61 - y.abs())).abs())];
+        for (i, (f, far)) in all.iter().enumerate() {
+            let mut net = super::Net::new(super::FINE);
+            assert!(net.go_on(&mut |x, y| x.iter().zip(y).map(|(x, y)| f(*x, *y)).collect(), &mut || true) && net.high.len() > 600);
+            let worst = net.high.iter().map(|p| far(p[0], p[1])).fold(0.0, f64::max);
+            assert!(worst < 2.0 / 512.0 / 100.0, "{i}: {worst}");
+        }
         let deep = ["F(p)=(p.x^2-p.y^2+x,2p.xp.y+y)", "G(p)=F(F(F(F(F(F(F(F(p))))))))", "\\left|G(G(G(G(G(G(G(G((x,y)))))))))\\right|<2", "x^2+y^2<4"];
         let list: Vec<Json> = deep.iter().enumerate().map(|(i, l)| json!({ "type": "expression", "id": i.to_string(), "latex": l, "color": "#c74440", "extendTo3D": true })).collect();
         let view = json!({ "xmin": -2, "xmax": 2, "ymin": -2, "ymax": 2, "zmin": -2, "zmax": 2 });

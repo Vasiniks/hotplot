@@ -479,9 +479,12 @@ impl Scene {
     }
     /// what is in the box of the 3D calculator, and what stands around it
     fn solid(&mut self, g: &mut Graph) -> crate::solid::Solid {
-        g.space.as_mut().unwrap().left = 8.0;
-        let mut out = crate::solid::Solid { bodies: (0..g.items.len()).filter_map(|i| g.body(i)).collect(), ..Default::default() };
-        self.coarse = g.coarse();
+        // (while it turns most of a picture's time is for the turning)
+        let s = g.space.as_mut().unwrap();
+        s.left = if s.grab.is_some() || s.speed != 0.0 { 8.0 } else { 13.0 };
+        let (bodies, waits) = if self.live { g.bodies(16.0) } else { ((0..g.items.len()).filter_map(|i| g.body(i)).collect(), false) };
+        let mut out = crate::solid::Solid { bodies, ..Default::default() };
+        self.coarse = waits || g.coarse();
         let space = g.space.as_ref().unwrap();
         let [w, h] = [g.size.0.max(1.0), g.size.1.max(1.0)];
         out.eye = space.look((w, h));

@@ -3,11 +3,13 @@
 //! steps go this way (`goes`), all others one round after the other (run.rs).
 use crate::code::{Bin, Code, Fold, For, Id, Map, Node, Run, Un};
 use crate::graph::Graph;
+use crate::js;
 use crate::num::{self, Num, NAN};
 use crate::parse::{Big, Cmp};
 use crate::row::Row;
 use crate::run::{bin, place_in, un, Folding};
-use crate::value::{Point, Ty, Val, NO_POINT};
+use crate::run::{Quick, Shared, SHARED};
+use crate::value::{Point, Thing, Ty, Val, NO_POINT};
 use std::rc::Rc;
 
 /// so many at once: what they need lies close to the processor
@@ -16,6 +18,7 @@ const ABREAST: usize = 256;
 pub const LEAST: usize = 24;
 /// functions in functions
 const DEEP: usize = 12;
+const SPACE: Ty = Ty::Thing(Thing::Space);
 
 /// one number for all, or one for each; `plain`: all of them count in floats only (num.rs)
 #[derive(Clone)]
@@ -83,6 +86,13 @@ impl Col {
     fn floats(self, b: Col, f: impl Fn(f64, f64) -> f64) -> Col {
         self.plain().with(b.plain(), |a, b| Num { n: f(a.n, b.n), d: -0.0 })
     }
+    fn un(self, op: Un) -> Col {
+        let f = match op { Un::Sin => js::Row::Sin, Un::Cos => js::Row::Cos, Un::Exp => js::Row::Exp, Un::Ln => js::Row::Ln, _ => return self.each(|n| un(op, n)) };
+        let Col::Many(v, _) = &self else { return self.each(|n| un(op, n)) };
+        let mut y: Vec<f64> = v.iter().map(|n| n.v()).collect();
+        num::row(f, &mut y);
+        Col::of(v.iter().zip(y).map(|(n, y)| n.gives(y)).collect())
+    }
     fn bin(self, op: Bin, b: Col) -> Col {
         let plain = self.is_plain() || b.is_plain();
         match op {
@@ -114,6 +124,8 @@ impl Cond {
 enum Cols {
     Num(Col),
     Point([Col; 2]),
+    /// a point in space
+    Space([Col; 3]),
     /// a list, the same for all
     Still(Val),
     /// a list for each, element by element; all are equally long
@@ -123,7 +135,7 @@ enum Cols {
 const LONG: usize = 1000;
 impl Cols {
     fn of(v: Val) -> Cols {
-        match v { Val::Num(n) => Cols::Num(Col::One(n)), Val::Point(p) => Cols::Point(p.map(Col::One)), v => Cols::Still(v) }
+        match v { Val::Num(n) => Cols::Num(Col::One(n)), Val::Point(p) => Cols::Point(p.map(Col::One)), Val::Thing(d) if d.space().is_some() => Cols::Space(d.space().unwrap().map(Col::One)), v => Cols::Still(v) }
     }
     fn len(&self) -> usize {
         match self { Cols::Still(l) => l.len(), Cols::Lists(l) => l.len(), _ => 0 }
@@ -139,6 +151,7 @@ impl Cols {
         match self {
             Cols::Num(c) => Cols::Num(c.picked(at)),
             Cols::Point(p) => Cols::Point([p[0].picked(at), p[1].picked(at)]),
+            Cols::Space(p) => Cols::Space([0, 1, 2].map(|k| p[k].picked(at))),
             Cols::Still(v) => Cols::Still(v.clone()),
             Cols::Lists(l) => Cols::Lists(Rc::new(l.iter().map(|c| c.picked(at)).collect())),
         }
@@ -148,6 +161,24 @@ impl Cols {
     }
     fn point(self) -> [Col; 2] {
         if let Cols::Point(p) = self { p } else { NO_POINT.map(Col::One) }
+    }
+    fn space(self) -> [Col; 3] {
+        if let Cols::Space(p) = self { p } else { [NAN; 3].map(Col::One) }
+    }
+    /// each of its numbers
+    fn each(self, f: impl Fn(Num) -> Num + Copy) -> Cols {
+        match self { Cols::Num(c) => Cols::Num(c.each(f)), Cols::Point(p) => Cols::Point(p.map(|c| c.each(f))), Cols::Space(p) => Cols::Space(p.map(|c| c.each(f))), v => v }
+    }
+    fn undefined(ty: Ty) -> Cols {
+        match ty { Ty::Point => Cols::Point(NO_POINT.map(Col::One)), SPACE => Cols::Space([NAN; 3].map(Col::One)), _ => Cols::Num(Col::One(NAN)) }
+    }
+    /// its numbers, side by side
+    fn parts(&self) -> &[Col] {
+        match self { Cols::Num(c) => std::slice::from_ref(c), Cols::Point(p) => p, Cols::Space(p) => p, _ => &[] }
+    }
+    fn of_parts(ty: Ty, mut p: impl Iterator<Item = Col>) -> Cols {
+        let mut next = || p.next().unwrap();
+        match ty { Ty::Point => Cols::Point([next(), next()]), SPACE => Cols::Space([next(), next(), next()]), _ => Cols::Num(next()) }
     }
 }
 
@@ -179,9 +210,43 @@ impl Frame<'_> {
         Some(match l {
             Val::Nums(l) => Cols::Num(Col::of(self.rows.iter().map(|&i| as_is(l[i / stay % l.len()])).collect())),
             Val::Points(l) => Cols::Point([0, 1].map(|k| Col::of(self.rows.iter().map(|&i| l[i / stay % l.len()][k]).collect()))),
+            Val::Things(l) => {
+                let all: Vec<[Num; 3]> = self.rows.iter().map(|&i| l[i / stay % l.len()].space().unwrap_or([NAN; 3])).collect();
+                Cols::Space([0, 1, 2].map(|k| Col::of(all.iter().map(|p| p[k]).collect())))
+            }
             _ => return None,
         })
     }
+}
+
+/// a function on its way up (`rise`): it asks for what it gave one n before, and gets that
+pub struct Rising {
+    code: u32,
+    was: Option<Cols>,
+    asked: bool,
+}
+impl Rising {
+    fn last(&mut self, rows: &[usize]) -> Cols {
+        match &self.was {
+            Some(y) => if y.parts().iter().all(|c| match c { Col::One(_) => true, Col::Many(v, _) => v.len() == rows.len() }) { y.clone() } else { y.picked(rows) },
+            None => { self.asked = true; Cols::Num(Col::One(NAN)) }
+        }
+    }
+}
+/// Which argument of this function counts down by one each time it calls itself, all others staying as they are; None: that isn't how it goes.
+pub fn rises(c: &Code, own: u32) -> Option<u32> {
+    let mut place = None;
+    for x in &c.nodes {
+        let Node::Call(k, args) = x else { continue };
+        if *k != own { continue }
+        let slot = |x: Id, s: usize| matches!(c.nodes[x as usize], Node::Slot(y) if y as usize == s);
+        let moves: Vec<usize> = (0..args.len()).filter(|&i| !slot(args[i], i)).collect();
+        let [i] = moves[..] else { return None };
+        let Node::Bin(Bin::Sub, a, b) = &c.nodes[args[i] as usize] else { return None };
+        if !slot(*a, i) || !matches!(c.nodes[*b as usize], Node::Num(n) if n.v() == 1.0) || place.is_some_and(|p| p != i) { return None }
+        place = Some(i);
+    }
+    place.map(|p| p as u32)
 }
 
 /// stands for the code the loop is written in
@@ -201,12 +266,9 @@ impl Look<'_> {
     fn all(&mut self, &(c, code, deep): &(&Code, u32, usize), l: &[Id]) -> bool {
         l.iter().all(|&x| self.goes(c, code, x, deep))
     }
-    /// what a round gives: that, or a point in space made of numbers
+    /// what a round gives: that
     fn round(&mut self, c: &Code, n: Id) -> bool {
-        match in_space(c, n) {
-            Some(p) => p.iter().all(|&x| self.goes(c, ROOT, x, 0)),
-            None => !matches!(c.tys[n as usize], Ty::Thing(_)) && self.goes(c, ROOT, n, 0),
-        }
+        (c.tys[n as usize] == SPACE || !matches!(c.tys[n as usize], Ty::Thing(_))) && self.goes(c, ROOT, n, 0)
     }
     fn goes(&mut self, c: &Code, code: u32, n: Id, deep: usize) -> bool {
         if c.tall {
@@ -215,7 +277,7 @@ impl Look<'_> {
         if self.seen.contains(&(code, n)) {
             return true;
         }
-        let single = matches!(c.tys[n as usize], Ty::Num | Ty::Point | Ty::Cond);
+        let single = matches!(c.tys[n as usize], Ty::Num | Ty::Point | Ty::Cond | SPACE);
         let here = (c, code, deep);
         let y = match &c.nodes[n as usize] {
             Node::Num(_) | Node::Val(_) | Node::Global(_) => true,
@@ -251,16 +313,17 @@ impl Look<'_> {
             },
             Node::Call(k, args) => {
                 let of = self.g.codes[*k as usize].clone();
-                let fine = (single || list(c, n)) && deep < DEEP && args.iter().all(|&a| matches!(c.tys[a as usize], Ty::Num | Ty::Point) || list(c, a)) && self.all(&here, args);
+                let fine = (single || list(c, n)) && deep < DEEP && args.iter().all(|&a| matches!(c.tys[a as usize], Ty::Num | Ty::Point | SPACE) || list(c, a)) && self.all(&here, args);
                 // one that calls itself: as long as some of the places need it
                 if of.again && self.within.contains(k) {
                     return fine && single;
                 }
                 if of.again { self.within.push(*k) }
-                let y = fine && (!of.again || of.line && single) && self.goes(&of, *k, of.root, deep + 1);
+                let y = fine && (!of.again || (of.line || of.rises.is_some()) && single) && self.goes(&of, *k, of.root, deep + 1);
                 if of.again { self.within.pop(); }
                 y
             }
+            Node::Extra(..) => in_space(c, n).is_some_and(|(_, args)| self.all(&here, args)),
             _ => false,
         };
         if y {
@@ -269,12 +332,18 @@ impl Look<'_> {
         y
     }
 }
-/// the three numbers of a point in space, if that is what is made here
-fn in_space(c: &Code, n: Id) -> Option<&[Id]> {
-    match &c.nodes[n as usize] { Node::Extra(k, args) if crate::extra::ALL[*k].name == " space" => Some(args), _ => None }
+/// a step with points in space: which, and with what
+fn in_space(c: &Code, n: Id) -> Option<(&'static str, &[Id])> {
+    let Node::Extra(k, args) = &c.nodes[n as usize] else { return None };
+    let name = crate::extra::ALL[*k].name;
+    matches!(name, " space" | " s+s" | " s-s" | " s*n" | " s/n" | " s.s" | " sxs" | " sx" | " sy" | " sz").then_some((name, args))
 }
 /// So many calls of a function that calls itself may be open for many places: a browser has little room on its stack.
 const INSIDE: usize = 130;
+/// a list whose elements are numbers, points, or points in space
+fn columns(l: &Val) -> bool {
+    match l { Val::Nums(_) | Val::Points(_) => true, Val::Things(l) => l.first().is_some_and(|d| d.space().is_some()), _ => false }
+}
 fn list(c: &Code, l: Id) -> bool {
     matches!(c.tys[l as usize], Ty::Nums | Ty::Points)
 }
@@ -294,11 +363,11 @@ impl Graph {
             return None;
         }
         let lists: Vec<_> = m.sources.iter().map(|s| (s.0, self.slots[self.base + s.0 as usize].clone(), 1)).collect();
-        lists.iter().all(|l| matches!(l.1, Val::Nums(_) | Val::Points(_))).then_some(Around { lists, fits: &m.abreast, lazy: &[], map: true })
+        lists.iter().all(|l| columns(&l.1)).then_some(Around { lists, fits: &m.abreast, lazy: &[], map: true })
     }
     /// ... and of a `for`
     pub fn for_abreast<'a>(&mut self, c: &Code, f: &'a For, lists: &[Val], n: usize) -> Option<Around<'a>> {
-        if n < LEAST || one_by_one() || !lists.iter().all(|l| matches!(l, Val::Nums(_) | Val::Points(_))) {
+        if n < LEAST || one_by_one() || !lists.iter().all(columns) {
             return None;
         }
         let fits = f.abreast.get().unwrap_or_else(|| {
@@ -330,10 +399,9 @@ impl Graph {
         }).then_some(all)
     }
     pub fn spaces_abreast(&mut self, c: &Code, a: &Around, n: usize, body: Id) -> Option<Vec<[Num; 3]>> {
-        let p = in_space(c, body)?;
         let mut all = Vec::with_capacity(n);
         self.abreast(c, a, n, |g, f| {
-            let y = [g.col(f, p[0]), g.col(f, p[1]), g.col(f, p[2])];
+            let y = g.trio(f, body);
             all.extend((0..f.rows.len()).map(|i| [y[0].at(i), y[1].at(i), y[2].at(i)]));
         }).then_some(all)
     }
@@ -432,6 +500,7 @@ impl Graph {
         match f.c.tys[n as usize] {
             Ty::Num => Cols::Num(self.col(f, n)),
             Ty::Point => Cols::Point(self.pair(f, n)),
+            SPACE => Cols::Space(self.trio(f, n)),
             _ => match &f.c.nodes[n as usize] {
                 Node::Slot(s) => self.slot_abreast(f, *s),
                 Node::Lazy(s, x) => self.lazy_abreast(f, *s, *x),
@@ -473,24 +542,132 @@ impl Graph {
     }
     /// a function, for all rounds at once
     fn call_abreast(&mut self, f: &mut Frame, code: u32, args: &[Id]) -> Cols {
+        if let Some(r) = self.rising.as_mut().filter(|r| r.code == code) {
+            return r.last(f.rows);
+        }
         let mut bound: Vec<(u32, Cols)> = args.iter().enumerate().map(|(i, &a)| (i as u32, self.cols(f, a))).collect();
-        let code = self.codes[code as usize].clone();
+        let (k, code) = (code, self.codes[code as usize].clone());
         if !code.again {
             return self.cols(&mut Frame { c: &code, around: None, rows: f.rows, bound, steps: vec![] }, code.root);
         }
-        if self.too_long || self.side + self.depth >= INSIDE {
-            self.too_long = true;
-            return if code.tys[code.root as usize] == Ty::Point { Cols::Point(NO_POINT.map(Col::One)) } else { Cols::Num(Col::One(NAN)) };
-        }
         // (as `called` in run.rs: inside it counts in floats only)
         let plain = std::mem::replace(&mut self.plain, true);
-        bound.iter_mut().for_each(|b| b.1 = match std::mem::replace(&mut b.1, Cols::Still(Val::None)) { Cols::Num(c) => Cols::Num(c.plain()), Cols::Point(p) => Cols::Point(p.map(Col::plain)), v => v });
+        bound.iter_mut().for_each(|b| b.1 = match std::mem::replace(&mut b.1, Cols::Still(Val::None)) { Cols::Num(c) => Cols::Num(c.plain()), Cols::Point(p) => Cols::Point(p.map(Col::plain)), Cols::Space(p) if !plain => Cols::Space(p.map(Col::plain)), v => v });
+        if self.side == 0 && self.depth == 0 && !self.too_long {
+            if let Some(y) = self.rise(k, &code, &bound, f.rows.len()) {
+                self.plain = plain;
+                return if plain { y } else { y.each(Num::settled) };
+            }
+        }
+        if self.too_long || self.side + self.depth >= INSIDE || !code.line {
+            (self.too_long, self.plain) = (true, plain);
+            return Cols::undefined(code.tys[code.root as usize]);
+        }
         self.side += 1;
         let y = self.cols(&mut Frame { c: &code, around: None, rows: f.rows, bound, steps: vec![] }, code.root);
         self.side -= 1;
         self.plain = plain;
         if plain { return y }
-        match y { Cols::Num(c) => Cols::Num(c.each(Num::settled)), Cols::Point(p) => Cols::Point(p.map(|c| c.each(Num::settled))), v => v }
+        y.each(Num::settled)
+    }
+    /// f(n,p) made from f(n-1,p), for many n and p at once: each p goes up from where f begins, once, and n by n all of them together. Going down from each
+    /// n would take all the steps below it again. What was reached last is kept, and the next list goes on from there. None: f isn't of this kind.
+    fn rise(&mut self, k: u32, code: &Rc<Code>, bound: &[(u32, Cols)], many: usize) -> Option<Cols> {
+        let place = code.rises? as usize;
+        // (through another one it could ask for something else than the last n)
+        if code.nodes.iter().any(|x| matches!(x, Node::Call(j, _) if *j != k && self.codes[*j as usize].again)) {
+            return None;
+        }
+        let (Cols::Num(n), ty) = (&bound[place].1, code.tys[code.root as usize]) else { return None };
+        if many == 0 || !bound.iter().all(|b| matches!(b.1, Cols::Num(_) | Cols::Point(_) | Cols::Space(_))) {
+            return None;
+        }
+        let whole = |x: Num| x.v().fract() == 0.0 && x.v().abs() < 1e15 && (x.v() != 0.0 || x.v().is_sign_positive());
+        if !(0..many).all(|i| whole(n.at(i))) {
+            return None;
+        }
+        let ends = (0..many).fold((f64::INFINITY, f64::NEG_INFINITY), |e, i| (e.0.min(n.at(i).v()), e.1.max(n.at(i).v())));
+        // where it may begin: beside the numbers that n is compared with
+        let mut begins = vec![];
+        for x in &code.nodes {
+            let Node::Compare(_, a, b) = x else { continue };
+            let own = |x: &Id| matches!(code.nodes[*x as usize], Node::Slot(s) if s as usize == place);
+            let other = if own(a) { b } else if own(b) { a } else { continue };
+            let v = match &code.nodes[*other as usize] { Node::Num(v) => v.v(), Node::Global(d) => self.number_of(*d)?, _ => continue };
+            begins.extend([1.0, 0.0, -1.0].map(|d| v.floor() + d + 0.0));
+        }
+        begins.retain(|b| b.is_finite() && *b <= ends.0);
+        begins.sort_by(|a, b| b.total_cmp(a));
+        begins.dedup();
+        // (few steps are as quick the other way, if it calls itself once)
+        if code.line && ends.1 - begins.first()? < 12.0 {
+            return None;
+        }
+        // which of the others are the same
+        let parts: Vec<&Col> = bound.iter().filter(|b| b.0 as usize != place).flat_map(|b| b.1.parts()).collect();
+        let (mut firsts, mut keys, mut of) = (vec![], vec![], Vec::with_capacity(many));
+        let mut known: std::collections::HashMap<Vec<u64>, usize, Quick> = Default::default();
+        for i in 0..many {
+            let key: Vec<u64> = parts.iter().map(|c| c.at(i).v().to_bits()).collect();
+            let next = firsts.len();
+            of.push(*known.entry(key).or_insert_with_key(|key| { firsts.push(i); keys.push(key.clone()); next }));
+        }
+        let mut s = self.shares.remove(&k).unwrap_or_default();
+        if s.now != self.now || s.size > SHARED {
+            self.count += 1;
+            *s = Shared::begun(self.now, self.count);
+        }
+        // does all of it stand at the same n already?
+        let at: Option<Vec<&(f64, f64, Vec<Num>)>> = keys.iter().map(|key| s.stood.get(&(k, key.clone()))).collect();
+        let stood = at.filter(|l| l.iter().all(|x| x.1 == l[0].1 && x.1 <= ends.0)).map(|l| {
+            (l[0].0, l[0].1, Cols::of_parts(ty, (0..l[0].2.len()).map(|p| Col::of(l.iter().map(|x| x.2[p]).collect()))))
+        });
+        let outer = (std::mem::replace(&mut self.reader, s.reader), self.reading.len(), self.failed.take(), self.draws);
+        let (rows, args): (Vec<usize>, Vec<(u32, Cols)>) = ((0..firsts.len()).collect(), bound.iter().map(|b| (b.0, b.1.picked(&firsts))).collect());
+        let before = self.rising.replace(Box::new(Rising { code: k, was: None, asked: false }));
+        let go = |g: &mut Graph, n: f64, was: Option<Cols>| {
+            **g.rising.as_mut().unwrap() = Rising { code: k, was, asked: false };
+            let mut bound = args.clone();
+            bound[place].1 = Cols::Num(Col::One(num::float(n).plain()));
+            let y = g.cols(&mut Frame { c: code, around: None, rows: &rows, bound, steps: vec![] }, code.root);
+            (!g.too_long && !g.rising.as_ref().unwrap().asked).then_some(y)
+        };
+        let begun = stood.or_else(|| begins.iter().take(6).find_map(|&b| go(self, b, None).map(|y| (b, b, y))));
+        let done = begun.filter(|b| !self.too_long && ends.1 - b.0 < crate::run::DEEPEST as f64 - 2.0).and_then(|(begin, mut n, mut y)| {
+            let wide = y.parts().len();
+            let mut all = vec![vec![NAN; many]; wide];
+            let mut order: Vec<usize> = (0..many).collect();
+            let want = match &bound[place].1 { Cols::Num(c) => c, _ => unreachable!() };
+            order.sort_by(|&a, &b| want.at(a).v().total_cmp(&want.at(b).v()));
+            let mut next = order.into_iter().peekable();
+            loop {
+                while let Some(i) = next.next_if(|&i| want.at(i).v() == n) {
+                    for (to, from) in all.iter_mut().zip(y.parts()) { to[i] = from.at(of[i]) }
+                }
+                if n >= ends.1 { break }
+                n += 1.0;
+                y = go(self, n, Some(y))?;
+            }
+            Some((begin, n, y, Cols::of_parts(ty, all.into_iter().map(Col::of))))
+        });
+        self.rising = before;
+        #[cfg(test)]
+        ROSE.set(ROSE.get() + done.is_some() as usize);
+        let fine = self.failed.is_none() && self.draws == outer.3;
+        if let Some((begin, n, y, _)) = done.as_ref().filter(|_| fine) {
+            for (i, key) in keys.into_iter().enumerate() {
+                let size = key.len() + 5;
+                if s.stood.insert((k, key), (*begin, *n, y.parts().iter().map(|c| c.at(i)).collect())).is_none() { s.size += size }
+            }
+        }
+        self.reader = outer.0;
+        self.failed = self.failed.take().or(outer.2);
+        let new: Vec<u32> = self.reading.drain(outer.1..).collect();
+        self.tell(&mut s, &new);
+        if fine {
+            self.shares.insert(k, s);
+        }
+        done.map(|d| d.3)
     }
     /// One of two ways for each round. Where few go a way that takes some steps, only they go it.
     fn either(&mut self, f: &mut Frame, q: Id, ways: [Id; 2]) -> (Option<Cond>, [Option<Cols>; 2]) {
@@ -519,7 +696,7 @@ impl Graph {
                     at.iter().enumerate().for_each(|(k, &i)| y[i] = c.at(k));
                     Col::Many(Rc::new(y), false)
                 };
-                match &few { Cols::Num(c) => Cols::Num(wide(c)), Cols::Point(p) => Cols::Point([wide(&p[0]), wide(&p[1])]), v => v.clone() }
+                match &few { Cols::Num(c) => Cols::Num(wide(c)), Cols::Point(p) => Cols::Point([wide(&p[0]), wide(&p[1])]), Cols::Space(p) => Cols::Space([0, 1, 2].map(|k| wide(&p[k]))), v => v.clone() }
             });
         }
         (Some(q), y)
@@ -546,7 +723,7 @@ impl Graph {
                 let a = self.col(f, *a);
                 match op {
                     Un::Neg => a.each(Num::neg),
-                    op => a.each(|n| un(*op, n)),
+                    op => a.un(*op),
                 }
             }
             Node::Element(s) => f.known(*s).or_else(|| f.elements(*s, self.plain)).unwrap().num(),
@@ -589,6 +766,17 @@ impl Graph {
             Node::Fold(k, l) => self.fold_abreast(f, *k, *l),
             Node::Big(b) => self.sum_abreast(f, b),
             Node::Call(code, args) => self.call_abreast(f, *code, args).num(),
+            Node::Extra(..) => match in_space(c, n) {
+                Some((" s.s", args)) => {
+                    let ([a, b, c], [x, y, z]) = (self.trio(f, args[0]), self.trio(f, args[1]));
+                    a.bin(Bin::Mul, x).bin(Bin::Add, b.bin(Bin::Mul, y)).bin(Bin::Add, c.bin(Bin::Mul, z))
+                }
+                Some((name, args)) => {
+                    let [x, y, z] = self.trio(f, args[0]);
+                    match name { " sx" => x, " sy" => y, _ => z }
+                }
+                None => Col::One(NAN),
+            },
             _ => Col::One(NAN),
         }
     }
@@ -666,6 +854,53 @@ impl Graph {
         }
     }
 
+    /// a point in space
+    fn trio(&mut self, f: &mut Frame, n: Id) -> [Col; 3] {
+        let c = f.c;
+        match &c.nodes[n as usize] {
+            Node::Slot(s) => self.slot_abreast(f, *s).space(),
+            Node::Element(s) => f.known(*s).or_else(|| f.elements(*s, false)).unwrap().space(),
+            Node::Lazy(s, x) => self.lazy_abreast(f, *s, *x).space(),
+            Node::Global(d) => {
+                self.touch(*d);
+                self.defs[*d as usize].val.space().map(Col::One)
+            }
+            Node::If(q, a, b) => {
+                let (q, [a, b]) = self.either(f, *q, [*a, *b]);
+                let split = |p: Option<Cols>| p.map_or([None, None, None], |p| p.space().map(Some));
+                let ([a0, a1, a2], [b0, b1, b2]) = (split(a), split(b));
+                // (as in run.rs: only numbers and points are made floats here)
+                let plain = std::mem::replace(&mut self.plain, false);
+                let y = [self.choose(&q, a0, b0), self.choose(&q, a1, b1), self.choose(&q, a2, b2)];
+                self.plain = plain;
+                y
+            }
+            Node::Call(code, args) => self.call_abreast(f, *code, args).space(),
+            Node::Val(v) => v.space().map(Col::One),
+            _ => {
+                let Some((name, args)) = in_space(c, n) else { return [NAN; 3].map(Col::One) };
+                match name {
+                    " space" => [0, 1, 2].map(|k| self.col(f, args[k])),
+                    " s*n" | " s/n" => {
+                        let op = if name == " s*n" { Bin::Mul } else { Bin::Div };
+                        let (p, k) = (self.trio(f, args[0]), self.col(f, args[1]));
+                        p.map(|x| x.bin(op, k.clone()))
+                    }
+                    _ => {
+                        let (a, b) = (self.trio(f, args[0]), self.trio(f, args[1]));
+                        if name == " sxs" {
+                            let part = |i: usize, j: usize| a[i].clone().bin(Bin::Mul, b[j].clone()).bin(Bin::Sub, a[j].clone().bin(Bin::Mul, b[i].clone()));
+                            return [part(1, 2), part(2, 0), part(0, 1)];
+                        }
+                        let op = if name == " s+s" { Bin::Add } else { Bin::Sub };
+                        let ([a, b, c], [x, y, z]) = (a, b);
+                        [a.bin(op, x), b.bin(op, y), c.bin(op, z)]
+                    }
+                }
+            }
+        }
+    }
+
     fn conds(&mut self, f: &mut Frame, n: Id) -> Cond {
         match &f.c.nodes[n as usize] {
             Node::Compare(op, a, b) => {
@@ -715,7 +950,7 @@ fn compared(a: &Col, b: &Col, many: usize, f: impl Fn(f64, f64) -> bool) -> Cond
 #[cfg(not(test))]
 fn one_by_one() -> bool { false }
 #[cfg(test)]
-thread_local! { static ONE_BY_ONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; static WENT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+thread_local! { static ONE_BY_ONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; static WENT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; static ROSE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 #[cfg(test)]
 fn one_by_one() -> bool { ONE_BY_ONE.get() }
 /// as it was before loops went abreast
@@ -813,6 +1048,51 @@ mod tests {
         let on = |room: usize, one: bool, step: usize| std::thread::Builder::new().stack_size(room).spawn(move || with(one, step)).unwrap().join().unwrap();
         for (a, b) in [(on(1 << 26, true, 10_000), on(1 << 26, false, 10_000)), (on(1 << 21, true, 150), on(1 << 21, false, 150))] {
             for ((case, a), (_, b)) in a.iter().zip(&b) {
+                assert_eq!(a.len(), b.len(), "{case}");
+                for (i, (a, b)) in a.iter().zip(b).enumerate() {
+                    assert!((a.n.to_bits() == b.n.to_bits() || a.n.is_nan() && b.n.is_nan()) && a.d.to_bits() == b.d.to_bits(), "{case} [{i}]: {a:?} one by one, {b:?} abreast");
+                }
+            }
+        }
+    }
+    /// f(n,p) for many n and p goes up from where f begins: the same as going down from each n, also after what it hangs on changed
+    #[test]
+    fn counting_down_goes_up() {
+        let names = ["a=0.3", "b=1", "j=0", "T=\\left[1...40\\right]", "Q=\\left(T,1-T,\\sin\\left(T\\right)\\right)", "R=\\left(\\frac{T}{40},0.2\\right)",
+            "f\\left(n,p\\right)=\\left(X+0.01\\left(-aX+\\sin Y\\right),Y+0.01\\left(-aY+\\sin Z\\right),Z+0.01\\left(-aZ+\\sin X\\right)\\right)\\operatorname{with}X=f\\left(n-1,p\\right).x,Y=f\\left(n-1,p\\right).y,Z=f\\left(n-1,p\\right).z", "f\\left(1,p\\right)=p",
+            "g\\left(n,p\\right)=\\left\\{n\\le j:bp,0.9g\\left(n-1,p\\right)+\\left(a,\\frac{1}{n}\\right)\\right\\}", "h\\left(x,n\\right)=\\left\\{n<1:x,\\cos\\left(h\\left(x,n-1\\right)+n\\right)\\right\\}",
+            "k\\left(p,n\\right)=\\left\\{K.x^{2}+K.y^{2}>4:K,\\left(K.x^{2}-K.y^{2},2K.x\\cdot K.y\\right)+p\\right\\}\\operatorname{with}K=k\\left(p,n-1\\right)", "k\\left(p,1\\right)=-p", "k\\left(p,2\\right)=p",
+            "u\\left(n,p\\right)=\\left\\{n=0:p,\\left\\{u\\left(n-1,p\\right).x>2:p-u\\left(n-1,p\\right),u\\left(n-1,p\\right)\\cdot 1.01+\\left(a,0,0\\right)\\right\\}\\right\\}", "m\\left(n\\right)=\\left\\{n=0:b,m\\left(n-1\\right)+\\frac{1}{n}\\right\\}",
+            "v\\left(n,x\\right)=\\left\\{n<5.5:x,v\\left(n-1,x\\right)/2+m\\left(3\\right)\\right\\}", "z\\left(n,x\\right)=\\left\\{n=0:x,\\left\\{x>20:z\\left(n-1,x\\right)+1,2\\right\\}\\right\\}"];
+        // (the later ones of a function go on where the ones before stopped, or not)
+        let cases = ["f\\left(n,p\\right)\\operatorname{for}n=20\\cdot\\left[1...4\\right],p=Q", "f\\left(n,p\\right)\\operatorname{for}n=20\\cdot\\left[5...8\\right],p=Q", "f\\left(n,p\\right).y\\operatorname{for}p=Q,n=\\left[170,161,300\\right]",
+            "f\\left(n,p\\right)+f\\left(n+1,p\\right)\\operatorname{for}n=\\left[1...30\\right],p=Q", "f\\left(90,Q\\right)", "g\\left(n,p\\right)\\operatorname{for}n=\\left[0...50\\right],p=R", "g\\left(T\\left[i\\right],R\\left[i\\right]\\right)\\operatorname{for}i=T", "g\\left(60,R\\right)", "h\\left(T,30\\right)", "h\\left(\\frac{i}{7},T\\left[i\\right]\\right)\\operatorname{for}i=T",
+            "h\\left(0.5,T\\right)", "h\\left(T\\left[i\\right],i-3\\right)\\operatorname{for}i=T", "h\\left(T\\left[i\\right],\\frac{i}{2}\\right)\\operatorname{for}i=T", "h\\left(i,-i\\right)\\operatorname{for}i=T", "k\\left(\\left(x,y\\right),n\\right)\\operatorname{for}x=\\frac{T}{20}-1.5,y=\\frac{T}{40},n=\\left[1,30\\right]", "u\\left(i+20,Q\\left[i\\right]\\right)\\operatorname{for}i=T", "u\\left(i+70,Q\\left[i\\right]\\right)\\operatorname{for}i=T", "u\\left(i+20,Q\\left[i\\right]\\right)\\operatorname{for}i=T",
+            "m\\left(T+20\\right)", "m\\left(T+90\\right)", "v\\left(i+30,T\\left[i\\right]\\right)\\operatorname{for}i=T", "v\\left(i+5,T\\left[i\\right]\\right)\\operatorname{for}i=T", "z\\left(30,T\\right)", "z\\left(i,T\\left[i\\right]\\right)\\operatorname{for}i=T", "h\\left(T\\left[i\\right],1400+i\\right)\\operatorname{for}i=T", "f\\left(700,Q\\right)", "g\\left(700,R\\right)", "k\\left(R,700\\right)", "h\\left(T,700\\right)"];
+        let all = |one: bool, step: usize| {
+            ONE_BY_ONE.set(one);
+            let list: Vec<_> = names.iter().map(|s| s.to_string()).chain(cases.iter().enumerate().map(|(i, c)| format!("L_{{{i}}}={c}"))).enumerate().map(|(i, l)| json!({ "type": "expression", "id": i.to_string(), "latex": l, "color": "#c74440" })).collect();
+            let mut g = Graph::load(&json!({ "expressions": { "list": list }, "graph": { "viewport": {}, "product": "graphing-3d" } }), (600.0, 600.0)).unwrap();
+            g.step = step;
+            let mut y = vec![];
+            // a, where g begins, what m begins with, and back
+            for (name, value) in [("a", 0.3), ("a", 0.25), ("j", 3.0), ("b", 2.0), ("a", 0.3), ("b", 1.0)] {
+                let d = g.items.iter().find(|i| i.json["latex"].as_str().is_some_and(|l| l.starts_with(&format!("{name}=")))).unwrap().def.unwrap();
+                g.write(vec![(d, Val::Num(num::float(value)))]);
+                for i in names.len()..g.items.len() {
+                    let d = g.items[i].def.unwrap_or_else(|| panic!("{}", cases[i - names.len()]));
+                    g.fresh(d);
+                    let d = &g.defs[d as usize];
+                    assert!(d.failed.is_none() && d.error.is_none(), "{}: {:?} {:?}", cases[i - names.len()], d.failed, d.error.as_ref().map(|e| &e.text));
+                    y.push((format!("{} with {name}={value}", cases[i - names.len()]), match &d.val { Val::Things(l) => l.iter().flat_map(|d| d.space().unwrap()).collect(), v => numbers(v) }));
+                }
+            }
+            (y, ROSE.replace(0))
+        };
+        let on = |room: usize, one: bool, step: usize| std::thread::scope(|s| std::thread::Builder::new().stack_size(room).spawn_scoped(s, || all(one, step)).unwrap().join().unwrap());
+        for (a, b) in [(on(1 << 26, true, 10_000), on(1 << 26, false, 10_000)), (on(1 << 21, true, 150), on(1 << 21, false, 150))] {
+            assert!(a.1 == 0 && b.1 > 60, "{} {}", a.1, b.1);
+            for ((case, a), (_, b)) in a.0.iter().zip(&b.0) {
                 assert_eq!(a.len(), b.len(), "{case}");
                 for (i, (a, b)) in a.iter().zip(b).enumerate() {
                     assert!((a.n.to_bits() == b.n.to_bits() || a.n.is_nan() && b.n.is_nan()) && a.d.to_bits() == b.d.to_bits(), "{case} [{i}]: {a:?} one by one, {b:?} abreast");

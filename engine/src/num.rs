@@ -287,6 +287,21 @@ pub fn long(x: f64, y: f64) -> f64 {
 pub fn sin(x: f64) -> f64 {
     if whole(x / PI) { 0.0 } else { crate::js::sin(x) }
 }
+/// one of these four for a whole row, as `sin` and `cos` here and the browser's `exp` and `ln`
+pub fn row(f: crate::js::Row, a: &mut [f64]) {
+    use crate::js::Row;
+    let mut was = [0.0; 256];
+    for a in a.chunks_mut(256) {
+        let was = &mut was[..a.len()];
+        was.copy_from_slice(a);
+        crate::js::row(f, a);
+        match f {
+            Row::Sin => a.iter_mut().zip(was).for_each(|(y, x)| if whole(*x / PI) { *y = 0.0 }),
+            Row::Cos => a.iter_mut().zip(was).for_each(|(y, x)| if whole(*x / PI - 0.5) { *y = 0.0 }),
+            _ => {}
+        }
+    }
+}
 pub fn cos(x: f64) -> f64 {
     if whole(x / PI - 0.5) { 0.0 } else { crate::js::cos(x) }
 }
