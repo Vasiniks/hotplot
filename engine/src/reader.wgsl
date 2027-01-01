@@ -97,6 +97,8 @@ fn common_part(x0: f32, x1: f32) -> f32 {
             case 39u: { if (x != 0.0) { at++; continue; } v = y; at = step_at(at); }
             case 40u: { if (x == 0.0) { at += 2u; continue; } v = bitcast<f32>(step_at(step_at(at))); at = step_at(at + 1u); }
             case 41u: { if (x != 0.0) { at += 2u; continue; } v = bitcast<f32>(step_at(step_at(at))); at = step_at(at + 1u); }
+            // one that is another in each round
+            case 42u: { v = number(area.base + i32(step_at(at)) + i32(step_at(at + 1u)) * i32(x)); at += 2u; }
             default: { v = rarer(i32(step_at(at)), x, y, z); at++; }
         }
         r[to] = v;

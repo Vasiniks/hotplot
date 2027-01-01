@@ -544,6 +544,58 @@ mod tests {
             assert_eq!(Rolled::of(&f, f.leaves().as_ref()), None, "{l}");
         }
     }
+    /// what reader.wgsl makes of the steps, in full numbers; those it needs for the recursions below
+    fn gone_through(steps: &[u32], f: &Flat, at: [f64; 3]) -> f64 {
+        let given = &f.given;
+        let mut r = [f64::NAN; 64];
+        r[..3].copy_from_slice(&at);
+        let (mut k, mut z) = (0usize, 0.0);
+        let bits = |k: u32| f32::from_bits(steps[k as usize]) as f64;
+        let yes = |q: bool| q as u8 as f64;
+        for _ in 0..1_000_000 {
+            let word = steps[k];
+            k += 1;
+            let (to, x, y) = ((word >> 12 & 63) as usize, r[(word >> 6 & 63) as usize], r[(word & 63) as usize]);
+            r[to] = match word >> 18 {
+                0 => return x,
+                1 => return if y == 0.0 { x } else { f64::NAN },
+                2 => bits(word & 4095), 3 => given[(word & 4095) as usize], 4 => x, 5 => x + y, 6 => x - y, 7 => x * y, 8 => x / y, 9 => -x, 10 => x.abs(), 11 => x.floor(), 12 => x.sqrt(), 13 => x.sin(), 14 => x.cos(),
+                17 => x.powi(y as i32), 19 => x.hypot(y), 20 => yes(x < y), 21 => yes(x <= y), 22 => yes(x == y), 23 => x * y, 24 => x.max(y), 25 => { z = x; continue }, 26 => if z != 0.0 { x } else { y }, 28 | 29 => 0.0,
+                33 => { let v = r[to] + 1.0; k = if v < y { steps[k] as usize } else { k + 1 }; v }
+                36 => { let t = f.tables[(steps[k] as usize - given.len()) / 2]; k += 1; if x >= 0.0 && x < t.long as f64 { f.rows[t.from as usize + x as usize] } else { f64::NAN } }
+                w @ (38 | 39) => { if (x == 0.0) == (w == 38) { k += 1; continue } k = steps[k] as usize; y }
+                w @ (40 | 41) => { if (x == 0.0) == (w == 40) { k += 2; continue } let v = bits(steps[k]); k = steps[k + 1] as usize; v }
+                42 => { let v = given[(steps[k] as i32 + steps[k + 1] as i32 * x as i32) as usize]; k += 2; v }
+                w => panic!("{w}"),
+            };
+        }
+        panic!("it goes on and on")
+    }
+    /// The general program reads the rounds of a recursion as one loop, and it gives what the formula gives; also where that would be too long otherwise.
+    #[test]
+    fn rounds_are_read_once() {
+        let mandel = "g(u,v,n)=\\{u^2+v^2>4:n,n=0:0,g(u^2-v^2+x,2uv+y,n-1)\\}";
+        for l in [&[mandel, "g(0,0,60)>10"][..], &[mandel, "g(0,0,300)>10"], &[mandel, "g(0,0,60)>[1...9]"], &["g(u,v,n)=\\{n=0:u^2+v^2,g(u^2-v^2+x,2uv+y,n-1)\\}", "g(0,0,40)<4"], &["g(u,n)=\\{n=0:u,g(\\sin(u+nx)+y,n-1)\\}", "g(x,40)<0.3"],
+            &["g(u,n)=\\{n=0:u,g(\\sin(u+nx)+y,n-1)\\}", "xg(x,900)+y<0.3"], &["g(u,v,n)=\\{n=0:u,g(v+\\cos(ux),u,n-1)\\}", "g(x,y,60)<0.3"], &["a=2", "g(u,v,n)=\\{u^2+v^2>a+2:n+u,n=0:y,g(u^2-v^2+x,auv+y,n-1)\\}", "x+g(0,0,250)>10"],
+            &["g(u,v,n)=\\{\\left|u\\right|>3:v,n=0:0,g(v,x-u+\\left|v\\right|y,n-1)\\}", "g(x,y,80)>1"]] {
+            let f = layers(l, [-2.0, 2.0, -1.0, 1.0], 9).0.flat;
+            let steps = crate::reader::steps(&f).unwrap_or_else(|| panic!("{l:?} isn't read"));
+            assert!(steps.len() * 2 < f.ops.len(), "{l:?}: {} words for {} steps", steps.len(), f.ops.len());
+            assert!(crate::reader::Steps::twofold(&f).is_some(), "{l:?}");
+            let plan = crate::flat::Plan::new(f.clone());
+            let (mut ends, mut kinds) = (0, std::collections::HashSet::new());
+            for k in 0..600 {
+                let at = [(k % 30) as f64 * 0.1303 - 2.0, (k / 30) as f64 * 0.1007 - 1.0, (k % 7) as f64];
+                let mut out = vec![];
+                plan.all(&mut plan.desk(), &[&at[..1], &at[1..2], &at[2..]], &mut out);
+                let (a, b) = (out[0], gone_through(&steps, &f, at));
+                // (numbers that are written in the formula have 24 bits there, and chaos makes much of little)
+                ends += (a == b || a.is_nan() && b.is_nan() || (a - b).abs() <= 1e-6 * a.abs().max(1.0)) as u32;
+                kinds.insert(a.to_bits());
+            }
+            assert!(ends >= 594 && kinds.len() > 1, "{l:?}: {ends} of 600 are the same, {} different values", kinds.len());
+        }
+    }
     #[test]
     fn places_in_a_row_are_those_of_the_grid() {
         for log in [[false; 2], [true, false], [true; 2]] {

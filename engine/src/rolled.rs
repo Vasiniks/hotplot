@@ -15,7 +15,7 @@ pub struct Rolled {
     pub long: usize,
     pub rounds: usize,
     /// steps of the round before the first that a round reads from the one before it
-    moves: Vec<u32>,
+    pub moves: Vec<u32>,
     /// ... with those of which the last one is read after the loop
     pub carried: Vec<u32>,
     /// the steps that are read then
@@ -23,7 +23,7 @@ pub struct Rolled {
     /// for each way out in the first round: how much further the number that it gives stands in the next
     pub steps: Vec<(usize, i32)>,
     /// the same for the numbers that a round reads
-    numbers: Vec<(usize, i32)>,
+    pub numbers: Vec<(usize, i32)>,
 }
 impl Rolled {
     pub fn end(&self) -> usize { self.from + self.long * self.rounds }

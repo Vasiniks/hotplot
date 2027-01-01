@@ -37,10 +37,13 @@ const COARSE: [i32; 6] = [4, 8, 16, 32, 64, 128];
 const EAGER: f64 = 2.5;
 /// Steps in a millisecond, until the card was seen at work.
 const SPEED: u64 = 250_000_000;
-/// Milliseconds for the first picture of a formula, if nothing moves: while there is nothing at all, and while an older one is seen.
-const FRESH: [f64; 2] = [12.0, 4.0];
+/// Milliseconds for the first picture of a formula, if nothing moves: while there is nothing at all, while an older one is seen, and while a coarse one
+/// is and the formula has a program of its own by now.
+const FRESH: [f64; 3] = [12.0, 4.0, 25.0];
 /// ... for so many milliseconds: between two steps of a wheel there are pictures in which nothing does
 const AT_REST: f64 = 40.0;
+/// share of these that a coarse one may take
+const ROUGHLY: f64 = 0.7;
 /// numbers in a row of their texture
 const ROW: usize = 1024;
 
@@ -835,11 +838,14 @@ impl Slots {
         let still = self.moved.is_some_and(|m| (begun - m).as_secs_f64() * 1e3 > AT_REST);
         let mut budget = if self.at_once { f64::INFINITY } else { programs.budget() * if still { EAGER } else { 1.0 } };
         // nothing is there yet, and nothing moves that would falter: a graph that was just opened
+        let mut fresh = false;
         for (s, run) in stacks.iter().zip(runs).filter(|_| !self.at_once) {
             let stands = s.last.len() == run.len() && s.last.iter().zip(run).all(|(a, b)| a.same(b));
             let of_another = s.front.as_ref().is_some_and(|f| !f.areas.iter().zip(run).all(|(a, b)| Arc::ptr_eq(&a.program, &b.program)));
             if s.front.is_none() && (s.last.is_empty() || stands) || of_another && stands {
-                budget = budget.max(programs.within(FRESH[of_another as usize]) as f64);
+                let own = !of_another && s.rough.is_some() && run.iter().all(|a| a.read.is_none());
+                budget = budget.max(programs.within(FRESH[if own { 2 } else { of_another as usize }]) as f64);
+                fresh = true;
             }
         }
         for (s, run) in stacks.iter_mut().zip(runs) {
@@ -871,7 +877,8 @@ impl Slots {
                 let reaches = s.front.as_ref().is_some_and(|i| i.place(&run[0], scale).is_some_and(|p| i.covers(&p, seen) == [0, 0, seen[0] as u32, seen[1] as u32]));
                 if left > budget && !reaches && s.rough.is_none() {
                     let before = self.did;
-                    s.rough = Some(self.coarsely(common, queue, e, run, scale, inverted, seen));
+                    let most = if fresh { budget * ROUGHLY } else { programs.budget() };
+                    s.rough = Some(self.coarsely(common, queue, e, run, scale, inverted, seen, most));
                     // it goes on nevertheless, by one step
                     budget = (budget - (self.did - before)).max(1.0);
                 }
@@ -904,7 +911,7 @@ impl Slots {
                 show(&mut self.desk, i, p, (!all).then(|| vec![[l, t, r - l, b - t]]));
             }
             if !all {
-                let i = s.rough.take().unwrap_or_else(|| self.coarsely(common, queue, e, run, scale, inverted, seen));
+                let i = s.rough.take().unwrap_or_else(|| self.coarsely(common, queue, e, run, scale, inverted, seen, programs.budget()));
                 if let Some(p) = i.place(&run[0], scale) {
                     // beside what is there: above, below, left, right
                     let beside = if r > l && b > t { vec![[0, 0, wide, t], [0, b, wide, high - b], [0, t, l, b - t], [r, t, wide - r, b - t]] } else { vec![[0, 0, wide, high]] };
@@ -923,9 +930,9 @@ impl Slots {
     }
     /// These areas as they are now, but coarse, for where there is nothing else yet. All of it at once: it is little.
     #[allow(clippy::too_many_arguments)]
-    fn coarsely(&mut self, common: &Common, queue: &wgpu::Queue, e: &mut wgpu::CommandEncoder, run: &[Arc<Area>], scale: f32, inverted: bool, seen: [f32; 2]) -> Image {
+    fn coarsely(&mut self, common: &Common, queue: &wgpu::Queue, e: &mut wgpu::CommandEncoder, run: &[Arc<Area>], scale: f32, inverted: bool, seen: [f32; 2], most: f64) -> Image {
         let all: f64 = run.iter().map(|a| a.cost(scale as f64)).sum();
-        let most = if self.at_once { f64::INFINITY } else { self.programs.budget() };
+        let most = if self.at_once { f64::INFINITY } else { most };
         let every = COARSE.into_iter().find(|c| all / (c * c) as f64 <= most).unwrap_or(COARSE[5]);
         // layers of one formula have the same numbers
         let mut areas: Vec<Arc<Area>> = vec![];

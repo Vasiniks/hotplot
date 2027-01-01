@@ -165,6 +165,7 @@ fn fine(x0: vec2f, x1: vec2f) -> f32 {
                 v = written_at(step_at(at));
                 at = step_at(at + 1u);
             }
+            case 42u: { v = number2(area.base + i32(step_at(at)) + i32(step_at(at + 1u)) * i32(x.x)); at += 2u; }
             default: {
                 var which = what;
                 if (what == 63u) { which = 64u + step_at(at); at++; }

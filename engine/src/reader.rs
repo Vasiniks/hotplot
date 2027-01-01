@@ -1,8 +1,9 @@
 //! A formula as a row of numbers that one program of the card reads (reader.wgsl). It is slower than a program of its own (shade.rs), but that has to be
 //! made first, which takes a card's driver longer than Desmos needs for its whole picture.
 use crate::code::{Bin, Un};
-use crate::flat::{Flat, Op, Root, UNTIL};
+use crate::flat::{Flat, Leaves, Op, Root, UNTIL};
 use crate::parse::Cmp;
+use crate::rolled::Rolled;
 
 /// about how much longer a step takes than in a program of its own
 pub const SLOWER: f64 = 8.0;
@@ -121,12 +122,15 @@ pub fn steps(f: &Flat) -> Option<Vec<u32>> {
     steps_of(f, false)
 }
 fn steps_of(f: &Flat, twofold: bool) -> Option<Vec<u32>> {
+    let row = f.leaves();
+    // (each round of a recursion is the same: one is enough)
+    Rolled::of(f, row.as_ref()).and_then(|r| steps_with(f, twofold, row.as_ref(), Some(&r))).or_else(|| steps_with(f, twofold, row.as_ref(), None))
+}
+fn steps_with(f: &Flat, twofold: bool, row: Option<&Leaves>, roll: Option<&Rolled>) -> Option<Vec<u32>> {
     let many = f.ops.len();
-    if many > MOST / 2 || f.given.len() + 2 * (f.tables.len() + f.loops.len()) >= MOST {
+    if many - roll.map_or(0, |r| r.saves()) > MOST / 2 || f.given.len() + 2 * (f.tables.len() + f.loops.len()) >= MOST {
         return None;
     }
-    let row = f.leaves();
-    let row = row.as_ref();
     // Names of what needs a room: the steps, then for each loop its rounds, which one it is, which of all, and what it carries.
     let mut names = many;
     let mut own: Vec<[usize; 4]> = vec![];
@@ -134,6 +138,12 @@ fn steps_of(f: &Flat, twofold: bool) -> Option<Vec<u32>> {
         own.push([names, names + 1, names + 2, names + 3]);
         names += 3 + l.held.len();
     }
+    // ... and for rounds that are written once: which one it is, how many there are, and what goes from one to the next
+    let rounds = names;
+    names += roll.map_or(0, |r| 2 + r.carried.len());
+    let skips = |i: usize| roll.is_some_and(|r| r.skips(i));
+    // where they end
+    let once = roll.map_or(usize::MAX, |r| r.from + r.long);
     // where each loop is, and how the others lie around it
     let mut place = vec![(0, 0); f.loops.len()];
     let mut around: Vec<Vec<usize>> = vec![vec![]; f.loops.len()];
@@ -154,9 +164,15 @@ fn steps_of(f: &Flat, twofold: bool) -> Option<Vec<u32>> {
         Op::Held(l, h) => own[l as usize][3] + h as usize,
         _ => k as usize,
     };
+    // ... as step `at` reads it: of the round before, or of the last one
+    let name_at = |k: u32, at: usize| {
+        let Some(r) = roll else { return name(k) };
+        let of = if r.holds(at) && r.moves.contains(&k) { k } else if at >= r.end() && r.after.contains(&k) { k - (r.long * r.rounds) as u32 } else { return name(k) };
+        rounds + 2 + r.carried.iter().position(|c| *c == of).unwrap()
+    };
     let leaf = |k: usize| f.is_leaf(k as u32);
     // where a name gets its number: numbers of the formula before all loops
-    let made = |k: usize| if k < many {
+    let made = |k: usize| if k >= rounds { roll.unwrap().from } else if k < many {
         if row.is_some_and(|r| r.early.contains(&k)) { row.unwrap().ways[0].0 } else if leaf(k) { loops(k).first().map_or(k, |l| place[*l].0) } else { k }
     } else { place[own.iter().rposition(|o| o[0] <= k).unwrap()].0 };
     let mut last = vec![0; names];
@@ -164,33 +180,49 @@ fn steps_of(f: &Flat, twofold: bool) -> Option<Vec<u32>> {
         // what comes from outside of a loop is needed again in its next round
         let from = made(k);
         let until = loops(at).iter().map(|l| place[*l]).find(|p| p.0 >= from).map_or(at, |p| p.1.max(at));
+        let until = match roll { Some(r) if r.holds(at) && (k >= rounds || k < r.from) => until.max(once), _ => until };
         last[k] = last[k].max(until);
     };
     for (i, op) in f.ops.iter().enumerate() {
+        if skips(i) { continue }
         if let Some(r) = row {
-            for (_, q, _, sure) in r.ways.iter().filter(|w| w.0 == i) { read(&mut last, name(*q), i + 1); if !f.is_leaf(*sure) { read(&mut last, name(*sure), i + 1) } }
-            if i == r.root { read(&mut last, name(r.rest), i) }
+            for (_, q, _, sure) in r.ways.iter().filter(|w| w.0 == i) {
+                for r in [Some(q), Some(sure).filter(|s| !f.is_leaf(**s))].into_iter().flatten() {
+                    let k = name_at(*r, i);
+                    read(&mut last, k, i);
+                    last[k] = last[k].max(i + 1);
+                }
+            }
+            if i == r.root { read(&mut last, name_at(r.rest, i), i) }
             if r.is_way(i as u32) { continue }
         }
-        op.parts(&mut |p| read(&mut last, name(p), i));
+        op.parts(&mut |p| read(&mut last, name_at(p, i), i));
         match op {
             Op::Row(_, level) if *level > 0 => read(&mut last, own[loops(i)[*level as usize - 1]][2], i),
             Op::Round(l) => read(&mut last, own[*l as usize][1], i),
             Op::Begin(l) => {
                 let it = &f.loops[*l as usize];
-                it.held.iter().for_each(|h| read(&mut last, name(h.0), i));
-                if let Some(u) = it.until { read(&mut last, name(u), i); let end = place[*l as usize].1; last[name(u)] = last[name(u)].max(end) }
+                it.held.iter().for_each(|h| read(&mut last, name_at(h.0, i), i));
+                if let Some(u) = it.until { let u = name_at(u, i); read(&mut last, u, i); let end = place[*l as usize].1; last[u] = last[u].max(end) }
                 if let Some(o) = around[*l as usize].last() { read(&mut last, own[*o][2], i) }
             }
             Op::End(l) => {
                 let it = &f.loops[*l as usize];
-                it.held.iter().for_each(|h| read(&mut last, name(h.1), i));
+                it.held.iter().for_each(|h| read(&mut last, name_at(h.1, i), i));
                 (own[*l as usize][0]..own[*l as usize][3] + it.held.len()).for_each(|k| last[k] = last[k].max(i));
             }
             _ => {}
         }
     }
-    f.outs.iter().for_each(|&o| last[name(o)] = many);
+    f.outs.iter().for_each(|&o| last[name_at(o, many)] = many);
+    if let Some(r) = roll {
+        for (k, c) in r.carried.iter().enumerate() {
+            read(&mut last, name(*c), r.from);
+            let next = *c as usize + r.long;
+            for k in [next, rounds + 2 + k] { last[k] = last[k].max(once) }
+        }
+        (rounds..rounds + 2).for_each(|k| last[k] = once);
+    }
 
     let mut out: Vec<u32> = vec![];
     // which words name a number of `written`
@@ -210,25 +242,48 @@ fn steps_of(f: &Flat, twofold: bool) -> Option<Vec<u32>> {
     };
     // what comes out of the row of choices, and the words that say where it ends
     let (mut chosen, mut ends): (Option<u32>, Vec<usize>) = (None, vec![]);
+    let mut top = 0;
     for (i, op) in f.ops.iter().enumerate() {
-        for (_, q, not, sure) in row.iter().flat_map(|r| &r.ways).filter(|w| w.0 + 1 == i) {
+        for (nth, (before, q, not, sure)) in row.iter().flat_map(|r| r.ways.iter().enumerate()).filter(|w| w.1.0 + 1 == i && !skips(w.1.0)) {
+            let step = roll.filter(|r| r.holds(*before)).and_then(|r| r.steps.iter().find(|s| s.0 == nth)).map_or(0, |s| s.1);
             let to = match chosen { Some(c) => c, None => { let c = rooms.free.pop()?; chosen = Some(c); c } };
-            let (q, late) = (rooms.of[name(*q)]?, *not as u32);
+            let (q, late) = (rooms.of[name_at(*q, *before)]?, *not as u32);
             match f.ops[*sure as usize] {
                 Op::Const(bits) => {
                     let k = written.iter().position(|w| *w == bits).unwrap_or_else(|| { written.push(bits); written.len() - 1 });
                     names_one.push(out.len() + 1);
                     out.extend([word(40 + late, to, q, 0), k as u32, 0]);
                 }
+                Op::Given(g) if step != 0 => out.extend([word(42, to, rooms.of[rounds]?, 0), g, step as u32, word(38 + late, to, q, to), 0]),
                 Op::Given(g) => out.extend([named(3, to, g as usize), word(38 + late, to, q, to), 0]),
                 Op::Row(..) => return None,
-                _ => out.extend([word(38 + late, to, q, rooms.of[name(*sure)]?), 0]),
+                _ => out.extend([word(38 + late, to, q, rooms.of[name_at(*sure, *before)]?), 0]),
             }
             ends.push(out.len() - 1);
         }
+        if let Some(r) = roll.filter(|r| i == r.from) {
+            // (what stands right before them may be read here for the last time)
+            for (k, c) in r.carried.iter().enumerate() {
+                let from = rooms.of[name(*c)]?;
+                let to = rooms.take(rounds + 2 + k)?;
+                out.push(word(4, to, from, 0));
+            }
+            let (now, all) = (rooms.take(rounds)?, rooms.take(rounds + 1)?);
+            number(&mut out, &mut written, &mut names_one, now, 0);
+            number(&mut out, &mut written, &mut names_one, all, (r.rounds as f64).to_bits());
+            top = out.len() as u32;
+        }
+        if let Some(r) = roll.filter(|_| i == once) {
+            for (k, c) in r.carried.iter().enumerate() {
+                out.push(word(4, rooms.of[rounds + 2 + k]?, rooms.of[*c as usize + r.long]?, 0));
+            }
+            out.extend([word(33, rooms.of[rounds]?, 0, rooms.of[rounds + 1]?), top]);
+            rooms.leave(i);
+        }
+        if skips(i) { continue }
         if let Some(r) = row.filter(|r| i > r.ways[0].0 && r.is_way(i as u32)) {
             if i == r.root {
-                let from = rooms.of[name(r.rest)]?;
+                let from = rooms.of[name_at(r.rest, i)]?;
                 out.push(word(4, chosen?, from, 0));
                 ends.iter().for_each(|&k| out[k] = out.len() as u32);
                 rooms.of[i] = chosen;
@@ -244,6 +299,10 @@ fn steps_of(f: &Flat, twofold: bool) -> Option<Vec<u32>> {
             let to = rooms.take(k)?;
             match f.ops[k] {
                 Op::Const(bits) => number(&mut out, &mut written, &mut names_one, to, bits),
+                Op::Given(g) if roll.is_some_and(|r| r.numbers.iter().any(|n| n.0 == k && n.1 != 0)) => {
+                    let step = roll.unwrap().numbers.iter().find(|n| n.0 == k).unwrap().1;
+                    out.extend([word(42, to, rooms.of[rounds]?, 0), g, step as u32]);
+                }
                 Op::Given(g) => out.push(named(3, to, g as usize)),
                 Op::Row(t, _) => {
                     let none = match nothing { Some(n) => n, None => { let n = rooms.free.pop()?; number(&mut out, &mut written, &mut names_one, n, 0); nothing = Some(n); n } };
@@ -255,7 +314,7 @@ fn steps_of(f: &Flat, twofold: bool) -> Option<Vec<u32>> {
         if leaf(i) {
             continue;
         }
-        let at = |rooms: &Rooms, k: u32| rooms.of[name(k)];
+        let at = |rooms: &Rooms, k: u32| rooms.of[name_at(k, i)];
         match *op {
             Op::Var(k) => { rooms.of[i] = Some(k.min(2)); continue }
             Op::Held(..) => continue,
@@ -385,8 +444,8 @@ fn steps_of(f: &Flat, twofold: bool) -> Option<Vec<u32>> {
     }
     let is_test = |r: u32| matches!(f.ops[r as usize], Op::Test(..) | Op::And(..) | Op::Or(..));
     match f.outs[..] {
-        [a] if !is_test(a) => out.push(word(0, 0, rooms.of[name(a)]?, 0)),
-        [a, b] => out.push(word(1, 0, rooms.of[name(a)]?, rooms.of[name(b)]?)),
+        [a] if !is_test(a) => out.push(word(0, 0, rooms.of[name_at(a, many)]?, 0)),
+        [a, b] => out.push(word(1, 0, rooms.of[name_at(a, many)]?, rooms.of[name_at(b, many)]?)),
         _ => return None,
     }
     let behind = out.len();
