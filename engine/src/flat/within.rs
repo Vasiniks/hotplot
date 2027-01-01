@@ -10,6 +10,8 @@ pub struct Within {
     free: Vec<u32>,
     /// None: it can't be done this way
     plan: Option<Box<(Plan, Desk)>>,
+    /// where the last one had no area, and with which numbers of `free`
+    pole: Option<(Vec<f64>, f64)>,
 }
 
 impl Graph {
@@ -43,13 +45,17 @@ impl Graph {
             Val::Num(n) if n.d == 0.0 || n.d == 1.0 => Some(vec![n.v(); 2 * WIDE]),
             _ => None,
         }).collect::<Option<Vec<_>>>()?;
+        let now: Vec<f64> = more.iter().map(|m| m[0]).collect();
+        let mut pole = w.pole.as_ref().filter(|p| p.0 == now).map(|p| p.1);
         let mut plan = self.within.as_mut()?[k].plan.take()?;
         let (p, d) = &mut *plan;
-        let y = crate::extra::integral_in_rows(from, to, &mut |xs, out| for xs in xs.chunks(2 * WIDE) {
+        let y = crate::extra::integral_beside(from, to, &mut |xs, out| for xs in xs.chunks(2 * WIDE) {
             let vars: Vec<&[f64]> = std::iter::once(xs).chain(more.iter().map(|m| &m[..xs.len()])).collect();
             p.all(d, &vars, out);
-        });
-        self.within.as_mut()?[k].plan = Some(plan);
+        }, &mut pole);
+        let w = &mut self.within.as_mut()?[k];
+        w.plan = Some(plan);
+        if let Some(m) = pole { w.pole = Some((now, m)) }
         Some(y)
     }
     fn within_of(&mut self, c: &Code, b: &Run, of: (*const Run, u64)) -> Within {
@@ -90,7 +96,7 @@ impl Graph {
             w.give(&v, Ty::Num)?;
             if w.drew > 0 || w.out.rough { Err(Refused) } else { Ok(()) }
         }));
-        Within { of, free, plan: flat.map(|f| { let p = Plan::new(f.0); let d = p.desk(); Box::new((p, d)) }) }
+        Within { of, free, plan: flat.map(|f| { let p = Plan::new(f.0); let d = p.desk(); Box::new((p, d)) }), pole: None }
     }
 }
 
@@ -107,6 +113,8 @@ mod tests {
             (&["\\int_{0}^{x}\\left|\\sin(yt)\\right|dt>y"], true),
             (&["\\int_{0}^{1}\\int_{0}^{x}\\cos(ts+y)dtds>0.2"], true),
             (&["\\int_{1}^{x}\\frac{1}{t}dt>y"], true),
+            (&["\\int_{0}^{x}\\tan(t)dt>y"], true),
+            (&["\\int_{1}^{x}\\frac{1}{t-y}dt>y"], true),
             (&["\\int_{0}^{\\infty}e^{-t(x^{2}+0.1)}dt>y"], true),
             (&["\\int_{-\\infty}^{x}e^{-t^{2}}dt>y"], true),
             (&["\\int_{y}^{x}\\left\\{t>1:t,t^{2}\\right\\}dt>1"], true),

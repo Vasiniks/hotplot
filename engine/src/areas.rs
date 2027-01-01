@@ -1491,7 +1491,8 @@ mod tests {
     #[test]
     fn two_parts_are_exact() {
         let Ok((gpu, adapter)) = pollster::block_on(Gpu::new(&wgpu::Instance::default(), None)) else { return };
-        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+        // (DirectX 12 is what is left when the card's memory is full; its compiler takes minutes for these, and they aren't used there)
+        if adapter.get_info().device_type == wgpu::DeviceType::Cpu || adapter.get_info().backend == wgpu::Backend::Dx12 {
             return;
         }
         // (`i` is 1, but the compiler doesn't know)

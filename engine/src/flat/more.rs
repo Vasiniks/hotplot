@@ -905,7 +905,7 @@ impl Walk<'_> {
         let parts = if is_pair(ty) { 2 } else { 1 };
         let [from, to] = ends;
         let whole = self.fresh(Op::Bin(Bin::Sub, to, from))?;
-        let mut places = None;
+        let (mut places, mut height) = (None, None);
         let (most, half, u) = (self.number(f64::INFINITY)?, self.number(0.5)?, self.number(f64::NAN)?);
         // the area, how much the last step has changed it, and all of it counted as positive
         let mut start = vec![self.zero; parts];
@@ -953,6 +953,7 @@ impl Walk<'_> {
                     w.frames[f].loose -= 1;
                     w.over_with(f, b, epoch);
                     let x = w.parts(&x?, ty)?;
+                    height = Some((t, x[0]));
                     let (mut next, mut size) = (vec![], w.zero);
                     for (k, x) in x.into_iter().enumerate() {
                         let x = w.bin(Bin::Mul, x, weight)?;
@@ -993,9 +994,9 @@ impl Walk<'_> {
         let fine = self.op(Op::And(fine, calm))?;
         let there = self.op(Op::Test(Cmp::Eq, whole, whole))?;
         let fine = self.op(Op::And(fine, there))?;
-        if let (1, None, Some(middle)) = (parts, line, places) {
+        if let (1, None, Some(middle), Some(height)) = (parts, line, places, height) {
             let out = self.fresh(Op::Choose(fine, y[0], u))?;
-            self.out.areas.push(Between { whole, middle, out, far: None });
+            self.out.areas.push(Between { whole, middle, out, height, far: None });
             return Ok(vec![out]);
         }
         y[..parts].iter().map(|y| self.op(Op::Choose(fine, *y, u))).collect()

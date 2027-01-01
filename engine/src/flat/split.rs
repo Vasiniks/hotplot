@@ -183,6 +183,8 @@ struct Sum {
     turned: bool,
     /// the end that stays is beyond all numbers on this side: for some x all of it has to be worked out
     far: Option<(f64, Plan)>,
+    /// how high it is at a place
+    height: Option<Plan>,
     known: Mutex<Way>,
 }
 /// how much there is up to each place, in order
@@ -190,6 +192,8 @@ struct Sum {
 struct Way {
     base: f64,
     at: Vec<(f64, f64)>,
+    /// to the left and to the right: so far it was looked for places without an area, and the first of them
+    looked: [(f64, Option<f64>); 2],
 }
 
 impl Sums {
@@ -213,6 +217,7 @@ impl Sums {
             let Op::Bin(Bin::Add, _, k) = step.ops[a.middle as usize + 2] else { continue };
             step.ops[a.middle as usize + 2] = Op::Bin(Bin::Add, 0, k);
             step.outs = vec![a.out + 2];
+            let height = step.given(a.height.0 + 2, a.height.1 + 2).map(Plan::whole);
             let step = step.only(&[0]);
             // does what is inside hang on x itself?
             if step.ops.iter().filter(|o| matches!(o, Op::Var(_))).count() != 2 {
@@ -225,7 +230,7 @@ impl Sums {
             ends.extend([from, to]);
             outs.push(own);
             let far = a.far.map(|(r, side, _)| (side as f64 * f64::INFINITY, Plan::whole(Flat { areas: vec![], outs: vec![r], ..part.clone() }.only(&[0]))));
-            each.push(Sum { step: Plan::whole(step), turned, far, known: Mutex::default() });
+            each.push(Sum { step: Plan::whole(step), turned, far, height, known: Mutex::default() });
         }
         if each.is_empty() {
             return None;
@@ -270,11 +275,50 @@ impl Sum {
         self.step.all(&mut self.step.desk(), &[from, to], &mut out);
         out
     }
+    /// The first place between two others beside which it grows as fast as 1/x: there is no area beyond. To find that out by adding up takes
+    /// thousands of places each time, and a curve asks for one x after the other. (One that doesn't stand out isn't found: then it is added up.)
+    fn pole(&self, from: f64, to: f64) -> Option<f64> {
+        const MANY: usize = 64;
+        let plan = self.height.as_ref()?;
+        let mut desk = plan.desk();
+        let mut high = |xs: &[f64]| {
+            let mut out = vec![];
+            plan.all(&mut desk, &[xs], &mut out);
+            out.iter_mut().for_each(|y| *y = if y.is_nan() { 0.0 } else { y.abs() });
+            out
+        };
+        let (mut end, mut found) = (to, None);
+        // one that is nearer may lie before the highest
+        for _ in 0..12 {
+            let (mut a, mut b, whole) = (from, end, (end - from).abs());
+            let mut middle = f64::NAN;
+            while (b - a).abs() > whole * 2f64.powi(-60) {
+                let wide = (b - a) / MANY as f64;
+                let xs: Vec<f64> = (0..MANY).map(|k| a + (k as f64 + 0.5) * wide).collect();
+                let (k, y) = high(&xs).into_iter().enumerate().fold((0, 0.0), |m, (k, y)| if y > m.1 { (k, y) } else { m });
+                if !(y > 0.0) {
+                    middle = f64::NAN;
+                    break;
+                }
+                let next = if k == 0 { (a, xs[k] + wide) } else if k == MANY - 1 { (xs[k] - wide, b) } else { (xs[k] - wide, xs[k] + wide) };
+                middle = xs[k];
+                if next == (a, b) || xs[k] == xs[(k + 1) % MANY] { break }
+                (a, b) = next;
+            }
+            let y = high(&[-1.0, 1.0].map(|side| [20, 30].map(|k| middle + side * whole * 2f64.powi(-k))).concat());
+            if !y.chunks(2).any(|y| y[0] > 0.0 && (y[1] / y[0]).log2() / 10.0 > 0.9635) {
+                break;
+            }
+            found = Some(middle);
+            end = middle - (middle - from) * 2f64.powi(-20);
+        }
+        found
+    }
     /// from `base` to each of these places; `whole`: to one of them, all of it at once
     fn up_to(&self, base: f64, to: &[f64], whole: &dyn Fn(f64) -> f64) -> Vec<f64> {
         let mut way = self.known.lock().unwrap();
         if way.base.to_bits() != base.to_bits() || way.at.len() > KEPT {
-            *way = Way { base, at: vec![] };
+            *way = Way { base, looked: [(base, None); 2], ..Way::default() };
         }
         let find = |at: &[(f64, f64)], x: f64| at.binary_search_by(|a| a.0.total_cmp(&x));
         let mut new: Vec<f64> = to.iter().copied().filter(|x| x.is_finite() && *x != base && find(&way.at, *x).is_err()).collect();
@@ -283,7 +327,13 @@ impl Sum {
         // away from the base, on each side of it
         let right = new.partition_point(|x| *x < base);
         let (left, right) = (new[..right].iter().rev().copied().collect::<Vec<_>>(), new[right..].to_vec());
-        for side in [left, right] {
+        for (k, side) in [left, right].into_iter().enumerate() {
+            if let Some(&last) = side.last().filter(|x| base.is_finite() && (**x - base).abs() > (way.looked[k].0 - base).abs()) {
+                if way.looked[k].1.is_none() {
+                    way.looked[k] = (last, self.pole(base, last));
+                }
+            }
+            let pole = way.looked[k].1;
             // which one each goes on from: one that is known (Err), or one of these (Ok)
             let mut from: Vec<Result<usize, f64>> = vec![];
             let mut starts = vec![];
@@ -292,6 +342,7 @@ impl Sum {
                 let near = if x < base { way.at.get(k).filter(|a| a.0 < base) } else { k.checked_sub(1).map(|k| &way.at[k]).filter(|a| a.0 >= base) };
                 let last = i.checked_sub(1).map(|j| side[j]);
                 let (start, value) = match (near, last) {
+                    _ if pole.is_some_and(|m| (x - base).abs() >= (m - base).abs()) => (f64::NAN, Err(f64::NAN)),
                     (Some(a), Some(b)) if (b - x).abs() < (a.0 - x).abs() => (b, Ok(i - 1)),
                     (Some(a), _) => (a.0, Err(a.1)),
                     (None, Some(b)) => (b, Ok(i - 1)),
@@ -323,5 +374,30 @@ impl Sum {
         // (nothing goes on from the base itself: 1/sqrt(t) isn't there at 0, but the way from 0 to 1 is 2 long)
         let here = if to.contains(&base) { whole(base) } else { f64::NAN };
         to.iter().map(|x| if *x == base { here * sign } else { find(&way.at, *x).map_or(f64::NAN, |k| way.at[k].1 * sign) }).collect()
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flat::tests::graph;
+    use std::f64::consts::PI;
+
+    /// where an integral from `from` to `to` goes across something without an area
+    #[test]
+    fn poles_are_found() {
+        for (height, from, to, pole) in [("\\frac{1}{t}", 1.0, -16.0, Some(0.0)), ("\\frac{1}{t}", 0.01, 7.75, None), ("\\frac{1}{t}", -0.03, -9.0, None), ("\\frac{1}{t}", 0.0, 5.0, Some(0.0)), ("\\tan(t)", 0.0, 16.0, Some(PI / 2.0)),
+            ("\\tan(t)", 1.6, -16.0, Some(PI / 2.0)), ("\\tan(t)", 1.6, 4.7, None), ("\\frac{1}{(t-0.3)^{2}}", 0.0, 100.0, Some(0.3)), ("\\frac{1}{\\sqrt{\\left|t\\right|}}", 1.0, -3.0, None), ("\\ln(\\left|t\\right|)", 1.0, -3.0, None),
+            ("\\frac{1}{t-2}+\\sin(t)", 0.0, 12.0, Some(2.0)), ("\\frac{1}{t^{2}-2}", 0.0, -12.0, Some(-2f64.sqrt())), ("\\sin(t^{2})", 0.0, 20.0, None), ("\\frac{1}{t^{2}+10^{-6}}", 1.0, -2.0, None)] {
+            let mut g = graph(&[&format!("\\int_{{{from}}}^{{x}}({height})dt+\\sum_{{n=1}}^{{100}}\\sin(nx)>y")]);
+            let c = g.items[0].curve.clone().unwrap();
+            let (code, _) = g.instance(c.parts[0].0, &g.defs[c.parts[0].0 as usize].params.clone().unwrap(), &[Ty::Num; 2], &[]).unwrap_or_else(|e| panic!("{}", e.text));
+            let code = g.codes[code as usize].clone();
+            g.begin_reading();
+            let plan = Plan::new(g.flat(&[code], 2).unwrap());
+            let sum = &plan.split.as_ref().unwrap().halves[0].sums.as_ref().unwrap_or_else(|| panic!("{height} has to start anew for each x")).each[0];
+            assert!(sum.height.is_some(), "{height}");
+            let found = sum.pole(from, to);
+            assert!(match (found, pole) { (Some(a), Some(b)) => (a - b).abs() < 1e-14 * (to - from).abs(), (a, b) => a == b }, "{height} from {from} to {to}: {found:?}, not {pole:?}");
+        }
     }
 }

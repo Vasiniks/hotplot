@@ -133,6 +133,8 @@ pub struct Between {
     pub whole: Ref,
     pub middle: Ref,
     pub out: Ref,
+    /// a place on the way, and how high it is there
+    pub height: (Ref, Ref),
     /// It is only there for what lies between two places, and nobody reads it: the integral itself (this step) comes from beyond all numbers, on
     /// this side; or it goes there (true).
     pub far: Option<(Ref, i32, bool)>,
@@ -1437,6 +1439,27 @@ impl Flat {
     pub fn read(&self) -> Flat {
         Flat { areas: vec![], ..self.clone() }.only(&(0..self.outs.len()).collect::<Vec<_>>())
     }
+    /// What a step inside of loops comes to if another one had this value (x), as steps without the loops; None if it hangs on the loops otherwise.
+    pub fn given(&self, place: Ref, value: Ref) -> Option<Flat> {
+        let mut needed = vec![false; self.ops.len()];
+        let mut todo = vec![value];
+        while let Some(r) = todo.pop() {
+            if std::mem::replace(&mut needed[r as usize], true) || r == place {
+                continue;
+            }
+            match self.ops[r as usize] {
+                Op::Begin(_) | Op::End(_) | Op::Held(..) | Op::Round(_) | Op::Row(..) | Op::Var(_) => return None,
+                op => op.parts(&mut |p| todo.push(p)),
+            }
+        }
+        let mut new = vec![0; self.ops.len()];
+        let mut ops = vec![];
+        for i in (0..self.ops.len()).filter(|i| needed[*i]) {
+            ops.push(if i == place as usize { Op::Var(0) } else { self.ops[i].renamed(|r| new[r as usize]) });
+            new[i] = ops.len() as Ref - 1;
+        }
+        Some(Flat { ops, outs: vec![new[value as usize]], given: self.given.clone(), rows: self.rows.clone(), tables: self.tables.clone(), ..Flat::default() })
+    }
     /// only what some of the values need
     pub fn only(&self, outs: &[usize]) -> Flat {
         let mut needed = vec![false; self.ops.len()];
@@ -1500,7 +1523,7 @@ impl Flat {
         }
         out.outs = outs.iter().map(|&k| new[self.outs[k] as usize]).collect();
         let there = |r: Ref| needed[r as usize].then(|| new[r as usize]);
-        out.areas = self.areas.iter().filter_map(|a| Some(Between { whole: there(a.whole)?, middle: there(a.middle)?, out: there(a.out)?, far: match a.far { Some((r, side, to)) => Some((there(r)?, side, to)), None => None } })).collect();
+        out.areas = self.areas.iter().filter_map(|a| Some(Between { whole: there(a.whole)?, middle: there(a.middle)?, out: there(a.out)?, height: (there(a.height.0)?, there(a.height.1)?), far: match a.far { Some((r, side, to)) => Some((there(r)?, side, to)), None => None } })).collect();
         out
     }
     /// how many steps one place takes
@@ -2389,7 +2412,8 @@ pub mod tests {
     /// with both signs, and where they can't.
     #[test]
     fn integrals_go_on() {
-        for (line, goes_on) in [("\\int_{0}^{x}\\sin(t^{2})dt>y", 1), ("\\int_{x}^{1}\\sin(t^{2})dt>y", 1), ("\\int_{1}^{x}\\frac{1}{t}dt>y", 1), ("\\int_{1}^{x}\\frac{x-1}{t}dt>y", 0), ("\\int_{0}^{x}xt\\,dt>y", 0), ("\\int_{0}^{x^{2}}\\cos(t)dt\\cdot x>y", 1),
+        for (line, goes_on) in [("\\int_{0}^{x}\\sin(t^{2})dt>y", 1), ("\\int_{0.01}^{x}\\frac{1}{t}dt>y", 1), ("\\int_{-0.03}^{x}\\frac{1}{t}dt>y", 1), ("\\int_{1}^{x}\\tan(t)dt>y", 1), ("\\int_{0}^{x}\\frac{1}{(t-0.3)^{2}}dt>y", 1),
+            ("\\int_{1}^{x}\\left(\\frac{1}{t-2}+\\sin(t)\\right)dt>y", 1), ("\\int_{x}^{5}\\frac{t}{t^{2}-2}dt>y", 1), ("\\int_{1}^{x}\\sum_{n=1}^{3}\\frac{1}{t+n}dt>y", 1), ("\\int_{x}^{1}\\sin(t^{2})dt>y", 1), ("\\int_{1}^{x}\\frac{1}{t}dt>y", 1), ("\\int_{1}^{x}\\frac{x-1}{t}dt>y", 0), ("\\int_{0}^{x}xt\\,dt>y", 0), ("\\int_{0}^{x^{2}}\\cos(t)dt\\cdot x>y", 1),
             ("\\int_{0}^{x}\\left|\\sin(3t)\\right|dt+\\int_{1}^{\\sin(x)}e^{t}dt>y", 2), ("\\int_{0}^{x}\\left\\{t>2:t,1\\right\\}dt>y", 1), ("\\int_{-1}^{x}\\sqrt{t+3}dt>y", 1), ("\\int_{0}^{x}\\frac{1}{\\sqrt{\\left|t\\right|}}dt>y", 1), ("\\int_{x}^{x+1}t^{3}dt>y", 0), ("\\int_{-\\infty}^{x}e^{-t^{2}}dt>y", 1), ("\\int_{x}^{\\infty}e^{-\\left|t\\right|}dt>y", 1),
             ("\\int_{\\infty}^{x}e^{-t^{2}}dt>y", 1), ("\\int_{x}^{-\\infty}e^{-t^{2}}dt>y", 1), ("\\int_{-\\infty}^{x}\\frac{1}{t^{2}}dt>y", 1), ("\\int_{-\\infty}^{x}e^{-xt^{2}}dt>y", 0)] {
             let mut g = graph(&[line]);

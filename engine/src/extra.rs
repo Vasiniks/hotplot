@@ -813,6 +813,11 @@ pub fn integral(a: f64, b: f64, f: &mut dyn FnMut(f64) -> f64) -> f64 {
 }
 /// ... where f takes many places in one go
 pub fn integral_in_rows(a: f64, b: f64, f: &mut dyn FnMut(&[f64], &mut Vec<f64>)) -> f64 {
+    integral_beside(a, b, f, &mut None)
+}
+/// ... and that is asked for between other ends too: `pole` is a place where f was found to grow as fast as 1/x. Finding it takes a hundred times as long
+/// as an integral without one, and a curve asks for hundreds that go across the same.
+pub fn integral_beside(a: f64, b: f64, f: &mut dyn FnMut(&[f64], &mut Vec<f64>), pole: &mut Option<f64>) -> f64 {
     if a.is_nan() || b.is_nan() {
         return f64::NAN;
     }
@@ -820,7 +825,7 @@ pub fn integral_in_rows(a: f64, b: f64, f: &mut dyn FnMut(&[f64], &mut Vec<f64>)
         return 0.0;
     }
     if a > b {
-        return -integral_in_rows(b, a, f);
+        return -integral_beside(b, a, f, pole);
     }
     if a.is_infinite() && b.is_infinite() {
         return integral_in_rows(a, 0.0, f) + integral_in_rows(0.0, b, f);
@@ -844,7 +849,14 @@ pub fn integral_in_rows(a: f64, b: f64, f: &mut dyn FnMut(&[f64], &mut Vec<f64>)
     }
     let whole = b - a;
     let (mut xs, mut ys): (Vec<f64>, Vec<f64>) = Default::default();
-    let mut part = |a: f64, b: f64| -> Part {
+    // as fast as 1/x beside it?
+    let endless_at = |f: &mut dyn FnMut(&[f64], &mut Vec<f64>), m: f64| [-1.0, 1.0].iter().any(|side| {
+        let mut y = vec![];
+        f(&[20, 30].map(|k| m + side * whole * 2f64.powi(-k)), &mut y);
+        let y = [y[0].abs(), y[1].abs()];
+        y[0] > 0.0 && (y[1] / y[0]).log2() / 10.0 > 0.9635
+    });
+    let mut part = |f: &mut dyn FnMut(&[f64], &mut Vec<f64>), a: f64, b: f64| -> Part {
         let (h, m) = ((b - a) / 2.0, (a + b) / 2.0);
         // the middle and what lies around it in turn; the outermost only if anything is there
         let ends = |k: usize| { let away = h * places()[k].0; [a + away, b - away] };
@@ -895,32 +907,59 @@ pub fn integral_in_rows(a: f64, b: f64, f: &mut dyn FnMut(&[f64], &mut Vec<f64>)
     let mut done: Vec<Part> = vec![];
     // the worst comes first
     let mut open = std::collections::BinaryHeap::new();
-    let first = part(a, b);
+    let first = part(f, a, b);
+    if !first.good && pole.is_some_and(|m| a < m && m < b && endless_at(f, m)) {
+        return f64::NAN;
+    }
     if first.good { done.push(first) } else { open.push(first) }
     let mut poles = vec![];
     for _ in 0..4000 {
         let Some(p) = open.pop() else { break };
         let m = (p.a + p.b) / 2.0;
         if m <= p.a || m >= p.b || p.b - p.a < whole * 2f64.powi(-60) {
-            // a place inside where f grows without end: as fast as 1/x beside it?
+            // a place inside where f grows without end
             poles.push(m);
             done.push(p);
             continue;
         }
-        for p in [part(p.a, m), part(m, p.b)] {
+        for p in [part(f, p.a, m), part(f, m, p.b)] {
             if p.good { done.push(p) } else { open.push(p) }
         }
     }
     done.extend(open);
-    let pole = poles.iter().any(|m| [-1.0, 1.0].iter().any(|side| {
-        let mut y = vec![];
-        f(&[20, 30].map(|k| m + side * whole * 2f64.powi(-k)), &mut y);
-        let y = [y[0].abs(), y[1].abs()];
-        y[0] > 0.0 && (y[1] / y[0]).log2() / 10.0 > 0.9635
-    }));
-    if pole || done.iter().any(|p| p.endless) || done.iter().map(|p| p.lost).sum::<f64>() > whole * 2f64.powi(-26) {
+    let found = poles.into_iter().find(|m| endless_at(f, *m));
+    if found.is_some() {
+        *pole = found;
+    }
+    if found.is_some() || done.iter().any(|p| p.endless) || done.iter().map(|p| p.lost).sum::<f64>() > whole * 2f64.powi(-26) {
         return f64::NAN;
     }
     done.sort_by(|a, b| a.a.total_cmp(&b.a));
     done.iter().map(|p| p.area).sum()
+}
+
+#[cfg(test)]
+mod poles {
+    use super::*;
+    /// an integral that knows of a pole gives what it gives without: nothing if it goes across, and what it was if it doesn't or if both sides cancel
+    #[test]
+    fn a_known_pole_changes_nothing() {
+        let all: [(&str, f64, fn(f64) -> f64); 9] = [("1/t", 1.0, |t| 1.0 / t), ("1/t^2", 1.0, |t| 1.0 / t / t), ("1/(t-0.3)", 1.0, |t| 1.0 / (t - 0.3)), ("tan", 0.0, f64::tan), ("1/sqrt|t|", 1.0, |t| t.abs().sqrt().recip()), ("ln|t|", 1.0, |t| t.abs().ln()),
+            ("1/sin", 1.0, |t| 1.0 / t.sin()), ("t/(t^2-2)", 0.0, |t| t / (t * t - 2.0)), ("|t|^-0.97", 1.0, |t| t.abs().powf(-0.97))];
+        let mut across = 0;
+        for (name, from, f) in all {
+            let mut rows = |xs: &[f64], out: &mut Vec<f64>| out.extend(xs.iter().map(|&x| f(x)));
+            let mut pole = None;
+            // (some of them cancel: from -1 to 1)
+            for (k, by) in (-96..=96).flat_map(|k| [(k, 0.0137), (k, 0.0)]) {
+                let to = k as f64 / 16.0 + by;
+                let (a, b) = (integral(from, to, &mut |x| f(x)), integral_beside(from, to, &mut rows, &mut pole));
+                assert!(a == b || a.is_nan() && b.is_nan(), "{name} from {from} to {to}: {a}, with {pole:?} {b}");
+                across += a.is_nan() as u32;
+            }
+        }
+        assert!(across > 600, "{across}");
+        let mut pole = Some(0.0);
+        assert_eq!(integral_beside(1.0, -1.0, &mut |xs, out| out.extend(xs.iter().map(|x| 1.0 / x)), &mut pole), 0.0);
+    }
 }
