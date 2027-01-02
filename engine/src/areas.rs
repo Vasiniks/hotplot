@@ -46,6 +46,8 @@ const SLOW: u64 = 35_000_000;
 const PLAYING: f64 = 18.0;
 /// With so many times as much work in one picture a coarse one is shown for each step of the slider, until it is less than the other.
 const SKETCHED: [f64; 2] = [3.0, 1.5];
+/// ... and while the paper moves, at the most
+const SHORT: f64 = 10.0;
 /// Milliseconds of work in a picture when surely nothing moves anymore
 const RESTING: f64 = 22.0;
 /// Milliseconds for the first picture of a formula, if nothing moves: while there is nothing at all, while an older one is seen, and while a coarse one
@@ -291,7 +293,11 @@ impl Programs {
     pub fn budget(&self) -> f64 {
         let b = self.budget[self.reading.load(Ordering::Relaxed) as usize].load(Ordering::Relaxed) as f64;
         // (elsewhere nobody asks how long it took)
-        if cfg!(target_arch = "wasm32") && !self.known_by_now.load(Ordering::Relaxed) { b.min(UNKNOWN) } else { b }
+        if cfg!(target_arch = "wasm32") && !self.known_by_now.load(Ordering::Relaxed) {
+            return b.min(UNKNOWN);
+        }
+        // (the least is a lot for a card that needs 20 milliseconds for it)
+        b.min((self.within(SHORT) as f64).max(BUDGET[1] as f64 / 10.0))
     }
     /// such as the graphics in a processor
     pub fn slow(&self) -> bool {
@@ -528,7 +534,8 @@ impl Area {
     }
     /// steps for the values at the corners, for the borders between them, for one of the steps along them, and for the picture, roughly
     fn costs(&self, scale: f64) -> [f64; 4] {
-        [self.steps() + 10.0, self.steps() + 20.0, 20.0, 30.0 * scale * scale + 10.0].map(|x| x * self.places())
+        let dear = [0, 1].map(|k| self.program.dear(self.read.is_some(), k));
+        [(self.steps() + 10.0) * dear[0], (self.steps() + 20.0) * dear[1], 20.0, 30.0 * scale * scale + 10.0].map(|x| x * self.places())
     }
     /// what the first half of the formula gives is the same for the next element
     fn shares(&self) -> bool {
@@ -1085,8 +1092,7 @@ impl Slots {
             return 0.0;
         };
         let (scale, inverted, places) = (w.to.scale, w.to.inverted, a.places());
-        let mut costs = a.costs(scale as f64);
-        [0, 1].into_iter().for_each(|k| costs[k] *= a.program.dear(a.read.is_some(), k));
+        let costs = a.costs(scale as f64);
         // from which row to which: half of what one picture may do, in at most so many pieces. (Each piece takes time of its own, however small it is.)
         let piece = |from: i32, all: i32, cost: f64, most: i32| {
             let many = if at_once { all } else { (all as f64 * budget * 0.5 / cost).clamp((all as f64 / most as f64).max(1.0), all as f64) as i32 };
