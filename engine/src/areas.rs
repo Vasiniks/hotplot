@@ -664,14 +664,14 @@ impl Image {
             && self.place(&areas[0], scale).is_some_and(|p| (0..2).all(|k| (p.from[k] - p.from[k].round()).abs() < 0.01 && p.from[k].round() >= 0.0 && p.from[k].round() + seen[k] as f64 <= self.size[k] as f64))
     }
 }
-/// an image that is being made: which area is next, what of it (values, borders, picture), and which band of so many
+/// an image that is being made: which area is next, what of it (values, borders, picture), and how many rows of that are there
 struct Work {
     to: Image,
     layer: usize,
     step: usize,
     /// which one was done last
     was: usize,
-    band: [i32; 2],
+    rows: i32,
     marks: Option<Marks>,
     /// values at the corners and whose they are, and links on the way
     values: Option<([i32; 2], Sheet)>,
@@ -680,7 +680,7 @@ struct Work {
 }
 impl Work {
     fn new(to: Image) -> Work {
-        Work { to, layer: 0, step: 0, was: 0, band: [0, 0], marks: None, values: None, of: None, between: None }
+        Work { to, layer: 0, step: 0, was: 0, rows: 0, marks: None, values: None, of: None, between: None }
     }
     fn left(&self, scale: f32) -> f64 {
         self.to.areas[self.layer..].iter().map(|a| a.cost(scale as f64)).sum()
@@ -946,6 +946,8 @@ impl Slots {
         if cfg!(target_arch = "wasm32") && !self.at_once && !programs.known_by_now.load(Ordering::Relaxed) {
             budget = budget.min(UNKNOWN);
         }
+        // (pieces are as large as the whole picture's share allows, not as what is left of it)
+        let each = budget.max(programs.budget());
         // (a coarse one for each of them may be needed in the same picture)
         let share = 1.0 / runs.len() as f64;
         let mut busy = false;
@@ -997,7 +999,7 @@ impl Slots {
                     });
                     while budget > 0.0 && work.layer < work.to.areas.len() && (self.at_once || begun.elapsed().as_secs_f64() * 1e3 < ORDERS && self.desk.new.get() < NEW) {
                         let of = work.to.areas[work.layer].program.clone();
-                        let did = Slots::further(&mut self.desk, Some(&mut self.slots), common, queue, e, work, budget.max(programs.budget()), self.at_once);
+                        let did = Slots::further(&mut self.desk, Some(&mut self.slots), common, queue, e, work, each, self.at_once);
                         let same = |o: &(Arc<Program>, usize)| Arc::ptr_eq(&o.0, &of) && o.1 == work.was;
                         self.only = if self.did == 0.0 { Some((of.clone(), work.was)) } else { self.only.take().filter(same) }.filter(|o| o.1 < 2);
                         self.did += did;
@@ -1064,7 +1066,7 @@ impl Slots {
         let view = self.desk.target(size, self.programs.finer);
         // everything but the image is used again
         // one pixel more on each side: the outermost fade out
-        let mut w = Work { to: Image { areas, scale, inverted, lead: [1.0; 2], size, view }, layer: 0, step: 0, band: [0, 0], of: None, marks: None, ..self.coarse.take().unwrap_or_else(|| Work::new(Image { areas: vec![], scale, inverted, lead: [0.0; 2], size, view: self.desk.nothing.as_ref().unwrap()[1].clone() })) };
+        let mut w = Work { to: Image { areas, scale, inverted, lead: [1.0; 2], size, view }, layer: 0, step: 0, rows: 0, of: None, marks: None, ..self.coarse.take().unwrap_or_else(|| Work::new(Image { areas: vec![], scale, inverted, lead: [0.0; 2], size, view: self.desk.nothing.as_ref().unwrap()[1].clone() })) };
         while w.layer < w.to.areas.len() {
             self.did += Slots::further(&mut self.desk, None, common, queue, e, &mut w, f64::INFINITY, true);
         }
@@ -1085,13 +1087,18 @@ impl Slots {
         let (scale, inverted, places) = (w.to.scale, w.to.inverted, a.places());
         let mut costs = a.costs(scale as f64);
         [0, 1].into_iter().for_each(|k| costs[k] *= a.program.dear(a.read.is_some(), k));
+        // from which row to which: half of what one picture may do, in at most so many pieces. (Each piece takes time of its own, however small it is.)
+        let piece = |from: i32, all: i32, cost: f64, most: i32| {
+            let many = if at_once { all } else { (all as f64 * budget * 0.5 / cost).clamp((all as f64 / most as f64).max(1.0), all as f64) as i32 };
+            [from, if all - from < many * 5 / 4 { all } else { from + many }]
+        };
         if w.marks.is_none() {
             let slot = slots.as_mut().and_then(|s| s.remove(&a.id));
             let fits = |s: &Slot| s.area.cells == a.cells && s.marks.links.is_some() == a.dashed();
             // the way along a line is only worked out for dashes, and begins where they do
             w.step = if slot.as_ref().is_some_and(|s| fits(s) && s.area.as_before(&a) && (!a.dashed() || s.area.sight == a.sight)) { DONE } else { 0 };
             w.marks = Some(slot.filter(fits).map_or_else(|| desk.marks(&a), |s| s.marks));
-            w.band = [0, 0];
+            w.rows = 0;
             if w.step == 0 && a.shares() && w.of.as_ref().is_some_and(|o| o.read.is_some() == a.read.is_some() && o.as_shared(&a)) {
                 w.step = 1;
             }
@@ -1103,11 +1110,7 @@ impl Slots {
                 w.values = Some((a.cells, desk.target(a.cells, CELLS)));
             }
             let values = &w.values.as_ref().unwrap().1;
-            if w.band[1] == 0 {
-                w.band = [0, if at_once { 1 } else { (costs[w.step] / (budget * 0.5)).ceil().clamp(1.0, 1024.0) as i32 }];
-            }
-            let [n, many] = w.band;
-            let rows = [n, n + 1].map(|n| (a.cells[1] as i64 * n as i64 / many as i64) as u32);
+            let rows = piece(w.rows, a.cells[1], costs[w.step], 1024);
             let numbers = desk.feed(queue, &a);
             let mut u = a.uniform(w.step as i32, a.offset, scale, inverted);
             let own = a.read.map_or([1.0, 0.0], |r| r.own);
@@ -1121,15 +1124,12 @@ impl Slots {
             let u = desk.uniform(queue, u);
             let steps = a.read.map(|_| desk.steps(queue, &a.program));
             let (group, to) = if w.step == 0 { (desk.group(Some(numbers), steps, [None; 3], None), values) } else { (desk.group(Some(numbers), steps, [Some(values), None, None], None), &marks.cells) };
-            if rows[0] < rows[1] {
-                pass(e, formula, &group, u, to, Some([a.cells[0] as u32, rows[0], rows[1]]), n == 0);
-            }
-            let did = costs[w.step] / many as f64;
-            w.band[0] += 1;
-            if w.band[0] == many {
+            pass(e, formula, &group, u, to, Some([a.cells[0] as u32, rows[0] as u32, rows[1] as u32]), rows[0] == 0);
+            let did = costs[w.step] * (rows[1] - rows[0]) as f64 / a.cells[1] as f64;
+            w.rows = rows[1];
+            if w.rows == a.cells[1] {
                 if w.step == 0 { w.of = Some(a.clone()) }
-                w.band = [0, 0];
-                w.step += 1;
+                (w.rows, w.step) = (0, w.step + 1);
             }
             return did.max(places);
         }
@@ -1146,11 +1146,8 @@ impl Slots {
                 return places;
             };
             let between = &w.between.as_ref().unwrap().1;
-            if w.band[1] == 0 {
-                w.band = [0, if at_once { 1 } else { (costs[2] / (budget * 0.5)).ceil().clamp(1.0, 64.0) as i32 }];
-            }
-            let [n, many] = w.band;
-            let rows = Some([a.cells[0] as u32, (a.cells[1] * n / many) as u32, (a.cells[1] * (n + 1) / many) as u32]);
+            let [from_row, to_row] = piece(w.rows, a.cells[1], costs[2], 64);
+            let rows = Some([a.cells[0] as u32, from_row as u32, to_row as u32]);
             // up to 64 and then 64 times 64 pixels straight up; 22, 22 times 22 and so on along a line: more than 10,000
             let (pipeline, from, to) = match w.step {
                 3 => (&common.ways, None, links),
@@ -1160,37 +1157,35 @@ impl Slots {
                 8 => (&common.follow, Some(links), between),
                 _ => (&common.follow, Some(between), links),
             };
-            step(pipeline, from.map(|f| &**f), to, rows, n == 0);
-            w.band[0] += 1;
-            if w.band[0] == many {
-                w.band = [0, 0];
-                w.step += 1;
+            step(pipeline, from.map(|f| &**f), to, rows, from_row == 0);
+            w.rows = to_row;
+            if w.rows == a.cells[1] {
+                (w.rows, w.step) = (0, w.step + 1);
             }
-            return costs[2] / many as f64;
+            return costs[2] * (to_row - from_row) as f64 / a.cells[1] as f64;
         }
         let there = [0, 1].map(|k| a.offset[k] - w.to.lead[k] / scale);
         let u = desk.uniform(queue, a.uniform(0, there, scale, inverted));
         let group = desk.group(None, None, [Some(&marks.cells), marks.links.as_deref(), Some(&marks.blocks)], None);
-        if w.band[1] == 0 {
-            w.band = [0, if at_once { 1 } else { (costs[3] / (budget * 0.5)).ceil().clamp(1.0, 64.0) as i32 }];
+        let [wide, high] = w.to.size;
+        let rows = piece(w.rows, high, costs[3], 64);
+        pass(e, &common.picture, &group, u, &w.to.view, Some([wide as u32, rows[0] as u32, rows[1] as u32]), w.layer == 0 && rows[0] == 0);
+        let did = costs[3] * (rows[1] - rows[0]) as f64 / high as f64;
+        w.rows = rows[1];
+        if w.rows < high {
+            return did;
         }
-        let ([n, many], [wide, high]) = (w.band, w.to.size);
-        pass(e, &common.picture, &group, u, &w.to.view, Some([wide as u32, (high * n / many) as u32, (high * (n + 1) / many) as u32]), w.layer == 0 && n == 0);
-        w.band[0] += 1;
-        if w.band[0] < many {
-            return costs[3] / many as f64;
-        }
-        w.band = [0, 0];
+        w.rows = 0;
         let marks = w.marks.take().unwrap();
         if let Some(slots) = slots.as_mut().filter(|s| s.values().map(|s| s.area.own_room()).sum::<u64>() + a.own_room() <= KEPT) {
             slots.insert(a.id, Slot { area: a, marks });
         } else if let Some(next) = w.to.areas.get(w.layer + 1).filter(|n| n.cells == a.cells && n.dashed() == a.dashed() && !slots.as_ref().is_some_and(|s| s.contains_key(&n.id))) {
             // the next one works in the same place
             let shared = next.shares() && w.of.as_ref().is_some_and(|o| o.read.is_some() == next.read.is_some() && o.as_shared(next));
-            (w.marks, w.step, w.band) = (Some(marks), shared as usize, [0, 0]);
+            (w.marks, w.step, w.rows) = (Some(marks), shared as usize, 0);
         }
         w.layer += 1;
-        costs[3] / many as f64
+        did
     }
     /// `[left, top, width, height]`: where the graph is on the screen, and nothing else is drawn
     pub fn draw(&self, pass: &mut wgpu::RenderPass, run: usize, graph: [u32; 4]) {
