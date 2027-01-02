@@ -47,6 +47,8 @@ pub enum What {
     Polygons(Vec<(u32, Corners)>),
     Points(Vec<(u32, [f64; 2])>),
     Curves(std::sync::Arc<Vec<crate::curves::Drawn>>),
+    /// of the geometry calculator (objects.rs)
+    Objects(Rc<Vec<crate::scene::objects::Object>>),
 }
 
 pub struct Shown {
@@ -77,7 +79,7 @@ impl Graph {
             }
         }
         let mut used = vec![];
-        let what = if self.items[i].hidden { What::Nothing } else { self.look_at(i, &mut used).unwrap_or(What::Nothing) };
+        let what = if self.items[i].hidden || self.items[i].start { What::Nothing } else { self.look_at(i, &mut used).unwrap_or(What::Nothing) };
         let what = if self.items[i].label_only && !matches!(what, What::Points(_)) { What::Nothing } else { what };
         self.shown[i] = Some(Shown { what, built: self.now, used });
         true
@@ -135,7 +137,13 @@ impl Graph {
             return None;
         }
         used.push(d);                                                          // its kind can change
-        if !matches!(self.defs[d as usize].ty, Ty::Polygon | Ty::Polygons | Ty::Point | Ty::Points | Ty::Thing(Thing::Complex) | Ty::Things(Thing::Complex)) {
+        let ty = self.defs[d as usize].ty;
+        if self.names.geometry && (matches!(ty, Ty::Segment | Ty::Segments) || matches!(ty, Ty::Thing(t) | Ty::Things(t) if crate::shapes::is_shape(t))) {
+            used.clear();
+            let (ty, v) = self.ask(d, used)?;
+            return crate::scene::objects::of(ty, &v).map(|l| What::Objects(Rc::new(l)));
+        }
+        if !matches!(ty, Ty::Polygon | Ty::Polygons | Ty::Point | Ty::Points | Ty::Thing(Thing::Complex) | Ty::Things(Thing::Complex)) {
             return None;
         }
         used.clear();
@@ -234,7 +242,7 @@ impl Graph {
         if !(v[0]..=v[1]).contains(&x) || !(v[2]..=v[3]).contains(&y) {
             return None;
         }
-        let order = self.order();
+        let order = crate::scene::objects::order(self);
         let mut layer = vec![];
         for &i in order.iter().rev() {
             if self.items[i].kind != Kind::Image {
@@ -283,6 +291,17 @@ impl Graph {
         // first what is really pointed at: inside, or on a line and 3 pixels beside it; then lines nearby
         for nearby in [false, true] {
             for &i in layer {
+                if let Some(Shown { what: What::Objects(all), .. }) = &self.shown[i] {
+                    let all = all.clone();
+                    let width = self.part_number(i, "lineWidth", 0, 2.5);
+                    let reach = if nearby { REACH } else { width / 2.0 + 3.0 };
+                    if !crate::scene::objects::is_drawn(&self.items[i].json) { continue }
+                    let Some(index) = all.iter().rev().find(|o| crate::scene::objects::touches(o, &view, width, view.pixel([x, y]), reach)).map(|o| o.index) else { continue };
+                    if let Some(found) = self.pressed(i, index) {
+                        return Some(Some(found));
+                    }
+                    continue;
+                }
                 if !matches!(&self.shown[i], Some(Shown { what: What::Polygons(_) | What::Curves(_), .. })) {
                     continue;
                 }
@@ -328,6 +347,9 @@ impl Graph {
         if def.ty != Ty::Point || def.params.is_some() {
             return None;
         }
+        if self.names.geometry && self.slides(i) {
+            return Some(Hold::Slides);
+        }
         let mode = item.json["dragMode"].as_str().unwrap_or("AUTO");
         let may = [matches!(mode, "X" | "XY" | "AUTO"), matches!(mode, "Y" | "XY" | "AUTO")];
         let sides = match def.ast.as_deref() {
@@ -340,7 +362,15 @@ impl Graph {
             return (mode != "AUTO" || named).then_some(Hold::Whole(d, may)).filter(|_| may != [false; 2]);
         }
         let ways = self.both_ways(sides?, may, &mut vec![]).map(|w| if w == Way::Typed && mode == "AUTO" && !named { Way::Fixed } else { w });
-        (ways != [Way::Fixed; 2]).then_some(Hold::Sides(ways))
+        if ways != [Way::Fixed; 2] {
+            return Some(Hold::Sides(ways));
+        }
+        // no coordinate obeys, but one number alone moves the point: it goes along its line
+        let mut names = vec![];
+        for a in sides? {
+            crate::graph::names_in_order(a, &mut vec![], &mut |n| if self.plain_number(n) && !names.contains(&n) { names.push(n) });
+        }
+        (names.len() == 1 && if mode == "AUTO" { named } else { mode != "NONE" }).then(|| Hold::Along(names[0]))
     }
 
     /// can a point be moved to the side, and up and down?
@@ -348,6 +378,7 @@ impl Graph {
         match self.holds(i) {
             Some(Hold::Sides(w)) => w.map(|w| w != Way::Fixed),
             Some(Hold::Whole(_, may)) => may,
+            Some(Hold::Along(_) | Hold::Slides) => [true; 2],
             None => [false; 2],
         }
     }
@@ -388,10 +419,21 @@ impl Graph {
     /// Put a point somewhere else, as far as it can go there. The numbers get as few digits as half a pixel allows (as Desmos writes them).
     /// What it says now where a number was typed is given back.
     pub fn drag(&mut self, i: usize, to: [f64; 2]) -> Vec<Rewritten> {
+        if self.carried.as_ref().is_some_and(|c| c.item == i) {
+            return self.carry(to);
+        }
         let Some(hold) = self.holds(i) else { return vec![] };
+        let v = self.viewport;
+        // in the geometry calculator a point stays on the paper
+        let to = if self.names.geometry && self.carried.is_none() { [to[0].clamp(v[0], v[1]), to[1].clamp(v[2], v[3])] } else { to };
         let half = [(self.viewport[1] - self.viewport[0]) / self.size.0 / 2.0, (self.viewport[3] - self.viewport[2]) / self.size.1 / 2.0];
         match hold {
             Hold::Sides(ways) => self.put_point(i, "latex", ways, to, |g| g.point_at(i)),
+            Hold::Slides => self.slide_to(i, to),
+            Hold::Along(n) => {
+                self.along(i, n, to);
+                vec![]
+            }
             Hold::Whole(d, may) => {
                 let Some(now) = self.point_at(i) else { return vec![] };
                 let one = |k: usize| crate::print::literal_or_float(if may[k] { short(to[k], half[k]) } else { now[k] });
@@ -399,6 +441,63 @@ impl Graph {
                 vec![]
             }
         }
+    }
+
+    /// A point whose coordinates hang on one number, each in its own way, like (3sin(b),b^2): the number becomes the one that brings it nearest to
+    /// a place. Of several that do so equally well (to half a pixel) it is the one nearest to the present.
+    fn along(&mut self, i: usize, n: u32, to: [f64; 2]) {
+        self.fresh(n);
+        let now = self.defs[n as usize].val.num().v();
+        let half = self.half_pixel();
+        // in half pixels
+        let far = |g: &mut Graph, v: f64| -> (f64, f64) {
+            let v = g.fitting(n, v);
+            g.write(vec![(n, Val::Num(v))]);
+            let off = g.point_at(i).map_or(f64::INFINITY, |p| ((p[0] - to[0]) / half[0]).hypot((p[1] - to[1]) / half[1]));
+            (if off.is_nan() { f64::INFINITY } else { off }, v.v())
+        };
+        if !now.is_finite() {
+            return;
+        }
+        // steps that grow with the way from here
+        let size = now.abs().max(1.0);
+        let mut all = vec![(0.0, far(self, now))];
+        for side in [-1.0, 1.0] {
+            let mut step = 0.002;
+            while step < 40.0 {
+                all.push((side * step, far(self, now + side * step * size)));
+                step *= 1.06;
+            }
+        }
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // every place from which it is further on both sides, looked at closely
+        let mut best: Option<(f64, f64)> = None;
+        for k in 0..all.len() {
+            let near = |j: Option<usize>| j.and_then(|j| all.get(j)).map_or(f64::INFINITY, |a| a.1.0);
+            if !all[k].1.0.is_finite() || near(k.checked_sub(1)) < all[k].1.0 || near(Some(k + 1)) < all[k].1.0 {
+                continue;
+            }
+            let (mut a, mut b) = (all[k.saturating_sub(1)].0, all[(k + 1).min(all.len() - 1)].0);
+            let mut found = all[k].1;
+            for _ in 0..40 {
+                let (l, r) = (a + (b - a) / 3.0, b - (b - a) / 3.0);
+                let (x, y) = (far(self, now + l * size), far(self, now + r * size));
+                if x.0 < y.0 { b = r } else { a = l }
+                for q in [x, y] { if q.0 < found.0 { found = q } }
+            }
+            let nearer = best.is_none_or(|b| if (found.0 - b.0).abs() <= 1.0 { (found.1 - now).abs() < (b.1 - now).abs() } else { found.0 < b.0 });
+            if nearer { best = Some(found) }
+        }
+        let v = match best {
+            Some((_, v)) => {
+                // no more digits than can be seen
+                let fine = 1e-4 * size;
+                let (a, b) = (far(self, v - fine).0, far(self, v + fine).0);
+                self.fitting(n, if a.is_finite() && b.is_finite() { short(v, fine / 2.0) } else { v })
+            }
+            None => crate::print::literal_or_float(now),
+        };
+        self.write(vec![(n, Val::Num(v))]);
     }
 
     /// a number as the slider of its name takes it
@@ -417,7 +516,9 @@ impl Graph {
     pub fn slider(&mut self, i: usize) -> Option<Slider> {
         let item = self.items.get(i)?;
         // y=2 and x=2 are lines with a slider; they have no name an action could write
-        let line = item.json["latex"].as_str().filter(|_| item.curve.is_some()).and_then(|l| l.trim().strip_prefix(['x', 'y', 'r'])?.trim_start().strip_prefix('=')?.trim().parse::<f64>().ok()).filter(|v| v.is_finite() && item.def.is_none_or(|d| self.names.list[d as usize] != "r"));
+        // (3D has no such lines: there y=2 can only be extended)
+        let wide = if self.space.is_some() { 5.0 } else { 10.0 };
+        let line = item.json["latex"].as_str().filter(|_| item.curve.is_some() && self.space.is_none()).and_then(|l| l.trim().strip_prefix(['x', 'y', 'r'])?.trim_start().strip_prefix('=')?.trim().parse::<f64>().ok()).filter(|v| v.is_finite() && item.def.is_none_or(|d| self.names.list[d as usize] != "r"));
         let d = match line {
             Some(_) => u32::MAX,
             None => item.def.filter(|&d| self.plain_number(d) && !self.names.list[d as usize].ends_with(' '))?,
@@ -440,9 +541,9 @@ impl Graph {
         let step = read(self, "step").filter(|s| *s > 0.0);
         let least = if hard[0] { read(self, "min") } else { None };
         // an end that isn't set is a whole number of steps away: counted from the least value, or from 0
-        let end = |from: f64, by: f64| step.map_or(by * 10.0, |s| { let y = from + by * ((10.0 - by * from) / s - 1e-9).ceil() * s; (y * 1e10).round() / 1e10 });
-        let to = if hard[1] { read(self, "max").unwrap_or(10.0) } else { now.max(end(least.unwrap_or(0.0), 1.0)).max(least.unwrap_or(f64::MIN)) };
-        let from = if hard[0] { least.unwrap_or(-10.0) } else { now.min(end(0.0, -1.0)).min(if hard[1] { to } else { f64::MAX }) };
+        let end = |from: f64, by: f64| step.map_or(by * wide, |s| { let y = from + by * ((wide - by * from) / s - 1e-9).ceil() * s; (y * 1e10).round() / 1e10 });
+        let to = if hard[1] { read(self, "max").unwrap_or(wide) } else { now.max(end(least.unwrap_or(0.0), 1.0)).max(least.unwrap_or(f64::MIN)) };
+        let from = if hard[0] { least.unwrap_or(-wide) } else { now.min(end(0.0, -1.0)).min(if hard[1] { to } else { f64::MAX }) };
         Some(Slider { def: d, now, from, to, hard, step, used })
     }
 }
@@ -521,6 +622,10 @@ impl Graph {
 pub enum Hold {
     /// each coordinate its own way
     Sides([Way; 2]),
+    /// a point on an object of the geometry calculator (carry.rs)
+    Slides,
+    /// one number moves both, and the point goes along a line
+    Along(u32),
     /// the point is written as numbers; which of them may change
     Whole(u32, [bool; 2]),
 }
@@ -588,7 +693,7 @@ impl Graph {
     /// everything on the screen, in order, for programs
     pub fn frame(&mut self) -> Json {
         let mut out = vec![];
-        for i in self.order() {
+        for i in crate::scene::objects::order(self) {
             self.show(i);
             let corners = |p: &Corners| p.iter().map(|p| json!([p[0].v(), p[1].v()])).collect::<Json>();
             let shapes = match &self.shown[i].as_ref().unwrap().what {
@@ -603,8 +708,9 @@ impl Graph {
                 What::Polygons(l) => l.iter().map(|(k, p)| json!({ "index": k + 1, "corners": corners(p) })).collect(),
                 What::Points(l) => l.iter().map(|(k, p)| json!({ "index": k + 1, "at": p })).collect(),
                 What::Curves(l) => l.iter().map(|d| json!({ "index": d.index + 1, "lines": d.lines, "triangles": d.area.len() })).collect(),
+                What::Objects(l) => l.iter().map(|o| json!({ "index": o.index + 1, "of": crate::print::to_json(&o.val) })).collect(),
             };
-            let mut j = json!({ "item": self.items[i].id, "kind": match &self.shown[i].as_ref().unwrap().what { What::Pictures(..) => "picture", What::Polygons(_) => "polygon", What::Curves(_) => "curve", _ => "point" }, "shapes": shapes });
+            let mut j = json!({ "item": self.items[i].id, "kind": match &self.shown[i].as_ref().unwrap().what { What::Pictures(..) => "picture", What::Polygons(_) => "polygon", What::Curves(_) => "curve", What::Objects(l) => l.first().map_or("segment", |o| o.name()), _ => "point" }, "shapes": shapes });
             if self.items[i].kind == Kind::Image {
                 j["name"] = self.items[i].json["name"].clone();
                 j["behind"] = json!(!self.items[i].front);
@@ -664,6 +770,10 @@ pub fn inside(p: &[Point], x: f64, y: f64) -> bool {
 }
 
 /// from the point to the outline
+/// is a place in a polygon, or this near to its outline?
+pub fn meets(p: &[Point], [x, y]: [f64; 2], fill: bool, near: Option<f64>) -> bool {
+    fill && inside(p, x, y) || near.is_some_and(|n| distance(p, x, y) <= n)
+}
 fn distance(p: &[Point], x: f64, y: f64) -> f64 {
     let Some(last) = p.last() else { return f64::INFINITY };
     let mut a = (last[0].v(), last[1].v());

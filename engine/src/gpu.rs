@@ -2,7 +2,7 @@
 use crate::glyphs::SIDE;
 use crate::panel::Side;
 use crate::pictures::Picture;
-use crate::scene::{Cover, Paint, Sheet, Vertex};
+use crate::scene::{Cover, Dot, Paint, Sheet, Vertex};
 use wgpu::util::DeviceExt;
 
 /// as many places in each pixel are looked at for the edges of shapes
@@ -12,6 +12,10 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 /// the same in the other order, for WebGL
 const OTHER: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
+/// milliseconds of work that may wait for the card before it gets more
+#[cfg(target_arch = "wasm32")]
+const MOST_WAITING: f64 = 12.0;
+
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -20,6 +24,9 @@ pub struct Gpu {
     pipeline: wgpu::RenderPipeline,
     /// for see-through lines, into a picture of their own
     alone: wgpu::RenderPipeline,
+    /// for discs and squares, and room for them
+    round: wgpu::RenderPipeline,
+    dots: wgpu::Buffer,
     covers: Vec<Covered>,
     layout: wgpu::BindGroupLayout,
     how: wgpu::Sampler,
@@ -38,29 +45,99 @@ pub struct Gpu {
     #[cfg(target_arch = "wasm32")]
     told_when_done: bool,
     #[cfg(target_arch = "wasm32")]
-    asked: Option<(std::sync::Arc<std::sync::OnceLock<f64>>, f64)>,
+    asked: Option<(std::sync::Arc<std::sync::OnceLock<f64>>, f64, bool, web_time::Instant, Option<(std::sync::Arc<crate::areas::Program>, usize)>)>,
+    #[cfg(target_arch = "wasm32")]
+    clock: Option<Clock>,
+    /// milliseconds until a page hears that the card is done, at the least
+    #[cfg(target_arch = "wasm32")]
+    trip: f64,
+    /// work of areas that it got since then, and what it still has to do of that
+    #[cfg(target_arch = "wasm32")]
+    given: f64,
     /// that a picture has too much in it was said
     told: bool,
     /// the list beside the graph: its triangles, and the picture with its letters; None until there is a list
     side: Option<(wgpu::Buffer, wgpu::Buffer, wgpu::Texture, wgpu::BindGroup)>,
+    /// for the 3D calculator
+    pub solids: Option<crate::solid::Solids>,
     white: wgpu::BindGroup,
     pictures: Vec<wgpu::BindGroup>,
     words: Vec<Option<wgpu::BindGroup>>,
     smooth: Option<(u32, u32, wgpu::TextureView)>,
 }
 
-/// a see-through line on the card
+/// see-through lines on the card
 struct Covered {
     of: Cover,
     view: wgpu::TextureView,
     group: wgpu::BindGroup,
     screen: (wgpu::Buffer, wgpu::BindGroup),
+    rooms: (wgpu::Buffer, wgpu::Buffer),
+}
+
+/// How long the card itself took for a picture. A page only hears of that some milliseconds later, however little it was.
+#[cfg(target_arch = "wasm32")]
+struct Clock {
+    times: wgpu::QuerySet,
+    found: wgpu::Buffer,
+    back: wgpu::Buffer,
+    dot: wgpu::TextureView,
+}
+#[cfg(target_arch = "wasm32")]
+impl Clock {
+    fn new(device: &wgpu::Device) -> Clock {
+        let room = |usage| device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage, mapped_at_creation: false });
+        let dot = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        Clock {
+            times: device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: 2 }),
+            found: room(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
+            back: room(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST),
+            dot: dot.create_view(&Default::default()),
+        }
+    }
+    /// times can only be taken where a pass begins or ends: one that draws nothing
+    fn mark(&self, e: &mut wgpu::CommandEncoder, k: u32) {
+        e.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.dot, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+            timestamp_writes: Some(wgpu::RenderPassTimestampWrites { query_set: &self.times, beginning_of_pass_write_index: None, end_of_pass_write_index: Some(k) }),
+            ..Default::default()
+        });
+    }
+    fn begin(&self, e: &mut wgpu::CommandEncoder) {
+        self.mark(e, 0);
+    }
+    fn end(&self, e: &mut wgpu::CommandEncoder) {
+        self.mark(e, 1);
+        e.resolve_query_set(&self.times, 0..2, &self.found, 0);
+        e.copy_buffer_to_buffer(&self.found, 0, &self.back, 0, 16);
+    }
+    /// milliseconds; None: the card's clock was set anew meanwhile
+    fn read(&self, queue: &wgpu::Queue) -> Option<f64> {
+        let t: [u64; 2] = {
+            let all = self.back.slice(..).get_mapped_range().ok()?;
+            [0, 8].map(|k| u64::from_le_bytes(all[k..k + 8].try_into().unwrap()))
+        };
+        self.back.unmap();
+        let ms = t[1].checked_sub(t[0])? as f64 * queue.get_timestamp_period() as f64 / 1e6;
+        (ms < 2000.0).then_some(ms)
+    }
 }
 
 impl Gpu {
-    /// draws the see-through lines that are new, each by itself
+    /// draws the pictures of see-through lines that are new
     fn cover(&mut self, e: &mut wgpu::CommandEncoder, all: &[Cover]) {
-        self.covers.truncate(all.len());
+        self.covers.drain(all.len().min(self.covers.len())..).for_each(|c| c.view.texture().destroy());
         for (i, c) in all.iter().enumerate() {
             if self.covers.get(i).is_some_and(|o| o.of == *c) {
                 continue;
@@ -79,13 +156,29 @@ impl Gpu {
                 });
                 let view = t.create_view(&Default::default());
                 let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.how) }] });
-                let new = Covered { of: c.clone(), view, group, screen: screen(&self.device, &self.screen_layout) };
-                if i < self.covers.len() { self.covers[i] = new } else { self.covers.push(new) }
+                let screen = screen(&self.device, &self.screen_layout);
+                self.queue.write_buffer(&screen.0, 0, bytemuck::cast_slice(&[c.size[0] as f32, c.size[1] as f32, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0]));
+                let rooms = (room(&self.device, 1 << 16, wgpu::BufferUsages::VERTEX), room(&self.device, 1 << 14, wgpu::BufferUsages::INDEX));
+                let new = Covered { of: Cover::default(), view, group, screen, rooms };
+                if i < self.covers.len() { std::mem::replace(&mut self.covers[i], new).view.texture().destroy() } else { self.covers.push(new) }
+            }
+            let most = self.device.limits().max_buffer_size.min(LARGEST);
+            let fits = size_of_val(&c.vertices[..]) as u64 <= most && size_of_val(&c.indices[..]) as u64 <= most;
+            if !fits {
+                self.too_much();
             }
             let o = &mut self.covers[i];
             o.of.clone_from(c);
-            self.queue.write_buffer(&o.screen.0, 0, bytemuck::cast_slice(&[c.size[0] as f32, c.size[1] as f32, 0.0, 0.0, 1.0, 1.0, -c.corner[0], -c.corner[1]]));
-            let rooms = Rooms::new(&self.device, &c.vertices, &c.indices);
+            let (v, n): (&[u8], &[u8]) = (bytemuck::cast_slice(&c.vertices), bytemuck::cast_slice(&c.indices));
+            // room for twice as much, so that it isn't made anew all the time
+            for (b, bytes, usage) in [(&mut o.rooms.0, v, wgpu::BufferUsages::VERTEX), (&mut o.rooms.1, n, wgpu::BufferUsages::INDEX)] {
+                if fits && bytes.len() as u64 > b.size() {
+                    *b = room(&self.device, (bytes.len() as u64 * 2).min(most) as usize, usage);
+                }
+                if fits {
+                    self.queue.write_buffer(b, 0, bytes);
+                }
+            }
             let mut pass = e.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -99,10 +192,14 @@ impl Gpu {
             pass.set_pipeline(&self.alone);
             pass.set_bind_group(0, &o.screen.1, &[]);
             pass.set_bind_group(1, &self.white, &[]);
-            for r in &rooms.all {
-                pass.set_vertex_buffer(0, r.0.slice(..));
-                pass.set_index_buffer(r.1.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..r.2, 0, 0..1);
+            pass.set_vertex_buffer(0, o.rooms.0.slice(..));
+            pass.set_index_buffer(o.rooms.1.slice(..), wgpu::IndexFormat::Uint32);
+            let mut from = 0;
+            for &(to, cut) in c.cuts.iter().filter(|_| fits) {
+                let [x, y, w, h] = cut.unwrap_or([0, 0, c.size[0], c.size[1]]);
+                pass.set_scissor_rect(x, y, w, h);
+                pass.draw_indexed(from..to, 0, 0..1);
+                from = to;
             }
         }
     }
@@ -120,7 +217,9 @@ impl Gpu {
             None => FORMAT,
         };
         let least = if cfg!(target_arch = "wasm32") && adapter.get_info().backend == wgpu::Backend::Gl { wgpu::Limits::downlevel_webgl2_defaults() } else { wgpu::Limits::default() };
-        let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor { required_limits: least.using_resolution(adapter.limits()), ..Default::default() }).await.map_err(|e| e.to_string())?;
+        // (a window asks the card itself how long it took: see `Clock`)
+        let required_features = if cfg!(target_arch = "wasm32") { adapter.features() & wgpu::Features::TIMESTAMP_QUERY } else { wgpu::Features::empty() };
+        let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor { required_features, required_limits: least.using_resolution(adapter.limits()), ..Default::default() }).await.map_err(|e| e.to_string())?;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()) });
         let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
         let screen_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -162,6 +261,31 @@ impl Gpu {
         });
         let pipeline = make(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING, SAMPLES);
         let alone = make(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING, 1);
+        let round = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: Some(&groups),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("around"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<Dot>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("disc"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
+            multiview_mask: None,
+            cache: None,
+        });
         let how = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let screens = [(); 2].map(|_| screen(&device, &screen_layout));
         let rooms = vec![(room(&device, 1 << 20, wgpu::BufferUsages::VERTEX), room(&device, 1 << 18, wgpu::BufferUsages::INDEX))];
@@ -170,6 +294,9 @@ impl Gpu {
         let fine = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Float);
         let finer = if fine.allowed_usages.contains(wgpu::TextureUsages::RENDER_ATTACHMENT) && fine.flags.contains(wgpu::TextureFormatFeatureFlags::BLENDABLE) { wgpu::TextureFormat::Rgba16Float } else { format };
         let areas = crate::areas::Slots::new(crate::areas::Programs::new(&device, format, finer, SAMPLES));
+        // it takes the browser's driver a while, and the first area would wait for it
+        #[cfg(target_arch = "wasm32")]
+        areas.programs.begin(adapter.get_info().backend != wgpu::Backend::Gl, adapter.get_info().backend != wgpu::Backend::Dx12);
         let mut g = Gpu {
             #[cfg(not(target_arch = "wasm32"))]
             sent: None,
@@ -177,16 +304,22 @@ impl Gpu {
             told_when_done: info.backend == wgpu::Backend::BrowserWebGpu,
             #[cfg(target_arch = "wasm32")]
             asked: None,
+            #[cfg(target_arch = "wasm32")]
+            clock: device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| Clock::new(&device)),
+            #[cfg(target_arch = "wasm32")]
+            trip: f64::INFINITY,
+            #[cfg(target_arch = "wasm32")]
+            given: 0.0,
             white: Gpu::texture(&device, &queue, &layout, &how, &Picture { width: 1, height: 1, pixels: vec![255; 4] }, false),
             name: format!("{} ({})", info.name, info.backend),
-            format, device, queue, pipeline, alone, covers: vec![], layout, how, screens, rooms, meshes: Default::default(), screen_layout, areas, told: false, side: None, pictures: vec![], words: vec![], smooth: None,
+            dots: room(&device, 1 << 16, wgpu::BufferUsages::VERTEX), round, format, device, queue, pipeline, alone, covers: vec![], layout, how, screens, rooms, meshes: Default::default(), screen_layout, areas, told: false, side: None, solids: None, pictures: vec![], words: vec![], smooth: None,
         };
         g.device.on_uncaptured_error(std::sync::Arc::new(|e| crate::give_up(&format!("the graphics card: {e}"))));
         g.words.clear();
         Ok((g, adapter))
     }
 
-    fn texture(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout, how: &wgpu::Sampler, p: &Picture, smaller: bool) -> wgpu::BindGroup {
+    pub fn texture(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout, how: &wgpu::Sampler, p: &Picture, smaller: bool) -> wgpu::BindGroup {
         let (mut data, mut levels) = (std::borrow::Cow::Borrowed(&p.pixels), 1);
         if smaller {
             levels = halves(data.to_mut(), p.width as usize, p.height as usize);
@@ -313,6 +446,17 @@ impl Gpu {
             self.queue.write_buffer(&self.rooms[k].1, 0, i);
         }
         self.rooms.truncate(loads.len().max(1));
+        let most = self.device.limits().max_buffer_size.min(LARGEST) as usize / size_of::<Dot>();
+        if sheet.dots.len() > most {
+            self.too_much();
+        }
+        let dots: &[u8] = bytemuck::cast_slice(&sheet.dots[..sheet.dots.len().min(most)]);
+        if dots.len() as u64 > self.dots.size() {
+            self.dots = room(&self.device, (dots.len() * 2).min(most * size_of::<Dot>()), wgpu::BufferUsages::VERTEX);
+        }
+        if !dots.is_empty() {
+            self.queue.write_buffer(&self.dots, 0, dots);
+        }
         if self.smooth.as_ref().is_none_or(|s| (s.0, s.1) != (width, height)) {
             let t = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
@@ -325,11 +469,19 @@ impl Gpu {
                 view_formats: &[],
             texture_binding_view_dimension: None,
             });
-            self.smooth = Some((width, height, t.create_view(&Default::default())));
+            // (a browser gives the room of an old one back much later otherwise)
+            if let Some(old) = self.smooth.replace((width, height, t.create_view(&Default::default()))) { old.2.texture().destroy() }
         }
         #[cfg(target_arch = "wasm32")]
         if let Some(ms) = self.asked.as_ref().and_then(|a| a.0.get().copied()) {
-            self.areas.programs.took(self.asked.take().unwrap().1, ms);
+            // the answer of a card that did nothing takes some milliseconds too: the shortest way there and back so far
+            self.trip = self.trip.min(ms);
+            let ms = match &self.clock { Some(c) => c.read(&self.queue), None => Some((ms - self.trip).max(0.1)) };
+            let (_, did, read, _, only) = self.asked.take().unwrap();
+            self.given = (self.given - did).max(0.0);
+            if let Some(ms) = ms {
+                self.areas.programs.took(did, ms, read, only.as_ref().map(|o| (&*o.0, o.1)));
+            }
         }
         let mut e = self.device.create_command_encoder(&Default::default());
         // areas with nothing between them
@@ -339,8 +491,25 @@ impl Gpu {
             if !std::mem::replace(&mut open, true) { runs.push(vec![]) }
             runs.last_mut().unwrap().push(sheet.areas[i].clone());
         }
+        #[cfg(target_arch = "wasm32")]
+        {
+            // (by the speed it showed so far, and only when its answer is late)
+            let late = self.asked.as_ref().is_some_and(|a| a.3.elapsed().as_secs_f64() * 1e3 > (self.trip + 8.0).clamp(10.0, 20.0));
+            let known = self.areas.programs.known_by_now.load(std::sync::atomic::Ordering::Relaxed);
+            // (nobody knows yet how fast it is: one picture, and then its answer)
+            self.areas.full = !known && self.given > 0.0 && self.asked.is_some() || late && self.areas.programs.time_for(self.given) > MOST_WAITING * if self.areas.plays() { 2.0 } else { 1.0 };
+        }
+        #[cfg(target_arch = "wasm32")]
+        let timed = self.asked.is_none() && !runs.is_empty();
+        #[cfg(target_arch = "wasm32")]
+        if let Some(c) = self.clock.as_ref().filter(|_| timed) {
+            c.begin(&mut e);
+        }
         self.areas.prepare(&self.queue, &mut e, &runs, sheet.scale as f32, sheet.inverted, left as f32, [graph as f32, high as f32]);
         self.cover(&mut e, &sheet.covers);
+        if let Some(s) = sheet.solid.as_ref().filter(|_| graph > 0 && high > 0) {
+            self.solids.get_or_insert_with(|| crate::solid::Solids::new(&self.device, &self.queue, self.format, SAMPLES)).draw(&self.device, &self.queue, &mut e, s, sheet.inverted, [graph, high]);
+        }
         let [r, g, b] = if sheet.inverted { sheet.paper.map(|c| 1.0 - c) } else { sheet.paper };
         let mut pass = e.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
@@ -357,6 +526,11 @@ impl Gpu {
         if (left > 0 || high < height) && graph > 0 {
             pass.set_viewport(left as f32, 0.0, graph as f32, high as f32, 0.0, 1.0);
             pass.set_scissor_rect(left, 0, graph, high);
+        }
+        if let Some(s) = self.solids.as_ref().filter(|_| sheet.solid.is_some() && graph > 0 && high > 0) {
+            s.lay(&mut pass);
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.screens[0].1, &[]);
         }
         let (mut from, mut k) = (0, usize::MAX);
         let (mut run, mut open) = (0, false);
@@ -382,6 +556,18 @@ impl Gpu {
                     run += 1;
                     pass.set_pipeline(&self.pipeline);
                     pass.set_bind_group(0, &self.screens[0].1, &[]);
+                    continue;
+                }
+                Paint::Dots(a, b) => {
+                    let (a, b) = (a.min(most as u32), b.min(most as u32));
+                    if a < b {
+                        pass.set_pipeline(&self.round);
+                        pass.set_bind_group(1, &self.white, &[]);
+                        pass.set_vertex_buffer(0, self.dots.slice(a as u64 * size_of::<Dot>() as u64..));
+                        pass.draw(0..6, 0..b - a);
+                        pass.set_pipeline(&self.pipeline);
+                        k = usize::MAX;
+                    }
                     continue;
                 }
                 Paint::Plain => &self.white,
@@ -414,16 +600,26 @@ impl Gpu {
             pass.draw_indexed(0..s.indices.len() as u32, 0, 0..1);
         }
         drop(pass);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(c) = self.clock.as_ref().filter(|_| timed && self.areas.did > 0.0) {
+            c.end(&mut e);
+        }
         self.queue.submit([e.finish()]);
         let sent = Some((web_time::Instant::now(), self.areas.did)).filter(|s| s.1 > 0.0 && !self.areas.at_once);
         // A page is told when the card is done. Elsewhere one has to ask, and by the time of the next picture the answer says nothing.
         #[cfg(target_arch = "wasm32")]
         if let Some((start, did)) = sent.filter(|_| self.told_when_done) {
+            if self.asked.is_none() { self.given = 0.0 }
+            self.given += did;
             let took = std::sync::Arc::new(std::sync::OnceLock::new());
             // one at a time: those behind it would wait for it too
             if self.asked.is_none() {
-                self.asked = Some((took.clone(), did));
-                self.queue.on_submitted_work_done(move || { let _ = took.set(start.elapsed().as_secs_f64() * 1e3); });
+                self.asked = Some((took.clone(), did, self.areas.programs.reading.load(std::sync::atomic::Ordering::Relaxed), start, self.areas.only.clone()));
+                let done = move || { let _ = took.set(start.elapsed().as_secs_f64() * 1e3); };
+                match &self.clock {
+                    Some(c) => c.back.map_async(wgpu::MapMode::Read, .., move |_| done()),
+                    None => self.queue.on_submitted_work_done(done),
+                }
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -435,7 +631,7 @@ impl Gpu {
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((start, did)) = self.sent.take() {
-            self.areas.programs.took(did, start.elapsed().as_secs_f64() * 1e3);
+            self.areas.programs.took(did, start.elapsed().as_secs_f64() * 1e3, self.areas.programs.reading.load(std::sync::atomic::Ordering::Relaxed), self.areas.only.as_ref().map(|o| (&*o.0, o.1)));
         }
     }
 

@@ -1,0 +1,93 @@
+{
+ "version": 11,
+ "graph": {
+  "viewport": {
+   "xmin": -5,
+   "ymin": -5,
+   "zmin": -5,
+   "xmax": 5,
+   "ymax": 5,
+   "zmax": 5
+  },
+  "product": "graphing-3d",
+  "threeDMode": true,
+  "__v12ViewportLatexStash": {
+   "xmin": "-5",
+   "xmax": "5",
+   "ymin": "-5",
+   "ymax": "5",
+   "zmin": "-5",
+   "zmax": "5"
+  }
+ },
+ "expressions": {
+  "list": [
+   {
+    "type": "expression",
+    "id": "1",
+    "color": "#2d70b3",
+    "latex": "\\rho=\\theta",
+    "polarDomain": {
+     "min": "1",
+     "max": "2"
+    },
+    "parametricDomain3Dphi": {
+     "min": "1",
+     "max": "2"
+    }
+   },
+   {
+    "type": "expression",
+    "id": "2",
+    "color": "#2d70b3",
+    "latex": "r=1+\\frac{z}{5}",
+    "polarDomain": {
+     "min": "1",
+     "max": "2"
+    }
+   },
+   {
+    "type": "expression",
+    "id": "3",
+    "color": "#2d70b3",
+    "latex": "r=2+\\cos\\left(3\\theta\\right)",
+    "polarDomain": {
+     "min": "1",
+     "max": "2"
+    }
+   },
+   {
+    "type": "expression",
+    "id": "4",
+    "color": "#2d70b3",
+    "latex": "z=r",
+    "polarDomain": {
+     "min": "1",
+     "max": "2"
+    },
+    "parametricDomain3Dr": {
+     "min": "1",
+     "max": "2"
+    }
+   },
+   {
+    "type": "expression",
+    "id": "5",
+    "color": "#2d70b3",
+    "latex": "z=r+\\theta",
+    "polarDomain": {
+     "min": "1",
+     "max": "2"
+    },
+    "parametricDomain3Dr": {
+     "min": "1",
+     "max": "2"
+    }
+   }
+  ]
+ },
+ "includeFunctionParametersInRandomSeed": true,
+ "doNotMigrate3dLineWidthZero": true,
+ "doNotMigrateMovablePointStyle": true,
+ "backmigrated": 15
+}

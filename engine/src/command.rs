@@ -43,7 +43,10 @@ fn command() -> Result<(), String> {
     }
     let areas = option("--areas");
     match areas.as_deref() {
-        None | Some("card") => {}
+        None => {}
+        Some("card") => crate::areas::FIRST.store(true, std::sync::atomic::Ordering::Relaxed),
+        // ... and any formula by its steps
+        Some("steps") => [&crate::areas::FIRST, &crate::areas::READ].into_iter().for_each(|k| k.store(true, std::sync::atomic::Ordering::Relaxed)),
         Some("processor") => crate::areas::ON.store(false, std::sync::atomic::Ordering::Relaxed),
         _ => return Err("--areas is card or processor".into()),
     }
@@ -362,7 +365,7 @@ mod tests {
                             Some((ty, v)) => json!([print::code_of(ty), print::to_json(&v)]),
                         };
                         let want = if p["type"] == 5 { let rules = p["value"]["updateRules"].as_object().and_then(|r| r.values().next()).cloned().unwrap_or(json!({})); json!([5, rules.as_object().unwrap().iter().map(|(k, v)| (k.clone(), v["value"].clone())).collect::<serde_json::Map<_, _>>()]) } else { json!([p["type"], p["value"]]) };
-                        // what is drawn by chance differs, and the paper of the recordings was of another size
+                        // these were recorded with a seed nobody wrote down (tests/chance.json has one), and the paper was of another size
                         let other = ["random", "shuffle", "{width}", "{height}"].iter().any(|w| p["latex"].as_str().is_some_and(|l| l.contains(w)));
                         if !near_all(&ours, &want, close) && !(other && ours[0] == want[0]) {
                             wrong.push(format!("here {ours}, Desmos {want}"));
@@ -570,20 +573,52 @@ mod tests {
     #[test]
     fn tables_and_regressions_as_in_desmos() {
         let file = std::env::var("TOGETHER").unwrap_or(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/together.json").into());
-        std::thread::Builder::new().stack_size(512 << 20).spawn(|| compare_graphs(file)).unwrap().join().unwrap();
+        std::thread::Builder::new().stack_size(512 << 20).spawn(|| compare_graphs(file, 1e-6)).unwrap().join().unwrap();
     }
     /// tests/edges.json: infinity, comparisons, recursion, sliders, scope, points in space, tones ...; made with tools/cases.mjs.
-    /// "differs": known not to be the same (random draws above all)
+    /// "differs": known not to be the same
     #[test]
     fn edges_as_in_desmos() {
         let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/edges.json").to_string();
-        std::thread::Builder::new().stack_size(512 << 20).spawn(|| compare_graphs(file)).unwrap().join().unwrap();
+        std::thread::Builder::new().stack_size(512 << 20).spawn(|| compare_graphs(file, 1e-6)).unwrap().join().unwrap();
+    }
+    /// tests/chance.json: random numbers in formulas, loops, sums, functions, actions, tables and sliders, the same to the last digits
+    #[test]
+    fn chance_as_in_desmos() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/chance.json").to_string();
+        std::thread::Builder::new().stack_size(512 << 20).spawn(|| compare_graphs(file, 1e-14)).unwrap().join().unwrap();
+    }
+    /// what clicks and ticks drew in Desmos: each action has a number, the first is 1, whatever does it
+    #[test]
+    fn chance_in_actions() {
+        let r = "\\operatorname{random}\\left(\\right)";
+        let item = |id: &str, latex: String| json!({ "type": "expression", "id": id, "latex": latex });
+        let load = |state: Json| Graph::load(&state, (1000.0, 600.0)).unwrap_or_else(|e| panic!("{e}"));
+        let read = |g: &mut Graph, i: usize| { let d = g.items[i].def.unwrap(); g.fresh(d); print::to_json(&g.defs[d as usize].val) };
+        const SEED: &str = "0123456789abcdef0123456789abcdef";
+        let near = |a: Json, b: f64| assert!((a.as_f64().unwrap() - b).abs() < 1e-14, "{a} {b}");
+        let mut g = load(json!({ "randomSeed": SEED, "graph": {}, "expressions": { "list": [item("1", "a=0".into()), item("2", format!("a\\to {r}")), item("3", "n=0".into()), item("4", "n\\to n+1".into())] } }));
+        for (k, want) in [(1, 0.8695377251646537), (1, 0.5043376964940969), (3, 0.5043376964940969), (1, 0.01500747217814924), (3, 0.01500747217814924), (3, 0.01500747217814924), (1, 0.3467326756737287)] {
+            let d = g.items[k].def.unwrap();
+            assert!(g.run_action(d).error.is_none());
+            near(read(&mut g, 0), want);
+        }
+        let mut g = load(json!({ "randomSeed": SEED, "graph": {}, "expressions": { "list": [item("1", "a=0".into()), item("3", "b=0".into()), item("4", "L=\\left[\\right]".into())],
+            "ticker": { "handlerLatex": format!("a\\to {r},b\\to {r},L\\to \\operatorname{{random}}\\left(2\\right)"), "minStepLatex": "0" } } }));
+        g.event = 7; // so many had been done in the page
+        for (a, b, l) in [(0.2759120771474738, 0.8980405131814347, [0.6830164020074004, 0.9182140192106448]), (0.2518921240410247, 0.7444109480817933, [0.004148719103170384, 0.16048065624030416])] {
+            g.tick(50.0);
+            near(read(&mut g, 0), a);
+            near(read(&mut g, 1), b);
+            let list = read(&mut g, 2);
+            (0..2).for_each(|k| near(list[k].clone(), l[k]));
+        }
     }
     /// tests/table.json: every operator and function with every kind of value, and matrices; made with tools/cases.mjs
     #[test]
     fn table_as_in_desmos() {
         let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/table.json").to_string();
-        std::thread::Builder::new().stack_size(512 << 20).spawn(|| compare_graphs(file)).unwrap().join().unwrap();
+        std::thread::Builder::new().stack_size(512 << 20).spawn(|| compare_graphs(file, 1e-6)).unwrap().join().unwrap();
     }
     /// tests/integrals.json: integrals with what the real Desmos said: "same" to the last bits, "close" to 8 digits, "differs" where Desmos
     /// itself is off (it halves the way 30 times at most) or both miss a narrow hill
@@ -626,7 +661,7 @@ mod tests {
         }
         assert!(bad.is_empty(), "{} differ:\n{}", bad.len(), bad.join("\n"));
     }
-    fn compare_graphs(file: String) {
+    fn compare_graphs(file: String, close: f64) {
         let graphs: Json = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
         let (mut bad, mut count) = (vec![], 0);
         for one in graphs.as_array().unwrap() {
@@ -638,7 +673,7 @@ mod tests {
             for (k, v) in one["settings"].as_object().unwrap() {
                 paper[k] = v.clone();
             }
-            let mut g = match Graph::load(&json!({ "expressions": { "list": list }, "graph": paper, "randomSeed": one["seed"] }), (1000.0, 600.0)) {
+            let mut g = match Graph::load(&json!({ "expressions": { "list": list }, "graph": paper, "randomSeed": one["seed"], "includeFunctionParametersInRandomSeed": one["state"]["includeFunctionParametersInRandomSeed"] }), (1000.0, 600.0)) {
                 Ok(g) => g,
                 Err(e) => { bad.push(e); continue }
             };
@@ -654,7 +689,7 @@ mod tests {
                         let v = print::to_json(&v);
                         json!([print::code_of(ty), if ty == value::Ty::Cond { truth(&v) } else if ty == value::Ty::Conds { v.as_array().unwrap().iter().map(truth).collect() } else { v }])
                     });
-                    same("value", v, json!([p["type"], p["value"]]), 1e-6);
+                    same("value", v, json!([p["type"], p["value"]]), close);
                 }
                 if let Some(columns) = p["columns"].as_array() {
                     let says = g.table_says(i);

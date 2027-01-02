@@ -138,7 +138,9 @@ As in mathematics: `csc` `sec` `cot` `arccsc` `arcsec` `arccot`, `sinh` `cosh` `
 
 ## Only in Desmos's geometry tool
 
-The graphing calculator refuses these, so don't use them: `segment` `line` `ray` `vector` `circle` `arc` `angle` `directedangle` `triangle` `center` `radius` `area` `perimeter` `vertices` `segments` `dilate` `rotate` `translate` `reflect` `start` `end` `parallel` `perpendicular` `anglebisector` `glider` `angles` `directedangles` `supplement` `intersection` `coterminal`.
+The graphing calculator refuses these ([geometry.md](geometry.md)): `segment` `line` `ray` `vector` `circle` `arc` `angle` `directedangle` `center` `radius` `area` `perimeter` `vertices` `segments` `dilate` `rotate` `translate` `reflect` `start` `end` `parallel` `perpendicular` `anglebisector` `glider` `angles` `directedangles` `supplement` `intersection` `coterminal`.
+
+Only in Desmos 3D ([space.md](space.md)): `sphere` `triangle`, and `segment` `vector` there, too.
 
 ## Hidden functions
 

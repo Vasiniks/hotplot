@@ -14,13 +14,14 @@ import re
 from pathlib import Path
 
 from . import settings, syntax
-from .build import FIELD_OF, FREE, IN_LABEL, WORD, Builder, compile_project, is_complex, load as load_source
+from .build import FIELD_OF, FREE, IN_LABEL, WORD, Builder, compile_project, is_complex, load as load_source, without_page
 from .differ import differences
 from .formula import SUMS, raw, read, show, split_define
-from .graphs import FORMULAS, INSIDE, MOVES, PICTURE, Kinds, formula_of, functions, labels, load, odd, spots, ticker_spots
+from .graphs import CONSTRUCTION, FORMULAS, INSIDE, ONLY_THERE, SPACE, SURFACE, MOVES, PICTURE, Kinds, formula_of, functions, labels, letters, load, object_of, product, odd, spots, ticker_spots, tint, whole
 from .check import endless, late, rings, sets_of
 from .groups import arrange, dot, inner
 from .names import desmos, guess, guess_local
+from .signs import OBJECT, write_objects
 from .short import expand_all, sayable, shorten_all
 from .project import EMPTY, Project
 from .tree import bound_in, called, children, is_action, is_constant, names_in, over, rename, transposed
@@ -75,7 +76,8 @@ class Taker:
         self.items = self.state["expressions"]["list"]
         self.plain = {*plain, *(e["id"] for e in self.items if e["type"] in ("expression", "image") and odd(e))}     # ids of what is kept as Desmos has it
         self.fns = functions(self.state)
-        self.free = FREE | {"i"} if is_complex(self.state) else FREE
+        self.space = product(self.state) == SPACE
+        self.free = FREE | ({"i"} if is_complex(self.state) else set()) | letters(self.state, [split_define(formula_of(e))[0] for e in self.items])
         self.problems, self.remarks = [], []
         self.pictures, self.count = {}, {}
         self.memory = json.loads(json.dumps(EMPTY))
@@ -92,6 +94,9 @@ class Taker:
         for e in self.items:
             if e["type"] == "expression" and formula_of(e).strip("\\ "):
                 n, params, b = split_define(e["latex"])
+                if self.space and n in ONLY_THERE:             # z = x * y: a surface
+                    self.body[e["id"]] = (None, None, read(e["latex"], self.fns))
+                    continue
                 if n in self.free and n not in self.fns:       # i=3 among complex numbers, r(t)=t beside r=2: they define nothing
                     n, params, b = None, None, e["latex"]
                 if n in self.defined:
@@ -131,7 +136,7 @@ class Taker:
             if not more:
                 break
             self.actions |= more
-        self.kinds = Kinds(self.trees, self.params)
+        self.kinds = Kinds(self.trees, self.params, self.space)
         self.complex = is_complex(self.state)
         self.assigned = set()
         for e in self.items:
@@ -154,9 +159,9 @@ class Taker:
             else:
                 if table:
                     self.problems.append(f"no name for {n}")
-                name = n[3].lower() + n[4:-1] if n in self.actions and n.startswith("A_{") else guess(n)
+                name = self.object_name(n, new) if n[0] == OBJECT else n[3].lower() + n[4:-1] if n in self.actions and n.startswith("A_{") else guess(n)
                 name = name if re.match(r"[A-Za-z]", name) else guess(n)
-                name = name + "Value" if name in syntax.RESERVED or name in syntax.FRAGILE or name in asked or name in self.free - FREE else name
+                name = name + "Value" if name in syntax.RESERVED or name in syntax.FRAGILE or name in asked or name in self.free & {"i"} else name
                 base, k = name, 2
                 while name in new.values() or name in self.known.values():
                     name, k = f"{base}{k}", k + 1
@@ -178,6 +183,22 @@ class Taker:
         self.memory["names"] = {s: n for n, s in new.items()}
         if table:
             self.problems += [f"names.txt names {n}, which the graph no longer defines" for n in table.new if n not in self.defined]
+
+    def object_name(self, n, new=None):
+        r"""a name for an object of a construction: its label if that can be one, else what it is and its number: circle12. new: the names that are given already"""
+        e = next((e for e in self.items if e["id"] == self.defined[n]), {})
+        label = e.get("label") if e.get("showLabel") and new is not None else None
+        if isinstance(label, str) and re.fullmatch(r"[A-Za-z][A-Za-z]*", label) and label not in {*new.values(), *self.known.values()} | self.free | syntax.RESERVED | syntax.YIELDS | set(syntax.FRAGILE):
+            return label
+        return guess(n, self.what(n))
+
+    def what(self, n):
+        """"point", "circle", "rotate" ...: what an object is"""
+        t = called(self.trees[n])
+        if self.params.get(n) is not None:
+            return t[1][1:] if t[0] == "call" and t[1][0] == "\\" else "move"
+        what = object_of(t, self.trees, self.params)
+        return what if isinstance(what, str) else "object"
 
     def asked(self):
         """the functions of Desmos this graph calls whose names a program may take for itself"""
@@ -205,7 +226,7 @@ class Taker:
             if (s not in self.defined or word == "sum") and s not in own and not (word == "curve" and s in FREE):
                 own.append(s)
         mine = {v: k for k, v in self.memory["locals"].get(key, {}).items()}
-        used = {self.new[n] for n in names_in(tree) if n in self.new} | syntax.RESERVED - {"theta"} | self.calls | self.free - FREE | set(mine.values())
+        used = {self.new[n] for n in names_in(tree) if n in self.new} | syntax.RESERVED - {"theta"} | self.calls | self.free & {"i"} | set(mine.values())
         for s in own:
             if s in mine:
                 continue
@@ -235,7 +256,7 @@ class Taker:
             f = self.names_of(key, tree, params, old)
         if tree[0] == "latex":
             known = set(self.new) | {v for v in self.memory["locals"].get(key, {}).values()}
-            return ("latex", join([(("name", f(p[1])) if p[1] in known else p[1]) if not isinstance(p, str) else p for p in tree[1]]))
+            return ("latex", join([(("name", f(p[1])) if p[1] in known else write_objects(p[1])) if not isinstance(p, str) else p for p in tree[1]]))
         return rename(tree, f)
 
     def known_words(self, x):
@@ -260,7 +281,7 @@ class Taker:
         """json for the source: known names in its formulas as ${name}"""
         where = json.loads(json.dumps(where))
         for d, k in spots(where):
-            d[k] = "".join(BRACE.sub(r"$\\\1{", p) if isinstance(p, str) else "${" + self.new[p[1]] + "}" if p[1] in self.new else p[1] for p in raw(d[k])[1])
+            d[k] = "".join(BRACE.sub(r"$\\\1{", p) if isinstance(p, str) else "${" + self.new[p[1]] + "}" if p[1] in self.new else write_objects(p[1]) for p in raw(d[k])[1])
         return where
 
     # ---- items
@@ -284,6 +305,10 @@ class Taker:
         """(declaration, key, what memory.json notes beyond the id) or None for an item that says nothing"""
         t, i, keep = e["type"], e["id"], {}
         rest = {k: v for k, v in e.items() if k not in ("type", "id", "folderId")}
+        if i == CONSTRUCTION and rest == {"title": "geometry", "secret": True}:
+            if not any(x.get("folderId") == CONSTRUCTION and formula_of(x) for x in self.items):
+                return None                                   # every graph of Desmos Geometry has one
+            return {"kind": "folder", "name": "geometry", "built": True, "fields": {}, "items": []}, self.key_for("folder", CONSTRUCTION), {"title": "geometry"}
         if t == "folder":
             title = rest.pop("title", "")
             d = {"kind": "folder", "name": title, "fields": {}}
@@ -341,6 +366,8 @@ class Taker:
                 key = self.key_for(d["kind"], d["name"] or "#" + hashlib.sha1(repr(d["body"]).encode()).hexdigest()[:12])
                 if f"id {i}" in self.memory["locals"]:
                     self.memory["locals"][key] = self.memory["locals"].pop(f"id {i}")
+                if self.space and not act and d["body"][0] == "compare" and d["body"][1][0][0] == "name" and d["body"][1][0][1] in SURFACE and d["body"][1][1] == "=":
+                    d["surface"] = True
                 shown = True
                 if act and hidden:
                     keep["hidden"] = True
@@ -357,6 +384,10 @@ class Taker:
                     d["params"] = [own.get(p, p) for p in params]
                 labelled = bool(e.get("showLabel") and e.get("label")) and not act
                 shown = labelled or not hidden and not act and self.kinds.draws(tree, params, self.complex)
+                if e.get("folderId") == CONSTRUCTION:         # there everything is seen, and has the color of its kind
+                    d["object"], shown = True, labelled or not hidden and params is None
+                    if "colorLatex" not in rest and rest.get("color") == tint(n, self.trees, self.params):
+                        rest.pop("color")
                 if shown and hidden:
                     d["fields"]["hidden"] = ("json", True)    # only its label is seen
                 if shown:
@@ -711,7 +742,7 @@ def take_over(graph, folder, draft=False):
     project = Project(folder)
     if not project.known:
         project.set["graphNames"] = "kept"
-    state = load(graph)
+    state = whole(graph) if isinstance(graph, dict) else load(graph)
     plain, first = set(), None
     while True:                                               # a row that can't be told in the source is kept as Desmos has it
         taker = Taker(project, state, draft, plain=frozenset(plain))
@@ -724,7 +755,7 @@ def take_over(graph, folder, draft=False):
             write_project(project, files, pictures, memory)
             memory = learn_spelling(taker, project)
             write_project(project, files, pictures, memory)
-            different = differences(compile_project(project, memory)[1](True), state)
+            different = differences(compile_project(project, memory)[1](True), without_page(state))
             rows_there = {e["id"] for e in taker.items if e["type"] in ("expression", "image")}
             ids = {d.split(" ")[1].rstrip(":") for d in different if d.startswith("item ")} & rows_there | {"ticker" for d in different if d.startswith("ticker:")}
         except (SystemExit, ValueError, LookupError, TypeError, syntax.SourceError) as e:

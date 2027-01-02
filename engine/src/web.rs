@@ -294,6 +294,36 @@ fn lost(shared: Rc<Shared>, why: String) {
         }
     });
 }
+/// Makes programs for the card without stopping the page. `create_render_pipeline` holds up every picture until the driver has read the program, for
+/// seconds if it is long; the browser can do that beside them, but wgpu doesn't ask for it. So `work` is done twice: the first time what it asks for is
+/// only written down, then the browser makes that, and the second time `work` gets it. False: the card didn't take it.
+pub async fn beside<T>(raw: &JsValue, device: &wgpu::Device, work: impl Fn() -> T) -> (T, bool) {
+    use js_sys::{Array, Function, Promise, Reflect};
+    // for as long as `work` runs, this is asked instead of the browser
+    let instead = |f: Box<dyn FnMut(JsValue) -> JsValue>| {
+        let (name, f) = (JsValue::from("createRenderPipeline"), Closure::wrap(f));
+        let _ = Reflect::set(raw, &name, f.as_ref());
+        let made = work();
+        let _ = Reflect::delete_property(raw.unchecked_ref::<js_sys::Object>(), &name);
+        made
+    };
+    // (a text that isn't taken is told by its programs, and once more here)
+    let scopes = [wgpu::ErrorFilter::Validation, wgpu::ErrorFilter::Internal].map(|k| device.push_error_scope(k));
+    let (asked, own) = { let a = Array::new(); (a.clone(), a) };
+    let first = instead(Box::new(move |how| { own.push(&how); js_sys::Object::new().into() }));
+    let [outer, inner] = scopes;
+    let (inner, outer) = (inner.pop(), outer.pop());
+    let make = Reflect::get(raw, &"createRenderPipelineAsync".into()).ok().and_then(|f| f.dyn_into::<Function>().ok());
+    let Some(make) = make else { return (first, false) };
+    // everything is asked for before anything is waited for: each answer comes from another process
+    let all: Array = asked.iter().map(|how| make.call1(raw, &how).unwrap_or_else(|e| Promise::reject(&e).into())).collect();
+    let Ok(ready) = JsFuture::from(Promise::all(&all)).await else { return (first, false) };
+    if inner.await.or(outer.await).is_some() {
+        return (first, false);
+    }
+    let ready: Array = ready.unchecked_into();
+    (instead(Box::new(move |_| ready.shift())), true)
+}
 /// so many milliseconds
 pub async fn pause(ms: i32) {
     let _ = JsFuture::from(js_sys::Promise::new(&mut |done, _| { let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(&done, ms); })).await;

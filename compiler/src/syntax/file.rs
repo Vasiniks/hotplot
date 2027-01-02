@@ -20,11 +20,13 @@ pub struct File {
     given: Option<Vec<Str>>,
     old_loops: OldLoops,
     old_words: Vec<(usize, Str)>,
+    /// in a construction, where everything is seen unless it says `show: no`
+    building: bool,
 }
 
 pub fn read(text: &str, file: &Str) -> Result<Vec<Decl>> {
     let (lines, groups) = lines_and_groups(text, file)?;
-    let mut out = File { file: file.clone(), given: None, old_loops: OldLoops::default(), old_words: vec![] }.declarations(&lines)?;
+    let mut out = File { file: file.clone(), given: None, old_loops: OldLoops::default(), old_words: vec![], building: false }.declarations(&lines)?;
     if let Some(d) = out.first_mut() {
         d.words.extend(groups.iter().flat_map(|g| g.old.iter().map(|&sign| (g.first, sign.into()))));
     }
@@ -104,6 +106,9 @@ impl File {
         {
             let n = &n.text;
             return self.fail(x, format!("a part needs brackets, also when it takes no values: part {n}()   (a folder with this title: \"part {n}\")"));
+        }
+        if matches!(&x.tokens[..], [one] if one.is_word("construction")) && !x.under.is_empty() {
+            return self.construction(d, x);
         }
         let mut tokens = x.tokens.clone();
         if is_title(&tokens) && x.under.iter().any(|y| y.is_quote() || !y.tokens.first().is_some_and(Token::is_name) || !y.tokens.get(1).is_some_and(|t| t.is(":"))) {
@@ -293,6 +298,12 @@ impl File {
             }
         }
         let asks = |n: &Str| self.given.as_ref().is_some_and(|given| given.contains(n));
+        if self.building {
+            d.object = true;
+            if d.is(Kind::Define) && !d.has_params() {
+                d.fields.entry("show".into()).or_insert(Field::yes(true));
+            }
+        }
         if matches!(d.kind, Kind::Define | Kind::Draw | Kind::Image)
             && let Some(Field::Tree(show)) = d.fields.get("show")
             && matches!(&**show, Name(n) if asks(n))
@@ -317,6 +328,22 @@ impl File {
             return self.fail(y, "expected a property here, like `color: red`");
         }
         Ok(d)
+    }
+
+    /// the objects of Desmos Geometry: a folder of its own there, which can hold nothing else
+    fn construction(&mut self, d: Decl, x: &Line) -> Result<Decl> {
+        self.building = true;
+        let items = self.declarations(&x.under)?;
+        self.building = false;
+        for (y, line) in items.iter().zip(&x.under) {
+            if y.is(Kind::Draw) {
+                return self.fail(line, "an object of a construction needs a name: shape side = segment(P, Q)");
+            }
+            if !matches!(y.kind, Kind::Define | Kind::Note | Kind::Raw) {
+                return self.fail(line, "only objects stand in a construction, like `point P = (1, 2)` or `shape side = segment(P, Q)`");
+            }
+        }
+        Ok(Decl { kind: Kind::Folder, name: Some("geometry".into()), object: true, items, ..d })
     }
 
     /// a line `word: value` under a declaration

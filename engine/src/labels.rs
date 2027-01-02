@@ -1,4 +1,5 @@
 //! Labels of points: what they say, how that is set, and where a label stands when nobody said where.
+use crate::curves::Drawn;
 use crate::formula::Row;
 use crate::glyphs::{self, Face};
 use crate::graph::Graph;
@@ -81,7 +82,49 @@ pub fn size_of(text: &str, size: f64) -> [f64; 2] {
     [all.iter().map(|l| l.wide).fold(0.0, f64::max).ceil(), all.iter().map(|l| l.high).sum()]
 }
 
+/// the same to the nearest pixel, as the geometry calculator takes it for its objects
+pub fn round_size_of(text: &str, size: f64) -> [f64; 2] {
+    let all = lines(text, size);
+    [all.iter().map(|l| l.wide).fold(0.0, f64::max).round(), all.iter().map(|l| l.high).sum()]
+}
+
 /// The picture of a label, and where its upper left corner lies from the whole pixel the label's own corner is in. `t.size`: in pixels of the graph.
+/// a letter of a level label: its font and its place there, its size, and where its foot stands (down: on a whole pixel)
+pub struct Letter { pub font: u8, pub glyph: ab_glyph::GlyphId, pub size: f32, pub at: [f32; 2] }
+/// The letters of a label, if it is level and nothing but letters, and not so large that keeping them would take much room.
+pub fn letters(t: &Text, scale: f64) -> Option<Vec<Letter>> {
+    if t.angle != 0.0 || t.size as f64 * scale > 64.0 {
+        return None;
+    }
+    // (as in `picture`)
+    let part = t.part.map(|p| p as f32 / 4.0);
+    let (mut out, mut top, mut fine) = (vec![], 0.0, true);
+    for l in lines(&t.text, t.size as f64) {
+        for (x, p) in l.parts {
+            let at = [(x * scale) as f32 + part[0], ((top + l.foot) * scale) as f32 + part[1]];
+            let mut add = |face, c, size: f32, x: f32, y: f32| if let Some((font, glyph)) = glyphs::which(face, c) { out.push(Letter { font, glyph, size, at: [x, (y - 0.01).round()] }) };
+            match p {
+                Part::Words(w) => {
+                    let size = (t.size as f64 * scale) as f32;
+                    glyphs::words(&w, size, |c, dx| add(Face::Plain, c, size, at[0] + dx, at[1]));
+                }
+                Part::Formula(row) => {
+                    let s = maths::span(&row, (t.size as f64 * FORMULA) as f32, &[]);
+                    let (by, y) = (scale as f32, at[1] - s.foot() * scale as f32);
+                    for m in s.marks([1.0; 4]) {
+                        match m.ink {
+                            glyphs::Ink::Letter { face, c, size, tall } if tall == 1.0 => add(face, c, size * by, at[0] + m.x * by, y + m.y * by),
+                            glyphs::Ink::Box { .. } | glyphs::Ink::Stretched { .. } | glyphs::Ink::Letter { .. } => fine = false,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        top += l.high;
+    }
+    fine.then_some(out)
+}
 pub fn picture(t: &Text, scale: f64) -> Option<(Picture, [f32; 2])> {
     let mut b = PathBuilder::new();
     let part = t.part.map(|p| p as f32 / 4.0);
@@ -246,26 +289,55 @@ pub fn places(w: f64, h: f64, r: f64) -> [(f64, f64); 8] {
 /// How much is drawn everywhere, in squares of two pixels: a label goes where the least is. Desmos does the same with the picture of the graph
 /// (watched: it reads a copy half as large, and of places with as much on them takes the first).
 pub struct Inked {
+    /// the squares that are looked at: from which on, how many, and how many there are on the screen
+    from: [i64; 2],
     w: usize,
     h: usize,
+    screen: [i64; 2],
     /// of everything above and to the left
     sums: Vec<f32>,
     own: Vec<f32>,
 }
 impl Inked {
     /// `words`: of a picture made by the engine, if it is writing: how much of what is behind it it covers
+    #[cfg(test)]
     pub fn new(sheet: &Sheet, scale: f64, size: (f64, f64), words: impl Fn(usize) -> Option<f32>) -> Inked {
-        let (w, h) = (size.0.ceil().max(1.0) as usize, size.1.ceil().max(1.0) as usize);
+        Inked::around(sheet, scale, size, &[[0.0, 0.0, size.0, size.1]], words)
+    }
+    /// ... only where one of these boxes is
+    pub fn around(sheet: &Sheet, scale: f64, size: (f64, f64), boxes: &[[f64; 4]], words: impl Fn(usize) -> Option<f32>) -> Inked {
+        let screen = [size.0, size.1].map(|s| s.ceil().max(1.0) as usize);
+        // on whole squares, and one more around them
+        let end = |k: usize, least: bool| {
+            let v = boxes.iter().map(|b| b[k + if least { 0 } else { 2 }]).fold(if least { f64::MAX } else { f64::MIN }, if least { f64::min } else { f64::max });
+            (if least { ((v / 2.0).floor() - 2.0) * 2.0 } else { ((v / 2.0).ceil() + 2.0) * 2.0 }).clamp(0.0, screen[k] as f64) as usize
+        };
+        let (left, top) = (end(0, true) & !1, end(1, true) & !1);
+        let (w, h) = (end(0, false).saturating_sub(left).max(1), end(1, false).saturating_sub(top).max(1));
         let mut full = vec![0f32; w * h];
         let mut from = 0;
         for &(paint, to) in &sheet.parts {
-            let (moved, made);
+            let (moved, made, dots);
             let (vertices, indices) = match paint {
                 Paint::Area(k) => {
                     // for the first of an item all of it
                     let Some((_, all, style, view)) = sheet.forms.iter().find(|f| f.0 == k) else { from = to; continue };
-                    made = crate::scene::Mesh::new(all, style, view, 0.0);
+                    // of an area with very many pieces most are elsewhere
+                    let wide = style.each.iter().map(|e| e.2).fold(0.0, f64::max) * 2.0 + 4.0;
+                    let ([l, t], [r, b]) = (view.under((left as f64 - wide) * scale, (top as f64 - wide) * scale), view.under(((left + w) as f64 + wide) * scale, ((top + h) as f64 + wide) * scale));
+                    let here = |p: &[[f64; 2]]| {
+                        let side = |k: usize| p.iter().fold([f64::MAX, f64::MIN], |m, p| [m[0].min(p[k]), m[1].max(p[k])]);
+                        let (x, y) = (side(0), side(1));
+                        x[0] <= r && x[1] >= l && y[0] <= t && y[1] >= b
+                    };
+                    let all: Vec<Drawn> = all.iter().map(|d| Drawn { index: d.index, lines: d.lines.iter().filter(|l| here(l)).cloned().collect(), area: d.area.iter().filter(|t| here(&t[..])).copied().collect(), open: d.open }).collect();
+                    made = crate::scene::Mesh::new(&all, style, view, 0.0);
                     (&made.vertices, &made.indices[..])
+                }
+                Paint::Dots(a, b) => {
+                    let [l, t, r, b2] = [left, top, left + w, top + h].map(|x| (x as f64 * scale) as f32);
+                    dots = sheet.dots_there((a, b), [l, t, r, b2]);
+                    (&dots.vertices, &dots.indices[..])
                 }
                 Paint::Mesh(k) => {
                     let (m, [x, y, right, down]) = &sheet.meshes[k];
@@ -274,10 +346,10 @@ impl Inked {
                 }
                 _ => (&sheet.vertices, &sheet.indices[from as usize..to as usize]),
             };
-            let (solid, covers) = match paint { Paint::Plain | Paint::Mesh(_) | Paint::Area(_) => (false, 1.0), Paint::Picture(_) => (true, 1.0), Paint::Cover(_) => { from = to; continue } Paint::Words(i) => match words(i) { Some(part) => (true, part), None => { from = to; continue } } };
+            let (solid, covers) = match paint { Paint::Plain | Paint::Dots(..) | Paint::Mesh(_) | Paint::Area(_) => (false, 1.0), Paint::Picture(_) => (true, 1.0), Paint::Cover(_) => { from = to; continue } Paint::Words(i) => match words(i) { Some(part) => (true, part), None => { from = to; continue } } };
             for t in indices.chunks_exact(3) {
                 let v = [0, 1, 2].map(|k| &vertices[t[k] as usize]);
-                let p = v.map(|v| [v.at[0] / scale as f32, v.at[1] / scale as f32]);
+                let p = v.map(|v| [v.at[0] / scale as f32 - left as f32, v.at[1] / scale as f32 - top as f32]);
                 let twice = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[1][1] - p[0][1]) * (p[2][0] - p[0][0]);
                 if twice == 0.0 {
                     continue;
@@ -311,7 +383,7 @@ impl Inked {
             let (x, y) = (i % hw * 2, i / hw * 2);
             [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|(a, b)| full.get((y + b).min(h - 1) * w + (x + a).min(w - 1)).copied().unwrap_or(0.0)).sum::<f32>() / 4.0
         }).collect();
-        let mut all = Inked { w: hw, h: hh, sums: vec![], own };
+        let mut all = Inked { from: [left as i64 / 2, top as i64 / 2], screen: screen.map(|s| s.div_ceil(2) as i64), w: hw, h: hh, sums: vec![], own };
         all.sum();
         all
     }
@@ -338,15 +410,16 @@ impl Inked {
     /// how much there is; None: a part of it is outside
     fn within(&self, b: [f64; 4]) -> Option<f32> {
         let [l, t, r, d] = Inked::cells(b);
-        if l < 0 || t < 0 || r > self.w as i64 || d > self.h as i64 {
+        if l < 0 || t < 0 || r > self.screen[0] || d > self.screen[1] {
             return None;
         }
-        let at = |x: i64, y: i64| self.sums[y as usize * (self.w + 1) + x as usize];
+        let at = |x: i64, y: i64| { let (x, y) = ((x - self.from[0]).clamp(0, self.w as i64), (y - self.from[1]).clamp(0, self.h as i64)); self.sums[y as usize * (self.w + 1) + x as usize] };
         Some(at(r, d) - at(l, d) - at(r, t) + at(l, t))
     }
     /// a label stands there now
     pub fn cover(&mut self, b: [f64; 4]) {
         let [l, t, r, d] = Inked::cells(b);
+        let ([l, t], [r, d]) = ([l - self.from[0], t - self.from[1]], [r - self.from[0], d - self.from[1]]);
         for y in t.max(0)..d.min(self.h as i64) {
             for x in l.max(0)..r.min(self.w as i64) {
                 self.own[y as usize * self.w + x as usize] = 1.0;

@@ -11,11 +11,13 @@ use crate::pictures::Picture;
 use crate::mouse::{Marks, Of};
 use crate::plots::Plot;
 use crate::shade;
-use crate::tiles::Grid;
+use crate::tiles::{log10, power10, Grid};
 use crate::flat::Plan;
 use crate::areas::Program;
 use crate::value::Val;
 use crate::words::{Text, Words};
+#[path = "objects.rs"]
+pub mod objects;
 use lyon_tessellation::math::point;
 use lyon_tessellation::path::{Path, Polygon};
 use lyon_tessellation::{BuffersBuilder, FillOptions, FillTessellator, FillVertex, LineCap, LineJoin, StrokeOptions, StrokeTessellator, StrokeVertex, VertexBuffers};
@@ -36,28 +38,56 @@ pub struct Vertex {
     pub color: [f32; 4],
 }
 
+/// A disc or a square, whole on the card: triangles for a hundred thousand of them would be sixty times as much.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Dot {
+    pub at: [f32; 2],
+    pub r: f32,
+    /// 1.0 or 0.0
+    pub round: f32,
+    pub color: [f32; 4],
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Paint {
     Plain,
+    /// from which of `Sheet::dots` up to which
+    Dots(u32, u32),
     Picture(usize),
     Words(usize),
     /// one of `Sheet::meshes`, between the triangles before and after it
     Mesh(usize),
     /// one of `Sheet::areas`
     Area(usize),
-    /// one of `Sheet::covers`: how much of each pixel it covers
+    /// one of `Sheet::covers`: how much of each pixel the lines on it cover
     Cover(usize),
 }
 
-/// A see-through line that may lie on itself: it is first drawn alone and solid, and then laid on the graph.
-#[derive(Clone, PartialEq)]
+/// See-through lines that may lie on themselves: they are first drawn solid beside each other, and then each is laid on the graph. All of them in
+/// one go: a graph can have hundreds, and a picture of its own for each would take the card far longer than the lines.
+#[derive(Clone, PartialEq, Default)]
 pub struct Cover {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
-    /// its upper left on the graph
-    pub corner: [f32; 2],
-    /// how large the picture for it is; it needs not all of that
+    /// up to which index, and outside of which box (left, top, width, height) nothing is drawn: for lines that go on where the graph ends
+    pub cuts: Vec<(u32, Option<[u32; 4]>)>,
     pub size: [u32; 2],
+    /// where the next line goes: beside the last one, or below the highest of its row
+    next: [u32; 3],
+}
+impl Cover {
+    fn place(&mut self, w: u32, h: u32) -> Option<[u32; 2]> {
+        let [mut x, mut y, mut high] = self.next;
+        if x + w > self.size[0] {
+            (x, y, high) = (0, y + high, 0);
+        }
+        if x + w > self.size[0] || y + h > self.size[1] {
+            return None;
+        }
+        self.next = [x + w + 1, y, high.max(h + 1)];
+        Some([x, y])
+    }
 }
 
 /// triangles that stay on the card for as long as they are drawn, in the pixels of the view they were made for
@@ -160,10 +190,13 @@ pub struct Sheet {
     pub meshes: Vec<(Arc<Mesh>, [f32; 4])>,
     pub areas: Vec<Arc<Area>>,
     pub covers: Vec<Cover>,
+    pub dots: Vec<Dot>,
     /// what the areas of an item look like, from the first of them on: only for labels that look for a free place
     pub forms: Vec<(usize, Arc<Vec<Drawn>>, Style, View)>,
     /// pixels of the screen for one of the graph's
     pub scale: f64,
+    /// a graph of the 3D calculator: only this is drawn
+    pub solid: Option<crate::solid::Solid>,
     pub paper: [f64; 3],
     /// everything comes out in the opposite colours
     pub inverted: bool,
@@ -202,6 +235,32 @@ impl Sheet {
         self.meshes.push((m, [by[0], by[1], (made.left - now.left) * now.unit, (now.top - made.top) * now.unit_y].map(|x| x as f32)));
         self.parts.push((Paint::Mesh(self.meshes.len() - 1), self.indices.len() as u32));
     }
+    fn dot(&mut self, d: Dot) {
+        self.dots.push(d);
+        let (n, to) = (self.dots.len() as u32, self.indices.len() as u32);
+        match self.parts.last_mut() {
+            Some((Paint::Dots(_, end), t)) if *t == to => *end = n,
+            _ => self.parts.push((Paint::Dots(n - 1, n), to)),
+        }
+    }
+    /// those of some dots that touch a box, as triangles
+    pub fn dots_there(&self, (from, to): (u32, u32), [l, t, r, b]: [f32; 4]) -> Sheet {
+        let mut s = Sheet::default();
+        for d in &self.dots[from as usize..to as usize] {
+            let ([x, y], a) = (d.at, d.r + 1.0);
+            if x + a < l || x - a > r || y + a < t || y - a > b {
+                continue;
+            }
+            if d.round == 1.0 {
+                stroke(&[vec![d.at]], false, true, d.r * 2.0, &mut s, d.color);
+            } else {
+                let n = s.vertices.len() as u32;
+                s.vertices.extend([(-d.r, -d.r), (d.r, -d.r), (d.r, d.r), (-d.r, d.r)].map(|q| plain([x + q.0, y + q.1], d.color)));
+                s.indices.extend([0, 1, 2, 0, 2, 3].map(|k| n + k));
+            }
+        }
+        s
+    }
     fn end(&mut self, paint: Paint) {
         let to = self.indices.len() as u32;
         match self.parts.last_mut() {
@@ -211,7 +270,8 @@ impl Sheet {
         }
     }
     pub fn same(&self, o: &Sheet) -> bool {
-        self.vertices == o.vertices && self.indices == o.indices && self.parts == o.parts && self.meshes.len() == o.meshes.len() && self.meshes.iter().zip(&o.meshes).all(|(a, b)| a.0.id == b.0.id && a.1 == b.1) && self.areas.len() == o.areas.len() && self.areas.iter().zip(&o.areas).all(|(a, b)| a.same(b)) && self.covers == o.covers && self.scale == o.scale && self.paper == o.paper && self.inverted == o.inverted
+        self.vertices == o.vertices && self.indices == o.indices && self.parts == o.parts && self.meshes.len() == o.meshes.len() && self.meshes.iter().zip(&o.meshes).all(|(a, b)| a.0.id == b.0.id && a.1 == b.1) && self.areas.len() == o.areas.len() && self.areas.iter().zip(&o.areas).all(|(a, b)| a.same(b)) && self.covers == o.covers && self.dots == o.dots && self.scale == o.scale && self.paper == o.paper && self.inverted == o.inverted
+            && match (&self.solid, &o.solid) { (None, None) => true, (Some(a), Some(b)) => a.same(b), _ => false }
     }
 }
 
@@ -259,15 +319,23 @@ pub struct Scene {
     pub card: Option<wgpu::Device>,
     /// it draws areas itself
     pub programs: Option<Arc<Programs>>,
-    /// bytes that are left on it for areas of this picture
-    room: u64,
+    /// ... also where the processor's picture is there already and nothing has moved
+    pub card_first: bool,
+    /// bytes that are left on it for areas of this picture, and what is taken of them for what one needs on the way
+    room: [u64; 2],
     /// where the corners of pixels are for areas on the card, the last ones that were worked out
     corners: Option<(Grid, Part, Vec<f32>)>,
     /// milliseconds that went into looking whether the card's numbers are good enough, in this picture
     checked: f64,
+    /// the paper in the last picture, and when it came to be there
+    moved: Option<(View, Instant)>,
+    /// a shape in the box is still coarse (space.rs)
+    coarse: bool,
     /// steps of formulas for areas on the card, of this picture and the last one
     work: [f64; 2],
     pub exported: Vec<([f64; 4], String)>,
+    /// for the 3D calculator
+    cube: Option<crate::cube::Cube>,
 }
 
 /// view, size and look
@@ -338,19 +406,19 @@ impl View {
     /// the place on the graph under a pixel
     pub fn under(&self, x: f64, y: f64) -> [f64; 2] {
         let (x, y) = (self.left + x / self.unit, self.top - y / self.unit_y);
-        [if self.log[0] { 10f64.powf(x) } else { x }, if self.log[1] { 10f64.powf(y) } else { y }]
+        [if self.log[0] { power10(x) } else { x }, if self.log[1] { power10(y) } else { y }]
     }
     /// the pixel of a place, exactly
     pub fn pixel(&self, [x, y]: [f64; 2]) -> [f64; 2] {
-        let on = |v: f64, log: bool| if log { v.log10() } else { v };
+        let on = |v: f64, log: bool| if log { log10(v) } else { v };
         [(on(x, self.log[0]) - self.left) * self.unit, (self.top - on(y, self.log[1])) * self.unit_y]
     }
     pub fn at(&self, mut x: f64, mut y: f64) -> [f32; 2] {
         if self.log[0] {
-            x = x.max(1e-300).log10();
+            x = log10(x.max(1e-300));
         }
         if self.log[1] {
-            y = y.max(1e-300).log10();
+            y = log10(y.max(1e-300));
         }
         // far away is as good as anywhere outside, and stays exact enough
         let far = |v: f64| v.clamp(-1e6, 1e6) as f32;
@@ -391,20 +459,38 @@ fn faint(c: [f32; 4], opacity: f64) -> [f32; 4] {
 
 /// milliseconds in a picture after which no more is looked at of what the card draws well enough, as far as is known
 const CHECKS: f64 = 1.0;
+/// a formula of so many steps is looked at in every picture
+const QUICK: f64 = 100.0;
 impl Scene {
     /// `pictures`: for each item the numbers of its pictures
     pub fn new(g: &Graph, (pictures, sizes): (Vec<[Option<usize>; 3]>, Vec<(u32, u32)>), scale: f64) -> Scene {
-        Scene { pictures, sizes, order: g.order(), words: Words::new(), known: vec![], dark: HashMap::new(), look: Look::of(&g.options), sheet: None, placed: HashMap::new(), fill: FillTessellator::new(), stroke: StrokeTessellator::new(), count: 0, scale, marks: Marks::default(), noted: vec![], exports: false, live: false, card: None, programs: None, room: 0, corners: None, checked: 0.0, work: [0.0; 2], curves: HashMap::new(), exported: vec![] }
+        Scene { coarse: false, pictures, sizes, order: g.order(), words: Words::new(), known: vec![], dark: HashMap::new(), look: Look::of(&g.options), sheet: None, placed: HashMap::new(), fill: FillTessellator::new(), stroke: StrokeTessellator::new(), count: 0, scale, marks: Marks::default(), noted: vec![], exports: false, live: false, card: None, programs: None, card_first: false, room: [0; 2], corners: None, checked: 0.0, moved: None, work: [0.0; 2], curves: HashMap::new(), exported: vec![], cube: None }
     }
 
     /// pictures for a window: they don't wait for curves, and the card draws areas itself
     pub fn for_window(&mut self, gpu: &crate::gpu::Gpu) {
         (self.live, self.card) = (true, Some(gpu.device.clone()));
+        self.card_first = crate::areas::FIRST.load(std::sync::atomic::Ordering::Relaxed);
         self.programs = crate::areas::ON.load(std::sync::atomic::Ordering::Relaxed).then(|| gpu.areas.programs.clone());
     }
     /// the graph has other items: letters that are ready are kept
     pub fn renew(&mut self, g: &Graph, (pictures, sizes): (Vec<[Option<usize>; 3]>, Vec<(u32, u32)>)) {
         (self.pictures, self.sizes, self.order) = (pictures, sizes, g.order());
+    }
+    /// what is in the box of the 3D calculator, and what stands around it
+    fn solid(&mut self, g: &mut Graph) -> crate::solid::Solid {
+        // (while it turns most of a picture's time is for the turning)
+        let s = g.space.as_mut().unwrap();
+        let moves = s.grab.is_some() || s.speed != 0.0;
+        s.left = if moves { 8.0 } else { 13.0 };
+        let (bodies, waits) = if self.live { g.bodies(if moves { 10.0 } else { 30.0 }) } else { ((0..g.items.len()).filter_map(|i| g.body(i)).collect(), false) };
+        let mut out = crate::solid::Solid { bodies, ..Default::default() };
+        self.coarse = waits || g.coarse();
+        let space = g.space.as_ref().unwrap();
+        let [w, h] = [g.size.0.max(1.0), g.size.1.max(1.0)];
+        out.eye = space.look((w, h));
+        self.cube.get_or_insert_with(Default::default).draw(space, (w, h), self.scale, &self.look, &mut out);
+        out
     }
     pub fn draw(&mut self, g: &mut Graph, sheet: &mut Sheet) {
         self.count += 1;
@@ -414,9 +500,10 @@ impl Scene {
         sheet.meshes.clear();
         sheet.areas.clear();
         sheet.covers.clear();
+        sheet.dots.clear();
         sheet.forms.clear();
         sheet.scale = self.scale;
-        self.room = crate::areas::ROOM;
+        self.room = [crate::areas::ROOM[0].max((g.size.0 * g.size.1 * self.scale * self.scale) as u64 * crate::areas::ROOM[1]), 0];
         self.work = [0.0, self.work[0]];
         self.checked = 0.0;
         g.live = self.live;
@@ -426,9 +513,24 @@ impl Scene {
         let paper = self.look.paper;
         sheet.inverted = self.look.inverted;
         sheet.paper = [paper[0] as f64, paper[1] as f64, paper[2] as f64];
+        sheet.solid = None;
+        if g.space.is_some() {
+            sheet.solid = Some(self.solid(g));
+            return;
+        }
         let view = View::new(g, self.scale);
+        if self.moved.as_ref().is_none_or(|m| m.0 != view) {
+            // (the first picture isn't a movement)
+            let before = self.moved.replace((view, Instant::now()));
+            g.moving = self.live && before.is_some();
+        } else if self.moved.as_ref().unwrap().1.elapsed() >= STILL {
+            g.moving = false;
+        }
+        if g.names.geometry {
+            self.order = objects::order(g);
+        }
         let mut paper_done = false;
-        // points that can be moved lie over everything else
+        // points that can be moved lie over everything else, also those of a table
         let mut above = vec![];
         for k in 0..self.order.len() {
             let i = self.order[k];
@@ -447,7 +549,10 @@ impl Scene {
             match &shown.what {
                 What::Nothing => {
                     for (k, p) in g.plots(i).into_iter().enumerate() {
-                        self.plot(g, i, k, &p, &view, sheet);
+                        self.plot(g, i, k, &p, false, &view, sheet);
+                        if p.holds(&g.items[i].json) && above.last() != Some(&i) {
+                            above.push(i);
+                        }
                     }
                 }
                 What::Pictures(places, mask) => {
@@ -462,6 +567,7 @@ impl Scene {
                 What::Polygons(_) if view.log != [false; 2] => {}
                 What::Polygons(all) => self.polygons(g, i, &view, sheet, all),
                 What::Curves(all) => self.curves(g, i, &view, sheet, all),
+                What::Objects(all) => self.objects(g, i, &view, sheet, all),
                 What::Points(all) => {
                     if g.holds(i).is_some() {
                         above.push(i);
@@ -484,6 +590,10 @@ impl Scene {
             let shown = g.shown[i].take().unwrap();
             if let What::Points(all) = &shown.what {
                 self.points(g, i, &view, sheet, all);
+            } else {
+                for (k, p) in g.plots(i).into_iter().enumerate().filter(|p| p.1.holds(&g.items[i].json)).collect::<Vec<_>>() {
+                    self.plot(g, i, k, &p, true, &view, sheet);
+                }
             }
             g.shown[i] = Some(shown);
         }
@@ -542,7 +652,6 @@ impl Scene {
             let c = self.colors(g, i)(0);
             self.disc(on(whole(p)), (4.0 * scale) as f32, sheet, c);
         }
-        let mut inked = None;
         for n in marks.notes {
             let who = match n.of { Of::Point(i, k) => (i, k as u64 | 1 << 40), Of::Grey(_) => (usize::MAX, (n.at[0].to_bits() ^ n.at[1].to_bits().rotate_left(17))), Of::Trace => (usize::MAX - 1, 0) };
             const SIZE: f64 = 17.6;
@@ -554,8 +663,7 @@ impl Scene {
             let boxes: Vec<[f64; 4]> = [0, 1, 4, 5, 6, 7].map(|k| labels::places(w, h, 4.0)[k]).iter().map(|&(dx, dy)| { let (x, y) = ((at[0] + dx - w / 2.0).round(), (at[1] + dy - h / 2.0).round()); [x, y, x + w, y + h] }).collect();
             let place = self.placed.get(&who).filter(|p| p.1 + 1 >= self.count).map(|p| p.0).unwrap_or_else(|| {
                 let known = &self.known;
-                let inked = inked.get_or_insert_with(|| Inked::new(sheet, scale, g.size, |i| match known[i].0 { Known::Nothing => None, Known::Text(_) => Some(self.dark[&i]), _ => Some(1.0) }));
-                inked.emptiest(&boxes)
+                Inked::around(sheet, scale, g.size, &boxes, |i| match known[i].0 { Known::Nothing => None, Known::Text(_) => Some(self.dark[&i]), _ => Some(1.0) }).emptiest(&boxes)
             });
             self.placed.insert(who, (place, self.count));
             let b = boxes[place];
@@ -682,18 +790,39 @@ impl Scene {
         if own.indices.is_empty() {
             return;
         }
-        // not another picture whenever it grows by a pixel
-        let size = [right - left, bottom - top].map(|s| (s as u32).next_multiple_of(256));
+        let size = [v.width, v.height].map(|s| (s.ceil() as u32).next_multiple_of(256));
+        let (w, h) = ((right - left) as u32, (bottom - top) as u32);
+        let place = sheet.covers.last_mut().and_then(|c| c.place(w, h));
+        let at = place.unwrap_or_else(|| {
+            sheet.covers.push(Cover { size, ..Default::default() });
+            sheet.covers.last_mut().unwrap().place(w, h).unwrap_or_default()
+        });
+        let c = sheet.covers.last_mut().unwrap();
+        let (dx, dy, first) = (at[0] as f32 - left, at[1] as f32 - top, c.vertices.len() as u32);
+        c.vertices.extend(own.vertices.iter().map(|v| Vertex { at: [v.at[0] + dx, v.at[1] + dy], ..*v }));
+        c.indices.extend(own.indices.iter().map(|i| i + first));
+        let inside = (0..2).all(|k| low[k] - more >= 0.0 && high[k] + more <= [v.width, v.height][k] as f32);
+        let (to, cut) = (c.indices.len() as u32, (!inside).then_some([at[0], at[1], w, h]));
+        match c.cuts.last_mut() {
+            Some(l) if l.1.is_none() && cut.is_none() => l.0 = to,
+            _ => c.cuts.push((to, cut)),
+        }
         let from = sheet.vertices.len() as u32;
         for (x, y) in [(left, top), (right, top), (right, bottom), (left, bottom)] {
-            sheet.vertices.push(Vertex { at: [x, y], uv: [(x - left) / size[0] as f32, (y - top) / size[1] as f32], size: [0.0; 3], color });
+            sheet.vertices.push(Vertex { at: [x, y], uv: [(x + dx) / size[0] as f32, (y + dy) / size[1] as f32], size: [0.0; 3], color });
         }
         sheet.indices.extend([0, 1, 2, 0, 2, 3].map(|k| from + k));
-        sheet.covers.push(Cover { vertices: own.vertices, indices: own.indices, corner: [left, top], size });
         sheet.end(Paint::Cover(sheet.covers.len() - 1));
     }
     /// a line that ends round, solid or not
     fn drawn(&mut self, pieces: &[Vec<[f32; 2]>], v: &View, width: f32, sheet: &mut Sheet, color: [f32; 4]) {
+        // a straight line needs its two ends only, however many places of it were asked for
+        let few: Vec<Vec<[f32; 2]>>;
+        let mut pieces = pieces;
+        if pieces.iter().any(|p| p.len() > 2) {
+            few = pieces.iter().map(|p| { let mut p = p.clone(); fewer(&mut p, 0.02); p }).collect();
+            pieces = &few;
+        }
         if color[3] < 0.999 && pieces.iter().map(|p| p.len()).max() > Some(2) {
             self.see_through(pieces, v, width, sheet, color);
         } else {
@@ -764,7 +893,7 @@ impl Scene {
     fn points(&mut self, g: &mut Graph, i: usize, v: &View, sheet: &mut Sheet, all: &[(u32, [f64; 2])]) {
         let color = self.colors(g, i);
         let e = &g.items[i].json;
-        let (dots, lines, how, style) = (e["points"] != false, e["lines"] == true, Dash::of(e), e["pointStyle"].as_str().unwrap_or("POINT").to_string());
+        let (dots, lines, how, style) = (e["points"] != false, e["lines"] == true, Dash::of(e), crate::menus::point_style(e).to_string());
         if lines {
             // through the points in order; one that isn't there breaks the line
             let mut pieces: Vec<Vec<[f32; 2]>> = vec![];
@@ -797,7 +926,9 @@ impl Scene {
         for (k, p) in all {
             let k = *k as usize;
             let (r, c) = ((size.at(k) * self.look.dots() * self.scale / 2.0) as f32, faint(color(k), opacity.at(k)));
-            if !(r > 0.0) {
+            // (three times as large in the hand, and a little more)
+            let ([x, y], far) = (v.at(p[0], p[1]), r * 4.5 + 2.0);
+            if !(r > 0.0) || x < -far || y < -far || x > v.width as f32 + far || y > v.height as f32 + far {
                 continue;
             }
             if holds {
@@ -811,8 +942,9 @@ impl Scene {
         }
     }
 
-    /// tables, histograms, dot plots, box plots, distributions; `k`: which of the item's
-    fn plot(&mut self, g: &mut Graph, i: usize, k: usize, plot: &Plot, v: &View, sheet: &mut Sheet) {
+    /// tables, histograms, dot plots, box plots, distributions; `k`: which of the item's; `above`: only the points of
+    /// a table that can be moved, which lie over everything (their lines don't)
+    fn plot(&mut self, g: &mut Graph, i: usize, k: usize, plot: &Plot, above: bool, v: &View, sheet: &mut Sheet) {
         let wide = self.look.wide() * self.scale;
         let line = (2.5 * wide) as f32;
         let one = |m: &Many, or: f64| Some(m.at(k)).filter(|v| !v.is_nan()).unwrap_or(or);
@@ -828,7 +960,8 @@ impl Scene {
                 let part = |name: &str, or: f64| e[name].as_f64().or_else(|| e[name].as_str().and_then(|t| t.trim().parse().ok())).unwrap_or(or);
                 let color = e["color"].as_str().and_then(|c| self.look.palette(c)).unwrap_or(self.look.ink);
                 let there: Vec<(u32, [f64; 2])> = points.iter().enumerate().filter(|(_, p)| p[0].is_finite() && p[1].is_finite()).map(|(k, p)| (k as u32, *p)).collect();
-                if e["lines"] == true {
+                let holds = plot.holds(&g.items[i].json);
+                if e["lines"] == true && !above {
                     let pieces: Vec<Vec<[f32; 2]>> = there.chunk_by(|a, b| a.0 + 1 == b.0).map(|l| l.iter().map(|(_, p)| v.at(p[0], p[1])).collect()).collect();
                     let (w, c) = (part("lineWidth", 2.5) * wide, faint(color, part("lineOpacity", 1.0)));
                     match Dash::of(&e) {
@@ -836,10 +969,9 @@ impl Scene {
                         how => self.dashed(pieces, how, w, Shape::Path, v, sheet, c),
                     }
                 }
-                if e["points"] != false {
+                if e["points"] != false && holds == above {
                     let number = |v: f64| Many(Val::Num(crate::num::float(v)));
-                    let holds = matches!(e["dragMode"].as_str(), Some("X" | "Y" | "XY"));
-                    self.spots(&there, holds, e["pointStyle"].as_str().unwrap_or("POINT"), (None, 0.0), move |_| color, number(part("pointSize", 8.0)), number(part("pointOpacity", 1.0)), v, sheet);
+                    self.spots(&there, holds, crate::menus::point_style(&e), (None, 0.0), move |_| color, number(part("pointSize", 8.0)), number(part("pointOpacity", 1.0)), v, sheet);
                 }
             }
             Plot::Bars(bars) => {
@@ -861,7 +993,7 @@ impl Scene {
             }
             Plot::Dots(middles) => {
                 let middles: Vec<[f64; 2]> = middles.iter().map(|p| flat(*p)).collect();
-                let (size, opacity, style) = (self.number(g, i, "pointSize", 14.0), self.number(g, i, "pointOpacity", 1.0), g.items[i].json["pointStyle"].as_str().unwrap_or("POINT").to_string());
+                let (size, opacity, style) = (self.number(g, i, "pointSize", 14.0), self.number(g, i, "pointOpacity", 1.0), crate::menus::point_style(&g.items[i].json).to_string());
                 // no wider than a bin
                 let mut at: Vec<f64> = middles.iter().map(|p| p[0]).collect();
                 at.sort_by(f64::total_cmp);
@@ -934,27 +1066,36 @@ impl Scene {
         let id = g.items[i].id.clone();
         let mut item = self.curves.remove(&id).unwrap_or_default();
         item.seen = self.count;
+        item.belongs(g, i);
+        let start = Instant::now();
         let on_card = self.on_card(g, i, view, sheet, &mut item);
+        // what went into finding out how to do it is missing for doing it: that keeps for the next picture
+        *left -= start.elapsed().as_secs_f64() * 1e3;
         if let Some((areas, wrong)) = on_card.as_ref().filter(|(_, wrong)| wrong[1] <= shade::MOST_OFF) {
             // not quite right: until the processor's picture of this view is whole
             let rough = wrong[0] > shade::MOST_WRONG;
             let many = areas.len();
-            let look = if rough { self.style(g, i, many, false) } else { None };
-            if !(rough && item.is_whole(g, view, &look)) {
+            let look = if rough || !item.card.as_ref().is_some_and(|c| c.draws) { self.style(g, i, many, false) } else { None };
+            if !(rough && item.is_whole(g, view, &look) || !self.card_first && item.stays(g, view, &look, areas.iter().any(|a| a.program.fine))) {
+                let look = look.filter(|_| rough);
                 self.areas(g, i, view, sheet, areas);
                 item.on_card(g, i, *view, areas.clone(), left, rough, &self.card, look);
                 self.curves.insert(id, item);
                 return true;
             }
         }
+        let drew = item.card.as_mut().is_some_and(|c| std::mem::take(&mut c.draws));
         let m = item.picture(g, i, *view, left, &self.card, |g, many| self.style(g, i, many, false));
+        if let Some(p) = self.programs.as_ref().filter(|_| item.takes_long() && item.card.as_ref().is_some_and(|c| c.waits)) {
+            p.hurry.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         if let (None, Some((areas, _)), true) = (&m, &on_card, g.busy.contains(&i)) {
             // the card's numbers aren't good enough anymore: only until there is something better
             self.areas(g, i, view, sheet, areas);
+            if let Some(c) = &mut item.card { c.draws = drew }
             self.curves.insert(id, item);
             return true;
         }
-        if let Some(c) = &mut item.card { c.draws = false }
         self.curves.insert(id, item);
         match m {
             Some((m, made)) => sheet.mesh(m, &made, view),
@@ -977,7 +1118,17 @@ impl Scene {
         let programs = self.programs.clone()?;
         let mut card = item.card.take().unwrap_or_default();
         (card.waits, card.unsure) = (false, false);
-        let out = self.card_areas(g, i, view, sheet, &mut card, &programs);
+        let room = self.room;
+        let mut out = self.card_areas(g, i, view, sheet, &mut card, &programs);
+        if self.room[0] == 0 {
+            // (`card_areas` says it that way)
+            self.room = room;
+            if card.wide {
+                (card.tight, card.part) = (Some((g.size, self.scale)), None);
+                out = self.card_areas(g, i, view, sheet, &mut card, &programs);
+                if self.room[0] == 0 { self.room = room }
+            }
+        }
         item.card = Some(card);
         out
     }
@@ -985,7 +1136,10 @@ impl Scene {
         if self.marks.over.is_some_and(|o| o.0 == i) || programs.ready() == Some(false) {
             return None;
         }
-        let made = g.steps(i, card.steps.as_ref())?;
+        let start = Instant::now();
+        let made = g.steps(i, card.steps.as_ref());
+        self.checked += start.elapsed().as_secs_f64() * 1e3;
+        let made = made?;
         let (steps, many) = (made.maker.clone(), made.many);
         if many > crate::areas::MOST {
             return None;
@@ -998,13 +1152,20 @@ impl Scene {
             let p = steps.plan(k);
             if !own.iter().any(|o| o.0.flat.alike(&p.flat)) {
                 let known = card.programs.iter().find(|o| o.0.flat.alike(&p.flat)).map(|o| o.1.clone());
-                own.push((p.clone(), known.unwrap_or_else(|| shade::source(&p.flat).map(|s| programs.of(s)))));
+                own.push((p.clone(), known.unwrap_or_else(|| shade::source(&p.flat).map(|s| programs.of(s, &p.flat)))));
             }
         }
         card.programs = own;
         let program = |k: usize| card.programs.iter().find(|o| o.0.flat.alike(&steps.plan(k).flat)).and_then(|o| o.1.clone());
         for k in 0..many {
-            match program(k)?.ready() { Some(true) => {} Some(false) => return None, None => card.waits = true }
+            let p = program(k)?;
+            match p.ready() {
+                Some(true) => card.waits |= p.is_read() && !programs.reads(),
+                Some(false) => return None,
+                // until it is there another one reads the formula
+                None if p.is_read() && programs.reads() && !self.card_first => {}
+                None => card.waits = true,
+            }
         }
         card.waits |= programs.ready().is_none();
         if card.waits {
@@ -1013,28 +1174,50 @@ impl Scene {
         }
         let unit = [view.unit / self.scale, view.unit_y / self.scale];
         let under = view.under(0.0, 0.0);
+        let whole = |op: &crate::flat::Op| matches!(op, crate::flat::Op::Bin(crate::code::Bin::Gcd | crate::code::Bin::Lcm, ..));
+        let shaken = unit.iter().all(|u| *u < 1.0) && !card.programs.is_empty() && steps.plan(0).flat.ops.iter().any(whole);
         let moved = card.at.is_some_and(|a| a.0 != *view);
         if moved || card.at.is_none() {
             card.at = Some((*view, Instant::now()));
         }
         // while the paper is dragged more than can be seen is worked out, and only moved then
-        card.loose = (moved || card.loose) && card.at.unwrap().1.elapsed() < STILL;
+        // (what the card can do in one picture is worked out as it is, every time: then nothing is left to be put right when it stops)
+        let light = self.work[1] * if card.wide { 0.8 } else { 1.25 } < programs.budget();
+        let tight = card.tight == Some((g.size, self.scale));
+        card.loose = (moved || card.loose) && !light && !tight && card.at.unwrap().1.elapsed() < STILL;
         let heavy = card.grid != Grid::default() && self.work[1] > programs.budget();
         let away = card.grid.away(under, unit, view.log).unwrap_or_else(|| {
-            card.grid = Grid { from: under, unit, log: view.log };
+            card.grid = Grid { from: under, unit, log: view.log, shaken };
             // what takes the card more than one picture is moved until it is done: then more than can be seen has to be there
-            (card.part, card.loose) = (None, heavy);
+            (card.part, card.loose, card.heads) = (None, heavy && !tight, ([0.0; 2], [0.0; 2]));
             [0.0; 2]
         });
+        if moved {
+            let (last, to) = card.heads;
+            card.heads = (away, [0, 1].map(|k| to[k] * 0.7 + (away[k] - last[k]) * 0.3));
+        }
         let part = match card.part {
-            Some(p) if card.loose && p.holds(away, g.size) => p,
-            _ => { card.sights.clear(); Part::new(away, g.size, if card.loose { MORE as i32 } else { 0 }) }
+            // (it stays when the paper stops: made anew its dashes would begin elsewhere)
+            // (while it moves a new one is begun before the edge of this one comes into sight)
+            Some(p) if card.wide && p.holds(away, g.size, if card.loose { card.more / 2.0 } else { 0.0 }) => p,
+            _ => {
+                card.sights.clear();
+                card.wide = card.loose;
+                // it is needed a few pictures later: more of it lies where the paper is going
+                let to = card.heads.1;
+                let fast = to[0].abs().max(to[1].abs());
+                // (and more on all sides of what takes long; after a zoom that is only more to wait for)
+                card.more = if self.work[1] < programs.budget() * 4.0 { MORE } else if fast > 1.0 { MORE * if programs.slow() { 1.0 } else { 1.75 } } else { MORE * 0.25 };
+                let ahead = if card.loose && fast > 1.0 { to.map(|t| (t / fast * card.more * 0.45).round()) } else { [0.0; 2] };
+                Part::new([away[0] + ahead[0], away[1] + ahead[1]], g.size, if card.loose { card.more as i32 } else { 0 })
+            }
         };
         card.part = Some(part);
         if part.cells.iter().any(|&c| c as f64 * self.scale.max(1.0) > programs.widest() as f64) {
             return None;
         }
         let (mut areas, mut numbers): (Vec<Arc<Area>>, Vec<Numbers>) = (vec![], vec![]);
+        let moving = card.at.unwrap().1.elapsed() < STILL;
         for k in 0..many {
             let (fill, line, wide) = style.each[k];
             let d = Drawn { open: matches!(how, crate::parse::Cmp::Lt | crate::parse::Cmp::Gt), ..Drawn::default() };
@@ -1046,9 +1229,10 @@ impl Scene {
             }
             let beyond = [if wide > 3.0 { wide } else { 0.0 }, width + 3.0];
             let seen = [away[0] - beyond[0], away[1] - beyond[1], away[0] + g.size.0 + beyond[0], away[1] + g.size.1 + beyond[1]];
-            let more = if card.loose { MORE } else { 0.0 };
+            let more = if card.wide { card.more } else { 0.0 };
             if card.sights.len() <= k {
-                card.sights.push([seen[0] - more, seen[1] - more, seen[2] + more, seen[3] + more]);
+                let ahead = [0, 1].map(|k| if card.wide { (part.from[k] + crate::areas::AROUND) as f64 + card.more - (away[k] + 1e-6).floor() } else { 0.0 });
+                card.sights.push([seen[0] + ahead[0] - more, seen[1] + ahead[1] - more, seen[2] + ahead[0] + more, seen[3] + ahead[1] + more]);
             }
             let looks = Looks {
                 fill: if how != crate::parse::Cmp::Eq && fill[3] > 0.0 { fill } else { [0.0; 4] },
@@ -1059,54 +1243,129 @@ impl Scene {
             };
             let mut id = std::hash::DefaultHasher::new();
             (&g.items[i].id, k).hash(&mut id);
-            let plan = steps.plan(k);
+            let (plan, own) = (steps.plan(k), program(k)?);
             if !numbers.last().is_some_and(|n| n.are_of(plan, &card.grid, part)) {
-                numbers.push(card.numbers.iter().find(|n| n.are_of(plan, &card.grid, part)).cloned().unwrap_or_else(|| Numbers::new(plan, &card.grid, part, &mut self.corners)));
+                numbers.push(card.numbers.iter().find(|n| n.are_of(plan, &card.grid, part)).cloned().unwrap_or_else(|| Numbers::new(plan, &card.grid, part, &mut self.corners, card.numbers.iter().filter(|_| moving).find_map(|n| n.work_like(plan, &card.grid)), &own)));
             }
-            let a = Area::new(id.finish(), program(k)?, numbers.last().unwrap(), k, matches!(how, crate::parse::Cmp::Lt | crate::parse::Cmp::Le), away, looks);
+            // too long to be read: it waits for its program
+            if own.ready() != Some(true) && numbers.last().unwrap().work > crate::reader::LONG {
+                (card.numbers, card.steps, card.waits) = (numbers, Some(made), true);
+                return None;
+            }
+            let a = Area::new(id.finish(), own, numbers.last().unwrap(), (k, many), matches!(how, crate::parse::Cmp::Lt | crate::parse::Cmp::Le), away, looks);
             self.work[0] += a.cost(self.scale);
             // those that lie on each other are one picture
             if areas.is_empty() && !matches!(sheet.parts.last(), Some((Paint::Area(_), _))) {
-                self.room = self.room.checked_sub(a.room(self.scale))?;
+                let [own, way] = a.room(self.scale);
+                let way = way.max(self.room[1]);
+                let Some(left) = (self.room[0] + self.room[1]).checked_sub(own + way) else {
+                    self.room[0] = 0;
+                    return None;
+                };
+                self.room = [left, way];
             }
             areas.push(Arc::new(a));
         }
+        let numbers_work = numbers.iter().map(|n| n.work).fold(0.0, f64::max);
         card.numbers = numbers;
         let size = g.size;
-        let here = Grid { from: under, unit, log: view.log };
+        let here = Grid { from: under, unit, log: view.log, shaken };
         let below = (how != crate::parse::Cmp::Eq).then_some(matches!(how, crate::parse::Cmp::Lt | crate::parse::Cmp::Le));
         // as long as the paper moves, what was found out near here will do
         let moves = card.at.unwrap().1.elapsed() < STILL;
-        let near = |v: &View| {
+        // (what takes long to find out will do anywhere, and what takes next to nothing is found out each time: when the paper stops nothing changes then)
+        let light = numbers_work * many as f64 <= QUICK;
+        let near = |v: &View, heavy: bool| {
             let by = v.unit / view.unit;
-            moves && v.log == view.log && (0.67..1.5).contains(&by) && ((v.left - view.left) * view.unit).abs() < view.width / 2.0 && ((v.top - view.top) * view.unit_y).abs() < view.height / 2.0
+            moves && !light && v.log == view.log && (heavy || (0.67..1.5).contains(&by) && ((v.left - view.left) * view.unit).abs() < view.width / 2.0 && ((v.top - view.top) * view.unit_y).abs() < view.height / 2.0)
         };
         // Many of them at the same time would be felt: some of them keep for a few pictures what is known of them.
         let start = Instant::now();
         let unsure = std::sync::atomic::AtomicBool::new(false);
         let late = || { let late = self.checked + start.elapsed().as_secs_f64() * 1e3 > CHECKS; if late { unsure.store(true, std::sync::atomic::Ordering::Relaxed) } late };
+        // elements that differ only in what they add are looked at once
+        let one = std::sync::OnceLock::new();
+        let look = |k: usize| {
+            let p = steps.plan(k);
+            let l = (many > 2 && Arc::ptr_eq(p, steps.plan(0))).then(|| one.get_or_init(|| shade::Look::new(p, &here, [size.0, size.1])).as_ref()).flatten();
+            l.map_or_else(|| shade::wrong(p, k, below, &here, [size.0, size.1], false), |l| l.wrong(k, below))
+        };
         let wrong = crate::crew::all(many, |k| match card.wrong.get(k) {
-            Some((p, v, w)) if Arc::ptr_eq(p, steps.plan(k)) && (v == view || near(v) || late()) => (*v, *w),
-            _ => (*view, shade::wrong(steps.plan(k), k, below, &here, [size.0, size.1])),
+            Some((p, v, w)) if Arc::ptr_eq(p, steps.plan(k)) && (v == view || near(v, numbers_work > crate::curves::HEAVY) || late()) => (*v, *w),
+            _ => (*view, look(k)),
         });
         card.unsure = unsure.into_inner();
         self.checked += start.elapsed().as_secs_f64() * 1e3;
         card.wrong = wrong.iter().enumerate().map(|(k, (v, w))| (steps.plan(k).clone(), *v, *w)).collect();
+        let most = |all: &[(View, [f64; 2])]| all.iter().fold([0.0f64; 2], |a, (_, w)| [a[0].max(w[0]), a[1].max(w[1])]);
+        let much = most(&wrong);
+        // (at the edge it stays with the numbers it has: with others the dashes begin elsewhere)
+        let enough = much[0] <= shade::MOST_WRONG * if card.fine_numbers.is_empty() { 1.0 } else { 0.25 };
+        if enough { card.fine_numbers.clear() }
+        if enough && !shade::soon(&here, [size.0, size.1]) {
+            card.steps = Some(made);
+            return Some((areas, much));
+        }
+        // 24 bits aren't enough here: numbers of two parts, as soon as there is a program for them and if that is any better
+        let mut fine: Vec<(Arc<Plan>, Option<Arc<Program>>)> = vec![];
+        for (p, _) in &card.programs {
+            let known = card.fine.iter().find(|o| o.0.flat.alike(&p.flat)).map(|o| o.1.clone());
+            fine.push((p.clone(), known.unwrap_or_else(|| crate::twofold::source(&p.flat).map(|s| programs.of(s, &p.flat)))));
+        }
+        card.fine = fine;
+        if enough {
+            card.steps = Some(made);
+            return Some((areas, much));
+        }
+        let program = |k: usize| card.fine.iter().find(|o| o.0.flat.alike(&steps.plan(k).flat)).and_then(|o| o.1.clone());
+        // (asked once: a program may be there a moment later)
+        let reads: Vec<bool> = (0..many).map(|k| program(k).is_some_and(|p| programs.reads_twofold(&p, numbers_work))).collect();
+        let ready = (0..many).map(|k| program(k).map_or(Some(false), |p| if reads[k] { Some(true) } else { programs.own_twofold(&p) })).fold(Some(true), |all, r| if all == Some(false) || r == Some(false) { Some(false) } else { all.and(r) });
+        if ready != Some(true) {
+            card.unsure |= ready.is_none();
+            card.steps = Some(made);
+            return Some((areas, much));
+        }
+        let start = Instant::now();
+        let better = crate::crew::all(many, |k| match card.fine_wrong.get(k) {
+            Some((p, v, w)) if Arc::ptr_eq(p, steps.plan(k)) && (v == view || near(v, numbers_work > crate::curves::HEAVY)) => (*v, *w),
+            _ => (*view, shade::wrong(steps.plan(k), k, below, &here, [size.0, size.1], true)),
+        });
+        self.checked += start.elapsed().as_secs_f64() * 1e3;
+        card.fine_wrong = better.iter().enumerate().map(|(k, (v, w))| (steps.plan(k).clone(), *v, *w)).collect();
+        let rest = most(&better);
         card.steps = Some(made);
-        Some((areas, wrong.iter().fold([0.0; 2], |a, (_, w)| [a[0].max(w[0]), a[1].max(w[1])])))
+        if rest[0] >= much[0] {
+            return Some((areas, much));
+        }
+        let mut numbers: Vec<(Numbers, Numbers)> = vec![];
+        for (k, a) in areas.iter_mut().enumerate() {
+            let of = card.numbers.iter().find(|n| n.are_of(steps.plan(k), &card.grid, part))?;
+            if !numbers.last().is_some_and(|n| n.0.same(of)) {
+                numbers.push(card.fine_numbers.iter().find(|n| n.0.same(of)).cloned().unwrap_or_else(|| (of.clone(), of.twofold())));
+            }
+            let own = program(k)?;
+            let read = reads[k];
+            let new = a.with(own, &numbers.last().unwrap().1, many, read);
+            self.work[0] += new.cost(self.scale) - a.cost(self.scale);
+            *a = Arc::new(new);
+        }
+        card.fine_numbers = numbers;
+        Some((areas, rest))
     }
     /// a picture of something that is still being worked out
     pub fn behind(&self) -> bool {
-        self.curves.values().any(|c| c.behind() || c.card.as_ref().is_some_and(|c| c.unsure))
+        self.coarse || self.curves.values().any(|c| c.behind() || c.card.as_ref().is_some_and(|c| c.unsure))
     }
     /// milliseconds until a curve has to be looked at again, if any
     pub fn due(&self) -> Option<f64> {
+        if self.coarse { return Some(1.0) }
         self.curves.values().filter_map(|c| if c.busy() || c.card.as_ref().is_some_and(|c| c.waits || c.unsure) { Some(1.0) } else { c.rough().map(|d| d.as_secs_f64() * 1e3) }).min_by(f64::total_cmp)
     }
     /// something that was worked out beside the pictures is there, or has to be begun
     pub fn arrived(&mut self) -> bool {
         // all of them are asked
-        self.curves.values_mut().fold(false, |any, c| c.arrived() | c.card.as_ref().is_some_and(|c| c.waits || c.unsure) | c.rough().is_some_and(|d| d.is_zero()) | any)
+        self.curves.values_mut().fold(false, |any, c| c.arrived() | c.card.as_ref().is_some_and(|c| c.waits || c.unsure) | c.rough().is_some_and(|d| d.is_zero()) | any) | self.coarse
     }
 
     fn curves(&mut self, g: &mut Graph, i: usize, v: &View, sheet: &mut Sheet, all: &[Drawn]) {
@@ -1156,7 +1415,11 @@ impl Scene {
     }
 
     fn disc(&mut self, at: [f32; 2], r: f32, sheet: &mut Sheet, c: [f32; 4]) {
-        self.stroke(&[vec![at]], false, true, r * 2.0, sheet, c);
+        if r > 0.0 && c[3] > 0.0 && at[0].is_finite() && at[1].is_finite() {
+            // thinner than a pixel is fainter instead
+            let (r, color) = if r < 0.5 { (0.5, c.map(|c| c * r * 2.0)) } else { (r, c) };
+            sheet.dot(Dot { at, r, round: 1.0, color });
+        }
     }
     fn dot(&mut self, style: &str, [x, y]: [f32; 2], r: f32, sheet: &mut Sheet, c: [f32; 4]) {
         let around = |r: f32| -> Vec<[f32; 2]> {
@@ -1170,7 +1433,7 @@ impl Scene {
                 self.disc([x, y], r / 2.0, sheet, [p[0] * c[3], p[1] * c[3], p[2] * c[3], c[3]]);
                 self.stroke(&[around(r * 0.75)], true, false, r / 2.0, sheet, c);
             }
-            "SQUARE" => self.shape(&turn(&[(-1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (1.0, -1.0)]), sheet, c),
+            "SQUARE" => if r > 0.0 && c[3] > 0.0 { sheet.dot(Dot { at: [x, y], r, round: 0.0, color: c }) },
             "DIAMOND" => self.shape(&turn(&[(0.0, -1.2), (-1.2, 0.0), (0.0, 1.2), (1.2, 0.0)]), sheet, c),
             "TRIANGLE" => self.shape(&turn(&[(0.0, -1.4), (-1.2124356, 0.7), (1.2124356, 0.7)]), sheet, c),
             "CROSS" | "PLUS" => {
@@ -1278,6 +1541,10 @@ impl Scene {
         let scale = self.scale;
         let mut todo = vec![];
         for i in 0..g.items.len() {
+            if matches!(g.shown[i].as_ref().map(|s| &s.what), Some(What::Objects(_))) {
+                todo.extend(self.object_labels(g, i, v));
+                continue;
+            }
             let e = &g.items[i].json;
             if e["showLabel"] != true || g.items[i].kind == Kind::Image {
                 continue;
@@ -1340,7 +1607,8 @@ impl Scene {
         let mut inked = None;
         if chosen.contains(&None) {
             let known = &self.known;
-            let mut all = Inked::new(sheet, scale, g.size, |i| match known[i].0 { Known::Text(_) => Some(self.dark[&i]), Known::Label(_) => Some(1.0), _ => None });
+            let boxes: Vec<_> = todo.iter().zip(&chosen).filter(|(_, c)| c.is_none()).flat_map(|(l, _)| l.some.iter().map(|&p| l.covers(p))).collect();
+            let mut all = Inked::around(sheet, scale, g.size, &boxes, |i| match known[i].0 { Known::Text(_) => Some(self.dark[&i]), Known::Label(_) => Some(1.0), _ => None });
             todo.iter().zip(&chosen).filter_map(|(l, c)| Some(l.covers(l.some[(*c)?]))).for_each(|b| all.cover(b));
             inked = Some(all);
         }
@@ -1383,7 +1651,7 @@ impl Scene {
             let i = match self.known.iter().position(|k| matches!(&k.0, Known::Label(k) if *k == t)) {
                 Some(i) => i,
                 None => {
-                    let Some((p, corner)) = labels::picture(&t, scale) else { continue };
+                    let Some((p, corner)) = self.words.label(&t, scale) else { continue };
                     self.keep(sheet, Known::Label(t), p, corner)
                 }
             };
@@ -1753,11 +2021,33 @@ mod tests {
             scene.draw(&mut g, &mut sheet);
             assert_eq!(sheet.covers.len(), covers, "{width}");
             let c = sheet.covers.first();
-            assert!(c.is_none_or(|c| c.vertices.iter().all(|v| v.color == [1.0; 4]) && c.size == [256; 2]), "{width}");
+            assert!(c.is_none_or(|c| c.vertices.iter().all(|v| v.color == [1.0; 4]) && c.cuts.len() == 1), "{width}");
             let mut again = Sheet::default();
             scene.draw(&mut g, &mut again);
             assert!(sheet.same(&again), "{width}");
         }
+    }
+    /// hundreds of them share one picture and are laid on the graph together; those that reach over the edge are cut there
+    #[test]
+    fn see_through_lines_share_a_picture() {
+        let list = json!([{ "type": "expression", "id": "1", "latex": "(a+t/2,b+t^2/9)\\operatorname{for}a=[-9...9],b=[-5...4]", "color": "#c74440", "lineOpacity": "0.9" }]);
+        let mut g = Graph::load(&json!({ "expressions": { "list": list }, "graph": { "viewport": { "xmin": -10, "xmax": 10, "ymin": -5, "ymax": 5 } } }), (1000.0, 500.0)).unwrap();
+        let (mut scene, mut sheet) = (Scene::new(&g, (vec![[None; 3]; 1], vec![]), 1.0), Sheet::default());
+        scene.draw(&mut g, &mut sheet);
+        assert_eq!(sheet.covers.len(), 1);
+        assert_eq!(sheet.parts.iter().filter(|p| matches!(p.0, Paint::Cover(_))).count(), 1);
+        let c = &sheet.covers[0];
+        assert!(c.cuts.iter().any(|c| c.1.is_some()) && c.cuts.iter().any(|c| c.1.is_none()));
+        // no two in one place
+        let mut full = Cover { size: [256, 256], ..Default::default() };
+        let mut seen: Vec<[u32; 4]> = vec![];
+        for k in 0.. {
+            let (w, h) = (20 + k * 7 % 90, 10 + k * 13 % 60);
+            let Some([x, y]) = full.place(w, h) else { break };
+            assert!(x + w <= 256 && y + h <= 256 && seen.iter().all(|s| x >= s[0] + s[2] || s[0] >= x + w || y >= s[1] + s[3] || s[1] >= y + h), "{k}");
+            seen.push([x, y, w, h]);
+        }
+        assert!(seen.len() > 10);
     }
     /// the grid switched off and on, a step, a label: the paper is another one though nobody moved it
     #[test]
@@ -1773,6 +2063,62 @@ mod tests {
             Scene::new(&g, (vec![], vec![]), 1.0).draw(&mut g, &mut fresh);
             assert_eq!(now.vertices.len(), fresh.vertices.len(), "{name}");
             before = now;
+        }
+    }
+    /// a page has no other threads: what is worked out in parts is the same as at once
+    #[test]
+    fn in_parts_it_is_the_same() {
+        for latex in ["\\sin(xy)<\\cos(x)", "y=\\sin(9x)+[1,2]", "x^3-y^2=[1,2]", "y>\\int_{0}^{x}\\sin(t^2)dt", "\\sum_{n=1}^{400}\\frac{\\sin(nx)}{n}>y+x"] {
+            let load = || { let mut g = Graph::load(&json!({ "expressions": { "list": [{ "type": "expression", "id": "1", "latex": latex }] }, "graph": { "viewport": {} } }), (300.0, 200.0)).unwrap(); g.live = true; g.show(0); g.tasks.remove(&0).unwrap() };
+            let (mut parts, mut whole, mut n) = (load(), load(), 0);
+            whole.go(None);
+            // the time is always over
+            while !parts.go(Some(Instant::now())) { n += 1; assert!(n < 1_000_000) }
+            assert!(n > 3, "{latex}: {n}");
+            let (a, b) = (parts.done().0, whole.done().0);
+            assert_eq!(a.len(), b.len());
+            for (a, b) in a.iter().zip(b.iter()) {
+                // (an integral goes on from the places that were asked for before: the last digits hang on which they were)
+                let near = |p: &[Vec<[f64; 2]>], q: &[Vec<[f64; 2]>]| p.len() == q.len() && p.iter().zip(q).all(|(p, q)| p.len() == q.len() && p.iter().zip(q).all(|(p, q)| p[0] == q[0] && (p[1] - q[1]).abs() < 1e-6));
+                assert!((a.lines == b.lines || latex.contains("int") && near(&a.lines, &b.lines)) && a.area.len() == b.area.len() && !(b.lines.is_empty() && b.area.is_empty()), "{latex}");
+            }
+        }
+    }
+    /// What only the evaluator can do is asked for a few milliseconds in every picture, and looks the same in the end
+    #[test]
+    fn the_evaluator_never_holds_a_picture() {
+        let size = (300.0, 200.0);
+        for (latex, plane) in [("\\operatorname{unique}([x,y,1])[1]\\sin(y)>x-2", true), ("y=\\operatorname{tdist}(2.5).\\operatorname{cdf}(x)\\cdot3", false), ("y=\\operatorname{tdist}([2.5,a]).\\operatorname{cdf}(x)\\cdot3", false)] {
+            let load = || Graph::load(&json!({ "expressions": { "list": [{ "type": "expression", "id": "1", "latex": latex, "color": "#c74440" }, { "type": "expression", "id": "2", "latex": "a=1.5" }] }, "graph": { "viewport": {} } }), size).unwrap();
+            let (mut g, mut at_once) = (load(), load());
+            let (mut scene, mut sheet, mut right) = (Scene::new(&g, (vec![[None; 3]; 2], vec![]), 1.0), Sheet::default(), Sheet::default());
+            scene.live = true;
+            let mut slices = 0;
+            let mut finish = |scene: &mut Scene, g: &mut Graph, sheet: &mut Sheet| loop {
+                scene.draw(g, sheet);
+                if !scene.curves.values().any(|c| c.behind()) { break }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                slices += 1;
+                assert!(slices < 20_000, "{latex}: it never ends");
+            };
+            finish(&mut scene, &mut g, &mut sheet);
+            Scene::new(&at_once, (vec![[None; 3]; 2], vec![]), 1.0).draw(&mut at_once, &mut right);
+            let ink = |s: &Sheet| Inked::new(s, 1.0, size, |_| Some(1.0)).all();
+            let (a, b) = (ink(&sheet), ink(&right));
+            assert!(b > 100.0 && (a - b).abs() < 1e-3 * b, "{latex}: {a} and {b}");
+            // a value it hangs on changes on the way
+            if !plane {
+                for g in [&mut g, &mut at_once] {
+                    let d = g.items[1].def.unwrap();
+                    g.now += 1;
+                    g.set_value(d, crate::value::Val::Num(crate::num::float(4.0)), crate::value::Ty::Num);
+                }
+                finish(&mut scene, &mut g, &mut sheet);
+                right = Sheet::default();
+                Scene::new(&at_once, (vec![[None; 3]; 2], vec![]), 1.0).draw(&mut at_once, &mut right);
+                let (a, b) = (ink(&sheet), ink(&right));
+                assert!((a - b).abs() < 1e-3 * b, "{latex}, another value: {a} and {b}");
+            }
         }
     }
     /// dragged: the last curves moved, and new ones before their edge comes into sight
@@ -1805,7 +2151,8 @@ mod tests {
                 let mut right = Sheet::default();
                 Scene::new(&waits, (vec![[None; 3]; 1], vec![]), 1.0).draw(&mut waits, &mut right);
                 let (a, b) = (ink(&sheet), ink(&right));
-                assert!((a - b).abs() <= b.max(100.0) * 0.03, "{latex}, picture {k}: {a} and {b}");
+                // (on a slow machine the first step shows what was there: the 12 pixels that came in are missing)
+                assert!((a - b).abs() <= b.max(100.0) * if k == 1 { 0.05 } else { 0.03 }, "{latex}, picture {k}: {a} and {b}");
                 std::thread::sleep(std::time::Duration::from_millis(4));
                 ready(&mut scene);
             }
@@ -1824,14 +2171,19 @@ mod tests {
             let mut scene = Scene::new(&g, (vec![[None; 3]; 3], vec![]), 1.0);
             scene.live = true;
             scene.draw(&mut g, &mut Sheet::default());
+            while scene.behind() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                scene.draw(&mut g, &mut Sheet::default());
+            }
             let def = g.slider(0).unwrap().def;
             for a in [4.0, -5.0, 0.5] {
                 g.now += 1;
                 g.set_value(def, crate::value::Val::Num(crate::num::float(a)), crate::value::Ty::Num);
-                let window = waits(&mut g, true);
+                let right = waits(&mut g, false);
                 g.tasks.clear();
-                assert_eq!(window, waits(&mut g, false), "{latex}, a={a}");
-                g.tasks.clear();
+                // (the mouse waits ten milliseconds at most: a machine that has much to do may need more once)
+                let window = (0..20).map(|_| { let w = waits(&mut g, true); g.tasks.clear(); w }).find(|w| *w == right);
+                assert!(window.is_some(), "{latex}, a={a}: {right:?} isn't found");
             }
         }
     }
@@ -1860,7 +2212,7 @@ mod tests {
         let long: f64 = all[0].lines.iter().flat_map(|l| l.windows(2)).map(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]) * 50.0).sum();
         // 127 lines up and 76 across, and what is just out of sight
         assert!((140_000.0..200_000.0).contains(&long), "{long} pixels long");
-        let border = sheet.vertices.len() - all[0].area.len() * 3;
+        let border = sheet.vertices.iter().filter(|v| v.size[1] == 1e6).count();
         assert!((border as f64) < long * 6.0, "{border} corners for a border of {long:.0} pixels");
         // straight: no place is off its line by more than a tenth of a pixel, but beside the corners
         let step = std::f64::consts::PI / 20.0;

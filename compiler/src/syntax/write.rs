@@ -850,6 +850,22 @@ fn written_one(d: &Decl, at: usize) -> Result<String, String> {
         }
         d = &changed;
     }
+    if d.is_construction() {
+        return Ok(format!("{pad}construction{}", if d.items.is_empty() { String::new() } else { format!("\n{}", write_items(d, at)?) }));
+    }
+    let mut seen;
+    if d.object && d.is(Kind::Define) && !d.has_params() {
+        // seen goes without saying there
+        let said = d.fields.get("show").is_some_and(Field::is_yes);
+        if said || !d.shown || hidden {
+            seen = d.clone();
+            seen.fields.shift_remove("show");
+            if !said {
+                seen.fields.shift_insert(0, "show".into(), Field::yes(false));
+            }
+            d = &seen;
+        }
+    }
     let params = d.params.as_ref().map_or(String::new(), |ps| format!("({})", ps.join(", ")));
     let mut unmatched_body;
     let s = match d.kind {
@@ -867,7 +883,7 @@ fn written_one(d: &Decl, at: usize) -> Result<String, String> {
         Kind::Draw => {
             let body = d.body.as_ref().ok_or("a drawing without a value")?;
             let equation = equation(body);
-            let title = d.name.is_some() || !stands_alone(&equation.clone().unwrap_or_else(|| flat(body)));
+            let title = d.name.is_some() || !d.surface && !stands_alone(&equation.clone().unwrap_or_else(|| flat(body)));
             let head = if title { quote(d.name.as_deref().unwrap_or("")) + ": " } else { String::new() };
             let value = equation.unwrap_or_else(|| show_at(body, 0, at, at + len(&head)));
             head + &value

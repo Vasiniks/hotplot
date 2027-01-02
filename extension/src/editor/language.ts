@@ -34,7 +34,7 @@ export function registerLanguage(words: Words) {
         [/#.*$/, 'comment'],
         [/^(\s*)(quote)(?=\s*(?:"|$))/, ['', 'type']],
         [/^\s*"(?:[^"\\]|\\.)*"\s*$/, 'title'],
-        [/^(\s*)([A-Za-z]+)(?=\s*:(?!:))/, ['', { cases: { '@options': 'option', '@default': 'option' } }]],
+        [/^(\s*)([A-Za-z]+(?:3D[a-z]+)?)(?=\s*:(?!:))/, ['', { cases: { '@options': 'option', '@default': 'option' } }]],
         [/"/, 'string', '@text'],
         // `var a`, `num a`: a type; `var(list)`: a function
         [/^(\s*)([a-z]+)(?= +[A-Za-z\u0370-\u03ff])/, ['', { cases: { '@types': 'type', '@keywords': 'keyword', '@functions': 'builtin', '@default': 'variable' } }]],

@@ -76,6 +76,10 @@ impl<T: Copy> Row<T> {
         }
         Row { all: store, from, to: from + total }
     }
+    /// where it lies, and how long it is: no other one does as long as this one is there
+    pub fn place(&self) -> [u64; 2] {
+        [self.as_ptr() as u64, self.len() as u64]
+    }
     pub fn same_place(&self, b: &Self) -> bool {
         Rc::ptr_eq(&self.all, &b.all) && (self.from, self.to) == (b.from, b.to)
     }

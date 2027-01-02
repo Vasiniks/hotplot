@@ -256,6 +256,22 @@ fn rounded(v: f64, t: &str, power: Option<&str>) -> f64 {
     }
 }
 
+/// lines and numbers of an axis of the 3D calculator, which is so many pixels long when it is seen from the side
+pub struct Mark3 {
+    /// from one strong line to the next, from one line to the next (1 and 1: there are none)
+    pub steps: [f64; 2],
+    pub minor: Vec<f64>,
+    pub major: Vec<f64>,
+    pub numbers: Vec<(f64, String, Option<String>)>,
+}
+pub fn marks_of(from: f64, to: f64, long: f64) -> Mark3 {
+    let a = Axis { from, to, long, log: false, shown: true, numbers: true, own: 0.0, parts: 0, covered: false, up: false };
+    let Some(s) = step(&a, &PLAIN, |_| true) else { return Mark3 { steps: [1.0; 2], minor: vec![], major: vec![], numbers: vec![] } };
+    let small = s.major / s.parts as f64;
+    let all = |step: f64| multiples(from, to, step, false).map(|k| k as f64 * step).collect();
+    Mark3 { steps: [s.major, small], minor: multiples(from, to, small, false).filter(|k| k % s.parts as i64 != 0).map(|k| k as f64 * small).collect(), major: all(s.major), numbers: even(&a, &s).numbers }
+}
+
 const FAINT: f32 = 0.12;
 const STRONG: f32 = 0.318;
 

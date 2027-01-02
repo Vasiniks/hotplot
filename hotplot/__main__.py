@@ -38,14 +38,16 @@ def main(argv=None):
         from .playground import serve
         return serve(*args, port=port)
     if word == "tidy" and args:
+        from . import notebook
         from .syntax import SourceError
         from .tidy import tell_types, tidy, types_into
         for f in args:
             if os.path.isdir(f):
                 if "--types" not in flags:
                     raise SystemExit("a whole project: only with --types; else name the files")
-                for name, many in types_into(f):
-                    print(f"{name}: {many} lines")
+                for name, place in notebook.folders(f):
+                    for file, many in types_into(place):
+                        print(f"{name and name + '/'}{file}: {many} lines")
                 continue
             with open(f, encoding="utf-8") as file:
                 text = file.read()
@@ -59,24 +61,57 @@ def main(argv=None):
                 print("tidied", f)
         return None
     if word == "import" and len(args) == 2:
+        from . import notebook
+        from .graphs import opened
         from .importer import take_over
-        return take_over(args[0], args[1], "--draft" in flags)
+        from .syntax import SourceError
+        from .tidy import types_into
+        if notebook.is_page(page := opened(args[0])):
+            return notebook.take_page(page, args[1], "--draft" in flags)
+        take_over(args[0], args[1], "--draft" in flags)
+        try:
+            types_into(args[1])
+        except (SystemExit, SourceError):                     # it works without them, too
+            pass
+        return None
     if word == "differ" and len(args) == 2:
+        from . import notebook
         from .differ import compare
+        from .graphs import opened
+        a, b = map(opened, args)
+        if notebook.is_page(a) and notebook.is_page(b):
+            found = notebook.differences(a, b)
+            print("\n".join(found[:40] + [f"{len(found)} differences"]))
+            raise SystemExit(bool(found))
         return compare(*args, "--normal" in flags)
     if word == "explain" and len(args) in (1, 2):
         from .build import explain
         return print(explain(Project(args[1] if len(args) > 1 else "."), args[0]))
     if word == "types" and len(args) < 2:
         from .build import compile_project
-        project = Project(args[0] if args else ".")
-        for d, w in compile_project(project)[3].type_words():
-            if w:
-                print(f"{d['file']}:{d['line']}: {w} {d['name']}" + (f"({', '.join(d['params'])})" if d.get("params") else ""))
+        from . import notebook
+        folder = args[0] if args else "."
+        for name, place in notebook.folders(folder):
+            for d, w in compile_project(Project(place))[3].type_words():
+                if not w or d["file"].startswith("../"):
+                    continue
+                print(f"{name and name + '/'}{d['file']}:{d['line']}: {w} {d['name']}" + (f"({', '.join(d['params'])})" if d.get("params") else ""))
         return None
     if word in ("check", "build") and len(args) < 2:
+        from . import notebook
         from .build import build, compile_project
-        project = Project(args[0] if args else ".")
+        folder = args[0] if args else "."
+        if notebook.is_notebook(folder):
+            if word == "build":
+                notebook.build(folder, out)
+                return None
+            page, builders = notebook.compiled(folder)
+            if "--strict" in flags and (missing := [notebook.placed(name, m) for name, b in builders for m in b.missing_types() if not m.startswith("../")]):
+                raise SystemExit("\n".join(missing) + f"\n{len(missing)} mistakes (hotplot tidy --types FILE or FOLDER writes the missing types)")
+            for m in notebook.notes(builders):
+                print("note:", m)
+            return print(notebook.told(page, builders))
+        project = Project(folder)
         if word == "build":
             build(project, out, "--old-names" in flags, "--only-graph" in flags)
             return None

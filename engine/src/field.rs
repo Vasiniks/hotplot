@@ -117,7 +117,7 @@ fn row_mut<'a>(mut row: &'a mut Row, way: &[(usize, usize)]) -> &'a mut Row {
 /// what is empty and new, as a node
 fn empty(kind: Kind) -> Node {
     let parts = match kind {
-        Kind::Char(_) | Kind::PercentOf => 0,
+        Kind::Char(_) | Kind::PercentOf | Kind::Token(_) => 0,
         Kind::Root | Kind::Brackets { .. } | Kind::Style(_) | Kind::Word => 1,
         Kind::Scripts { sub, sup } => sub as usize + sup as usize,
         Kind::Matrix { .. } => 4,
@@ -1122,7 +1122,7 @@ fn dots(row: &[Node], k: usize) -> bool {
 /// the part an arrow goes into from the side; None: over it
 fn entrance(n: &Node, right: bool) -> Option<usize> {
     match n.kind {
-        Kind::Char(_) | Kind::PercentOf => None,
+        Kind::Char(_) | Kind::PercentOf | Kind::Token(_) => None,
         // an index alone is part of the name
         Kind::Scripts { sup: false, .. } => None,
         Kind::Scripts { .. } => Some(n.parts.len() - 1),
@@ -1299,6 +1299,7 @@ pub(crate) mod tests {
                     }
                     Kind::Style(s) => part(0, &format!("\\{s}{{"), "}", out),
                     Kind::Word => part(0, "", "", out),
+                    Kind::Token(t) => out.push_str(&format!("token{t}")),
                 }
             }
         }

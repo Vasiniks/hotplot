@@ -73,7 +73,7 @@ impl Doc {
     }
     /// an empty graph
     pub fn blank() -> Json {
-        json!({ "version": 11, "graph": { "viewport": { "xmin": -10, "ymin": -10, "xmax": 10, "ymax": 10 } }, "expressions": { "list": [{ "type": "expression", "id": "1", "color": COLORS[0] }] } })
+        json!({ "version": 11, "includeFunctionParametersInRandomSeed": true, "graph": { "viewport": { "xmin": -10, "ymin": -10, "xmax": 10, "ymax": 10 } }, "expressions": { "list": [{ "type": "expression", "id": "1", "color": COLORS[0] }] } })
     }
     /// all of it, as `Calc.getState()` gives it
     pub fn json(&self) -> Json {

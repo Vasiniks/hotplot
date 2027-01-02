@@ -14,7 +14,8 @@ const args = process.argv.slice(2);
 const option = name => { const i = args.indexOf(name); return i < 0 ? null : args.splice(i, 2)[1]; };
 const only = option('--only'), game = option('--game');
 const here = path.dirname(fileURLToPath(import.meta.url)), out = path.join(os.tmpdir(), 'hotplot-web-test');
-const exe = path.join(here, '../target/release/hotplot-engine' + (process.platform === 'win32' ? '.exe' : ''));
+// (HOTPLOT_PROGRAMS: the folder of programs that were built elsewhere)
+const exe = path.join(process.env.HOTPLOT_PROGRAMS ?? path.join(here, '../target/release'), 'hotplot-engine' + (process.platform === 'win32' ? '.exe' : ''));
 for (const f of [exe, path.join(here, 'dist/engine_bg.wasm')]) if (!fs.existsSync(f)) throw new Error(`${f} is missing: build it first`);
 fs.mkdirSync(out, { recursive: true });
 
@@ -34,6 +35,9 @@ const CASES = {
   },
   wide: { graph: graph(['y=\\frac{1}{x}', 'c=\\left\\{x>0:1,2\\right\\}']), scale: 1.5, steps: [{ press: 'Graph Settings' }, { move: [600, 500] }] },
 };
+// graphs of the other calculators, recorded on their pages
+for (const name of ['space', 'geometry-tools']) CASES[name] = { graph: JSON.parse(fs.readFileSync(path.join(here, `../../tests/graphs/${name}.json`), 'utf8')) };
+CASES.space.steps = [{ mouse: [[620, 420], [700, 380]] }, { wheel: [700, 300, 2] }];
 if (game) CASES.game = { file: game, size: [1300, 800], steps: [{ tick: 16, times: 60 }] };
 
 // ---------------------------------------------------------------- the page
@@ -140,7 +144,8 @@ const TESTS = {
       check(again, `${name}: state, load, state`);
       const s = await e.stats();
       check(card === 'webgl' ? /\(gl\)/.test(s.drawnWith) : /webgpu/.test(s.drawnWith), `${name}: drawn with ${s.drawnWith.trim()}`);
-      same(await e.told(), 0, `${name}: nobody changed it by hand`);
+      // (how a graph in space is turned belongs to it)
+      same(await e.told(), name === 'space' ? 1 : 0, `${name}: nobody else changed it by hand`);
       await e.close();
     }
   },
@@ -417,6 +422,80 @@ const TESTS = {
       return wrong;
     });
     check(!wrong.length, `functions to the last bit${wrong.length ? `: ${wrong.length} are not, ${wrong.slice(0, 4).join('; ')}` : ''}`);
+    await e.close();
+  },
+
+  /** A small formula becomes one of a great many lines: what the small one took says nothing about it. (It stood still for seconds, and then the memory was full.) */
+  async heavier(card) {
+    const e = await open(graph(['y=1']), { card, size: [1920, 1080], options: { list: false } });
+    await e.page.waitForTimeout(500);
+    const longest = await e.page.evaluate(async g => {
+      let last = performance.now(), longest = 0;
+      const until = last + 2500, next = () => new Promise(requestAnimationFrame);
+      engine.load(g);
+      while (last < until) { await next(); const now = performance.now(); longest = Math.max(longest, now - last); last = now; }
+      return longest;
+    }, JSON.stringify({ ...graph(['\\sin\\left(x^{2}+y^{2}\\right)=\\cos\\left(xy\\right)']), graph: { viewport: { xmin: -48, ymin: -27, xmax: 48, ymax: 27 } } }));
+    const goes = await e.page.evaluate(() => { try { return engine.state().length > 0; } catch (x) { return x.message; } });
+    check(goes === true, `a small formula becomes a heavy one, and the engine goes on: ${goes}`);
+    check(longest < 1500, `... and the page never stands still for long: ${Math.round(longest)} ms at the most`);
+    await e.close();
+  },
+
+  /** One graph after another in the same window, their items have the same ids: each looks as in a window of its own. (What was still being worked out
+   *  for the last one, its form for the mouse, was waited for, and came back as the new one's; the picture before it stayed until something moved.) */
+  async after(card) {
+    const all = ['\\sum_{n=1}^{500}\\frac{\\sin\\left(nx+y\\right)}{n}>0', '\\left(x-1\\right)^{2}+\\left(y-2\\right)^{2}<9', '\\int_{1}^{x}\\frac{1}{t}dt>y', '\\sum_{n=1}^{500}\\frac{\\cos\\left(nx+y\\right)}{n}>0', 'y=\\sin\\left(x\\right)'];
+    const still = async (e, l) => { await e.page.evaluate(g => engine.load(g), JSON.stringify(graph([l]))); await e.page.waitForTimeout(1300); return e.page.screenshot(); };
+    const e = await open(graph(['y=1']), { card, options: { list: false } });
+    for (const [k, l] of all.entries()) {
+      const got = await still(e, l), own = await open(graph([l]), { card, options: { list: false } });
+      await own.page.waitForTimeout(1300);
+      const want = await own.page.screenshot(); await own.close();
+      const [a, b] = [`after${k}.png`, `after${k}-own.png`].map(f => path.join(out, f)); fs.writeFileSync(a, got); fs.writeFileSync(b, want);
+      const off = apart(a, b, path.join(out, `after${k}-off.png`));
+      check(off.far < 0.02, `${l.slice(0, 34)} after another graph is as in a window of its own: ${(off.far * 100).toFixed(2)} % of the pixels differ`);
+    }
+    await e.close();
+  },
+
+  /** The driver may read a formula's program for seconds: that is asked for beside the pictures, never in a way that holds them up. */
+  async beside() {
+    const e = await open(graph(['y=1']), { options: { list: false } });
+    await e.page.waitForTimeout(500);
+    const got = await e.page.evaluate(async g => {
+      const all = { createRenderPipeline: 0, createRenderPipelineAsync: 0 };
+      for (const k of Object.keys(all)) { const was = GPUDevice.prototype[k]; GPUDevice.prototype[k] = function (d) { all[k]++; return was.call(this, d); }; }
+      window.draws = 0; const draw = GPURenderPassEncoder.prototype.setPipeline, made = new WeakSet(), later = GPUDevice.prototype.createRenderPipelineAsync;
+      GPUDevice.prototype.createRenderPipelineAsync = function (d) { return later.call(this, d).then(p => { made.add(p); return p; }); };
+      GPURenderPassEncoder.prototype.setPipeline = function (p) { if (made.has(p)) window.draws++; return draw.call(this, p); };
+      engine.load(g); await new Promise(r => setTimeout(r, 1200));
+      return all;
+    }, JSON.stringify(graph([`\\sin\\left(${(1 + Math.random()).toFixed(6)}x^{2}+y^{2}\\right)<\\cos\\left(xy\\right)`])));
+    check(got.createRenderPipeline === 0 && got.createRenderPipelineAsync > 0, `a formula's program is made beside the pictures: ${got.createRenderPipelineAsync}, and ${got.createRenderPipeline} that hold them up`);
+    // the first picture may come from the program that reads any formula; from the next movement on it is the formula's own
+    await e.page.evaluate(() => { window.draws = 0; });
+    await e.page.mouse.move(500, 300); await e.page.mouse.wheel(0, -200); await e.page.waitForTimeout(500);
+    const draws = await e.page.evaluate(() => window.draws);
+    check(draws > 0, `... and the card draws with it: ${draws} times`);
+    await e.close();
+  },
+
+  /** The box of a 3D graph turns under the mouse, picture after picture, also without a list beside it that changes. */
+  async turns() {
+    const space = list => ({ ...graph(list), graph: { viewport: { xmin: -5, xmax: 5, ymin: -5, ymax: 5, zmin: -5, zmax: 5 }, product: 'graphing-3d', threeDMode: true } });
+    const e = await open(space(['z=\\sin\\left(x\\right)']), { options: { list: false } }), { page } = e;
+    await page.evaluate(() => { window.shown = 0; const was = GPUCanvasContext.prototype.getCurrentTexture; GPUCanvasContext.prototype.getCurrentTexture = function () { window.shown++; return was.call(this); }; });
+    await page.mouse.move(500, 300); await page.mouse.down();
+    for (let k = 1; k <= 30; k++) { await page.mouse.move(500 + 8 * k, 300); await page.waitForTimeout(16); }
+    const shown = await page.evaluate(() => window.shown);
+    await page.mouse.up();
+    check(shown >= 15, `30 moves of the mouse are ${shown} pictures of a box that turns`);
+    // a function in a function, 625 times: a browser has little stack
+    const five = (f, g) => `${f}\\left(z\\right)=${`${g}\\left(`.repeat(5)}z${'\\right)'.repeat(5)}`, deep = space(['f\\left(A\\right)=\\left(A.x^{2}-A.y^{2}+x,2A.x\\cdot A.y+y\\right)', five('g', 'f'), five('h', 'g'), five('p', 'h'), five('q', 'p'), 'c=\\operatorname{hsv}\\left(\\left|q\\left(\\left(x,y\\right)\\right)\\right|,1,1\\right)']);
+    deep.expressions.list.push({ type: 'expression', id: 'deep', color: '#c74440', latex: 'z=0', colorLatex: 'c' });
+    await page.evaluate(g => engine.load(g), JSON.stringify(deep)); await e.rest(1000);
+    same(await page.evaluate(g => { try { engine.load(g); return 'goes on'; } catch (e) { return String(e); } }, JSON.stringify(space(['z=1']))), 'goes on', 'a colour that is 625 functions deep');
     await e.close();
   },
 

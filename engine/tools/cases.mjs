@@ -16,7 +16,7 @@ let k = 0;
 for (const one of cases) {
   const list = one.items.map(e => typeof e === 'string' ? { type: 'expression', latex: e, color: '#c74440' } : e);
   const settings = { viewport: { xmin: -10, xmax: 10, ymin: -6, ymax: 6 }, ...one.settings };
-  const state = { version: 11, randomSeed: '0123456789abcdef0123456789abcdef', graph: settings, expressions: { list: list.map((e, i) => ({ ...e, id: String(i) })) } };
+  const state = { version: 11, randomSeed: "0123456789abcdef0123456789abcdef", ...one.state, graph: settings, expressions: { list: list.map((e, i) => ({ ...e, id: String(i) })) } };
   let said;
   try {
     said = await d.page.evaluate(async state => {
@@ -32,7 +32,7 @@ for (const one of cases) {
     }, state);
     if (pictures) await d.page.screenshot({ path: path.join(pictures, `${k}.png`) });
   } catch (e) { said = String(e); }
-  out.push({ name: `${one.area}: ${one.name}`, settings, seed: state.randomSeed, list, said });
+  out.push({ name: `${one.area}: ${one.name}`, settings, seed: state.randomSeed, ...(one.state ? { state: one.state } : {}), list, said });
   k++;
 }
 fs.writeFileSync(to, JSON.stringify(out));

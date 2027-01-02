@@ -280,22 +280,24 @@ impl Graph {
         self.type_in(i, key, &text);
         vec![(i, key, text)]
     }
-    fn half_pixel(&self) -> [f64; 2] {
+    pub fn half_pixel(&self) -> [f64; 2] {
         [(self.viewport[1] - self.viewport[0]) / self.size.0 / 2.0, (self.viewport[3] - self.viewport[2]) / self.size.1 / 2.0]
     }
     /// an item says something else at this key, and all that hangs on it follows
-    fn type_in(&mut self, i: usize, key: &'static str, text: &str) {
+    pub fn type_in(&mut self, i: usize, key: &'static str, text: &str) {
         self.now += 1;
         self.items[i].json[key] = text.into();
         let d = if key == "latex" { self.items[i].def } else { self.part(i, key) };
         let Some(d) = d else {
             let id = self.items[i].id.clone();
+            self.writing = format!("id{id}{}", crate::chance::part(key, &id));
             let d = self.add_formula(&format!("item {id} {key}"), text, i);
             self.items[i].parts.push((key, d));
             self.shown[i] = None;
             return;
         };
         let body = if key == "latex" { self.names.head(text).map_or(text, |h| h.2) } else { text };
+        self.writing = format!("id{}{}", self.items[i].id, if key == "latex" { String::new() } else { crate::chance::part(key, &self.items[i].id) });
         if let Ok(a) = self.read(body) {
             self.grow();
             self.defs[d as usize].ast = Some(Rc::new(a));
@@ -306,7 +308,7 @@ impl Graph {
 }
 
 /// \left(1,b\right) with other numbers in it; what isn't changed stays as it was written
-fn with_numbers(latex: &str, now: [Option<Num>; 2]) -> Option<String> {
+pub fn with_numbers(latex: &str, now: [Option<Num>; 2]) -> Option<String> {
     let open = latex.find('(')? + 1;
     let (mut deep, mut comma, mut end) = (0, None, None);
     for (k, c) in latex.char_indices().skip_while(|p| p.0 < open) {

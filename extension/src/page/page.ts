@@ -51,6 +51,7 @@ class Page {
     this.width(Number(localStorage.getItem(SHARE)) || 0.42);
     this.drag();
     desmos.listen(() => this.edited(), () => { this.fresh = true; this.opened(); });
+    desmos.onTurn(home, () => this.edited(), signal);
     desmos.onSelect(id => this.editor?.say({ type: 'selected', id }));
     (window as unknown as { navigation?: EventTarget }).navigation?.addEventListener('currententrychange', () => this.moved(), { signal });
     addEventListener('resize', () => this.width(this.share), { signal });
@@ -290,8 +291,8 @@ function button(text: string, title: string, press: () => void) {
 }
 
 const title = () => document.title.split(' | ')[0]!;
-/** which graph the page shows: the end of its address, or "new" */
-const address = () => location.pathname.split('/')[2] || 'new';
+/** which graph the page shows: the end of its address, or "new"; with the page in front where it isn't the graphing calculator */
+const address = () => { const [, page, graph] = location.pathname.split('/'); return `${page === 'calculator' ? '' : `${page}/`}${graph || 'new'}`; };
 
 async function begin() {
   const base = document.documentElement.dataset.hotplot;

@@ -470,7 +470,7 @@ fn searched(x: &Tree, kinds: &mut Kinds, own: &Own, out: &mut Vec<String>) {
 }
 
 /// the definitions and actions with a value, by name
-pub fn kinds_of<'a>(decls: impl Iterator<Item = &'a Decl>) -> Kinds {
+pub fn kinds_of<'a>(decls: impl Iterator<Item = &'a Decl>, space: bool) -> Kinds {
     let (mut trees, mut params) = (HashMap::new(), HashMap::new());
     for d in decls.filter(|d| matches!(d.kind, Kind::Define | Kind::Action)) {
         if let Some(body) = &d.body {
@@ -478,14 +478,14 @@ pub fn kinds_of<'a>(decls: impl Iterator<Item = &'a Decl>) -> Kinds {
             params.insert(d.name().clone(), d.params().to_vec());
         }
     }
-    Kinds::new(trees, params)
+    Kinds::new(trees, params, space)
 }
 
 /// every short form of a source into its formula, in place (`said`: what stood there): [(the declaration's number, message)]
 pub fn expand_all(decls: &mut [Decl]) -> Told {
     let mut bad = resolve(decls);
     let flags = flags_of(decls);
-    let mut kinds = kinds_of(decls.iter());
+    let mut kinds = kinds_of(decls.iter(), false);
     let defined: Names = decls.iter().filter(|d| matches!(d.kind, Kind::Define | Kind::Action)).map(|d| d.name().clone()).collect();
     for (at, d) in decls.iter_mut().enumerate() {
         let mut e = Expand::new(&flags);

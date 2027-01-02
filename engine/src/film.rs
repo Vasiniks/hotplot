@@ -33,7 +33,7 @@ impl Film {
         let mut g = Graph::load(&state, (width as f64 / scale, height as f64 / scale))?;
         g.options = like.options.clone();
         // the next action draws what it would have drawn there
-        g.draws = like.draws;
+        g.event = like.event;
         let mut desk = Desk::new(&state, &mut g, false);
         desk.shows(&mut g, false, false);
         desk.resize(&mut g, (width, height), scale);
@@ -110,7 +110,7 @@ pub fn things(g: &mut Graph, desk: &Desk) -> Json {
         let shown = if name.contains(' ') { short(crate::panel::readable(g.items[i].json["latex"].as_str().unwrap_or("")).replace("\\to ", "\\to").replace("\\to", " → ").replace("\\left", "").replace("\\right", "")) } else { word(name) };
         Some(json!({ "id": g.items[i].id, "shown": shown }))
     }).collect();
-    json!({ "ticker": g.ticker.is_some(), "plays": desk.moves(), "own": own, "sliders": sliders, "actions": actions, "range": g.viewport, "size": [g.size.0, g.size.1] })
+    json!({ "ticker": g.ticker.is_some(), "plays": desk.moves(), "own": own, "sliders": sliders, "actions": actions, "range": g.viewport, "space": g.space.is_some(), "size": [g.size.0, g.size.1] })
 }
 
 #[cfg(test)]

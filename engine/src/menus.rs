@@ -161,6 +161,7 @@ pub fn menu(pen: &mut Pen, ui: &mut Ui, g: &mut Graph, doc: &Doc, which: Menu, a
         Menu::Modes(id) => modes(pen, ui, doc, id, at, window),
         Menu::Fitting(..) => {}
         Menu::Numbers(id, which) => if let Some(i) = doc.find(&id) { crate::below::numbers(pen, ui, g, &id, i, which, at, window) },
+        Menu::Settings if g.space.is_some() => crate::menus3::settings(pen, ui, g, doc, window),
         Menu::Settings => settings(pen, ui, g, doc, window),
         Menu::Keys => keys(pen, ui, window),
         Menu::Ask => ask(pen, ui, window),
@@ -878,24 +879,13 @@ fn settings(pen: &mut Pen, ui: &mut Ui, g: &Graph, doc: &Doc, window: [f32; 2]) 
     let me: Id = "".into();
     let x = x0 + 10.0;
     let yes = |k: &str| paper[k] != false;
-    // two large buttons of which one is dark
-    let pair = |pen: &mut Pen, ui: &Ui, y: f32, all: [(&str, f32, Act, bool, &str); 2]| {
-        for (k, (word, size, act, on, name)) in all.into_iter().enumerate() {
-            let at = [x + 134.5 * k as f32, y, 135.5, 36.0];
-            let r = if k == 0 { [3.0, 0.0, 0.0, 3.0] } else { [0.0, 3.0, 3.0, 0.0] };
-            if on { pen.corners(at, r, ink(0.65)) } else if ui.hover.as_ref() == Some(&act) { pen.corners(at, r, ink(0.05)) }
-            pen.rim(at, r, 1.0, ink(if on { 0.65 } else { 0.42 }));
-            pen.middle(word, size, if on { WHITE } else { BLACK }, at);
-            pen.hit(at, act, name);
-        }
-    };
     let tick = |pen: &mut Pen, x: f32, y: f32, w: f32, size: f32, text: &str, on: bool, act: Act| {
         pen.check(x, y, w, on);
         let to = pen.line(text, size, BLACK, x + w + 5.0, y - 0.2, w);
         pen.hit([x, y, to - x, w], act, text);
     };
     let flip = |k: &'static str, on: bool| Act::Put(me.clone(), k, if on { json!(false) } else { Json::Null });
-    pair(pen, ui, y0 + 10.0, [("A", 16.0, Act::Large(false), !ui.large, "Display size: default"), ("A", 22.4, Act::Large(true), ui.large, "Display size: large")]);
+    pair(pen, ui, x, y0 + 10.0, [("A", 16.0, Act::Large(false), !ui.large, "Display size: default"), ("A", 22.4, Act::Large(true), ui.large, "Display size: large")]);
     tick(pen, x, y0 + 54.2, 17.59, 16.0, "Reverse contrast", ui.contrast, Act::Contrast);
     pen.rect([x, y0 + 83.0, 270.0, 1.0], LINE);
     // Braille has its line here in Desmos: everything below lies 26 higher
@@ -987,10 +977,21 @@ fn settings(pen: &mut Pen, ui: &mut Ui, g: &Graph, doc: &Doc, window: [f32; 2]) 
     pen.hit([x + 235.0, y + 7.0, 40.0, 24.0], flipped, "Complex Mode");
     pen.rect([x, y + 39.0, 270.0, 1.0], LINE);
     let degrees = paper["degreeMode"] == true;
-    pair(pen, ui, y + 50.0, [("Radians", 16.0, Act::Put(me.clone(), "graph/degreeMode", Json::Null), !degrees, "Radians"), ("Degrees", 16.0, Act::Put(me.clone(), "graph/degreeMode", json!(true)), degrees, "Degrees")]);
+    pair(pen, ui, x, y + 50.0, [("Radians", 16.0, Act::Put(me.clone(), "graph/degreeMode", Json::Null), !degrees, "Radians"), ("Degrees", 16.0, Act::Put(me.clone(), "graph/degreeMode", json!(true)), degrees, "Degrees")]);
+}
+/// two large buttons of which one is dark
+pub fn pair(pen: &mut Pen, ui: &Ui, x: f32, y: f32, all: [(&str, f32, Act, bool, &str); 2]) {
+    for (k, (word, size, act, on, name)) in all.into_iter().enumerate() {
+        let at = [x + 134.5 * k as f32, y, 135.5, 36.0];
+        let r = if k == 0 { [3.0, 0.0, 0.0, 3.0] } else { [0.0, 3.0, 3.0, 0.0] };
+        if on { pen.corners(at, r, ink(0.65)) } else if ui.hover.as_ref() == Some(&act) { pen.corners(at, r, ink(0.05)) }
+        pen.rim(at, r, 1.0, ink(if on { 0.65 } else { 0.42 }));
+        pen.middle(word, size, if on { WHITE } else { BLACK }, at);
+        pen.hit(at, act, name);
+    }
 }
 /// with as many digits as can be seen
-fn short(v: f64, wide: f64) -> f64 {
+pub fn short(v: f64, wide: f64) -> f64 {
     let places = (5.0 - wide.abs().max(1e-300).log10().floor()).clamp(0.0, 300.0) as usize;
     format!("{v:.places$}").parse().unwrap_or(v)
 }

@@ -243,18 +243,63 @@ fn follow(@builtin(position) p: vec4f) -> Links {
     return Links(vec4u(further(t.xy), further(t.zw)));
 }
 
-// ---------------------------------------------------------------- where there is a line at all, for 8 pixels together
+// ---------------------------------------------------------------- in how many of 8 by 8 pixels there is a line, and how many specks begin there
 
+fn filled(p: vec2i) -> bool {
+    return (textureLoad(first, clamp(p, vec2i(0), area.cells - 1), 0).x & 3u) == 0u;
+}
+// the left upper corner of something, filled or not, that is up to three pixels wide and high
+fn speck(p: vec2i) -> bool {
+    let own = filled(p);
+    if (filled(p - vec2i(1, 0)) == own || filled(p - vec2i(0, 1)) == own) { return false; }
+    return (filled(p + vec2i(1, 0)) != own || filled(p + vec2i(2, 0)) != own || filled(p + vec2i(3, 0)) != own)
+        && (filled(p + vec2i(0, 1)) != own || filled(p + vec2i(0, 2)) != own || filled(p + vec2i(0, 3)) != own);
+}
 @fragment
 fn somewhere(@builtin(position) p: vec4f) -> @location(0) u32 {
     let begin = vec2i(p.xy) * 8;
+    var many = 0u;
+    var specks = 0u;
     for (var y = 0; y < 8; y++) {
         for (var x = 0; x < 8; x++) {
             let p = begin + vec2i(x, y);
-            if (all(p < area.cells - 1) && bordered(textureLoad(first, p, 0).x)) { return 1u; }
+            if (any(p >= area.cells - 1)) { continue; }
+            if (bordered(textureLoad(first, p, 0).x)) { many++; }
+            if (speck(p)) { specks++; }
         }
     }
-    return 0u;
+    return min(many, 63u) | (min(specks, 3u) << 6u);
+}
+// 1 where the value changes sides from pixel to pixel, as in gcd(x, y) < 2 from far away: lines as wide as they are would hide everything there.
+// A small dot by itself keeps its line.
+// One line through 8 by 8 pixels meets up to 15 of them, two that cross up to 23.
+fn dense(p: vec2f) -> f32 {
+    let g = p / 8.0 - 0.5;
+    let corner = floor(g);
+    let part = g - corner;
+    let last = (area.cells + 7) / 8 - 1;
+    var n = vec2f(0.0);
+    for (var k = 0; k < 4; k++) {
+        let o = vec2i(k & 1, k >> 1u);
+        let share = select(1.0 - part, part, vec2<bool>(o.x == 1, o.y == 1));
+        let t = textureLoad(third, clamp(vec2i(corner) + o, vec2i(0), last), 0).x;
+        n += share.x * share.y * vec2f(f32(t & 63u), f32(t >> 6u));
+    }
+    let own = max(smoothstep(24.0, 36.0, n.x), smoothstep(1.0, 2.0, n.y));
+    if (own >= 1.0) { return own; }
+    // a quiet place in the middle of such a pattern belongs to it
+    var all = 0.0;
+    var many = 0.0;
+    for (var k = 0; k < 16; k++) {
+        let o = vec2i(k & 3, k >> 2u) - 1;
+        let far = max(2.0 - abs(vec2f(o) - part), vec2f(0.0));
+        let at = vec2i(corner) + o;
+        if (any(at < vec2i(0)) || any(at > last)) { continue; }
+        let t = textureLoad(third, at, 0).x;
+        many += far.x * far.y;
+        if ((t & 63u) >= 30u || (t >> 6u) >= 2u) { all += far.x * far.y; }
+    }
+    return max(own, smoothstep(0.45, 0.7, all / max(many, 1e-6)));
 }
 
 // ---------------------------------------------------------------- the picture
@@ -299,11 +344,11 @@ fn inside(p: vec2f) -> bool {
 }
 
 // A finished picture once more: moved by whole pixels (mode 0), or, until the next one is ready, to wherever the paper is now. `offset` is where the
-// graph begins on it, and `dash` how many of its pixels one of the screen is.
+// graph begins on it, `cells` how large it is, and `dash` how many of its pixels one of the screen is.
 @group(0) @binding(5) var finished: texture_2d<f32>;
 fn there(p: vec2i) -> vec4f {
     // a little beyond its edge that goes on, until there is more
-    return textureLoad(finished, clamp(p, vec2i(0), vec2i(textureDimensions(finished)) - 1), 0);
+    return textureLoad(finished, clamp(p, vec2i(0), area.cells - 1), 0);
 }
 @fragment
 fn again(@builtin(position) position: vec4f) -> @location(0) vec4f {
@@ -328,6 +373,9 @@ fn picture(@builtin(position) position: vec4f) -> @location(0) vec4f {
             near = near || textureLoad(third, vec2i(x, y), 0).x != 0u;
         }
     }
+    var noise = 0.0;
+    // (without a filled area nothing would be left)
+    if (near && area.fill.a > 0.0) { noise = dense(p); }
     if (area.fill.a > 0.0) {
         if (near) {
             // the places in a pixel at which the card looks for the edges of triangles
@@ -336,12 +384,16 @@ fn picture(@builtin(position) position: vec4f) -> @location(0) vec4f {
                 let o = vec2f(vec2i((0x3715 >> (12u - u32(k) * 4u)) & 15, (0x1357 >> (12u - u32(k) * 4u)) & 15)) / 8.0;
                 all += select(0.0, 0.25, inside(p + (o - 0.5) / area.scale));
             }
+            if (noise > 0.0) {
+                let c = cell(vec2i(floor(p)));
+                all = mix(all, select(0.0, 1.0, c.whole && (c.a & 1u) == 0u), noise);
+            }
             color = area.fill * all;
         } else if (inside(p)) {
             color = area.fill;
         }
     }
-    if (near && area.line.a > 0.0 && area.width > 0.0) {
+    if (near && noise < 1.0 && area.line.a > 0.0 && area.width > 0.0) {
         // so that a level solid line one pixel wide fills a row of them
         let solid = area.dash.x == 0.0;
         let q = p - select(0.0, 0.5, solid && area.width == 1.0);
@@ -384,7 +436,7 @@ fn picture(@builtin(position) position: vec4f) -> @location(0) vec4f {
         }
         // as the lines of shapes: fainter instead of thinner than a pixel, and it fades out over one
         let wide = area.width * area.scale;
-        let c = area.line * clamp(max(wide, 1.0) / 2.0 + 0.5 - least * area.scale, 0.0, 1.0) * min(wide, 1.0);
+        let c = area.line * clamp(max(wide, 1.0) / 2.0 + 0.5 - least * area.scale, 0.0, 1.0) * min(wide, 1.0) * (1.0 - noise);
         color = c + color * (1.0 - c.a);
     }
     if (area.odd.z > 0.0) {

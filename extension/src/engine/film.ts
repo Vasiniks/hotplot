@@ -11,7 +11,7 @@ interface Things {
   ticker: boolean; plays: boolean; own: number;
   sliders: { name: string; shown: string; now: number; from: number; to: number; step: number | null }[];
   actions: { id: string; shown: string }[];
-  range: [number, number, number, number]; size: [number, number]; most: number; waits: boolean;
+  range: [number, number, number, number]; /** a graph of Desmos 3D: all of its box is seen */ space: boolean; size: [number, number]; most: number; waits: boolean;
 }
 interface Frame { png: Blob; small: Blob; url?: string }
 
@@ -138,6 +138,7 @@ export class FilmPanel {
     // all frames of a film are of one size
     for (const id of ['width', 'height']) input(id).disabled = this.frames.length > 0;
     if (this.frames.length) { input('width').value = String(this.size[0]); input('height').value = String(this.size[1]); }
+    if (this.things?.space) select('range').closest<HTMLElement>('.row')!.hidden = true;
     this.label(); this.told();
   }
   private label() { button('take').textContent = this.taking ? 'Stop' : select('from').value === 'hand' ? 'Take this frame' : 'Take frames'; }

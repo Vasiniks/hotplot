@@ -59,9 +59,23 @@ fn colours(state: &mut Json) {
     }
 }
 
+/// In a graph saved before f(1) and f(2) drew different random numbers they stay the same, as long as a function may draw any.
+fn draws_by_params(state: &mut Json) {
+    const KEY: &str = "includeFunctionParametersInRandomSeed";
+    if !state.is_object() || state[KEY].is_boolean() {
+        return;
+    }
+    let list = state["expressions"]["list"].as_array();
+    let some = |f: &dyn Fn(&str) -> bool| list.into_iter().flatten().filter_map(|e| e["latex"].as_str()).any(f);
+    let old = state["version"].as_u64().is_none_or(|v| v <= 11);
+    let kept = old && some(&|l| l.contains("random") || l.contains("shuffle")) && some(&|l| crate::parse::split_define(l).is_some_and(|d| d.1.is_some()));
+    state[KEY] = json!(!kept);
+}
+
 /// a state as it comes from a file, brought to what is typed now
 pub fn opened(state: &mut Json) {
     colours(state);
+    draws_by_params(state);
     if state["version"].as_u64().is_some_and(|v| v > 11) {
         return;
     }

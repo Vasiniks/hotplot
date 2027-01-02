@@ -1,0 +1,515 @@
+{
+ "version": 1,
+ "cells": {
+  "0": {
+   "id": "0",
+   "type": "expression-cell",
+   "latex": "a=3",
+   "color": "#2d70b3",
+   "slider": {
+    "hardMin": true,
+    "hardMax": true,
+    "min": "0",
+    "max": "9"
+   },
+   "hidden": true
+  },
+  "1": {
+   "id": "1",
+   "type": "expression-cell",
+   "latex": "b=a+1",
+   "color": "#2d70b3"
+  },
+  "2": {
+   "id": "2",
+   "type": "expression-cell",
+   "latex": "f\\left(x\\right)=ax",
+   "color": "#2d70b3"
+  },
+  "3": {
+   "id": "3",
+   "type": "graph-cell",
+   "calculatorState": {
+    "version": 11,
+    "randomSeed": "66b0a56ccf2318d6c9a588e9897d1c69",
+    "graph": {
+     "viewport": {
+      "xmin": -10,
+      "ymin": -5,
+      "xmax": 10,
+      "ymax": 5
+     },
+     "__v12ViewportLatexStash": {
+      "xmin": "-10",
+      "xmax": "10",
+      "ymin": "-5",
+      "ymax": "5"
+     }
+    },
+    "expressions": {
+     "list": [
+      {
+       "type": "expression",
+       "id": "1",
+       "color": "#c74440",
+       "latex": "a=7"
+      },
+      {
+       "type": "expression",
+       "id": "2",
+       "color": "#c74440",
+       "latex": "c=a"
+      },
+      {
+       "type": "expression",
+       "id": "3",
+       "color": "#c74440",
+       "latex": "d=f\\left(2\\right)"
+      },
+      {
+       "type": "expression",
+       "id": "4",
+       "color": "#c74440",
+       "latex": "y=f\\left(x\\right)"
+      },
+      {
+       "type": "expression",
+       "id": "5",
+       "color": "#c74440",
+       "latex": "k=5"
+      }
+     ]
+    },
+    "includeFunctionParametersInRandomSeed": true,
+    "doNotMigrateMovablePointStyle": true,
+    "backmigrated": 15
+   }
+  },
+  "4": {
+   "id": "4",
+   "type": "graph-cell",
+   "calculatorState": {
+    "version": 11,
+    "randomSeed": "66b0a56ccf2318d6c9a588e9897d1c69",
+    "graph": {
+     "viewport": {
+      "xmin": -10,
+      "ymin": -5,
+      "xmax": 10,
+      "ymax": 5
+     },
+     "__v12ViewportLatexStash": {
+      "xmin": "-10",
+      "xmax": "10",
+      "ymin": "-5",
+      "ymax": "5"
+     }
+    },
+    "expressions": {
+     "list": [
+      {
+       "type": "expression",
+       "id": "1",
+       "color": "#c74440",
+       "latex": "y=ax"
+      }
+     ]
+    },
+    "includeFunctionParametersInRandomSeed": true,
+    "doNotMigrateMovablePointStyle": true,
+    "backmigrated": 15
+   }
+  },
+  "5": {
+   "id": "5",
+   "type": "graph-cell",
+   "calculatorState": {
+    "version": 11,
+    "randomSeed": "3175bcb3f9e0d95d4cd7751fbf493b80",
+    "graph": {
+     "product": "graphing-3d",
+     "viewport": {
+      "xmin": -5,
+      "xmax": 5,
+      "ymin": -5,
+      "ymax": 5,
+      "zmin": -5,
+      "zmax": 5
+     },
+     "threeDMode": true,
+     "__v12ViewportLatexStash": {
+      "xmin": "-5",
+      "xmax": "5",
+      "ymin": "-5",
+      "ymax": "5",
+      "zmin": "-5",
+      "zmax": "5"
+     }
+    },
+    "expressions": {
+     "list": [
+      {
+       "type": "expression",
+       "id": "1",
+       "color": "#c74440",
+       "latex": "z=f\\left(x\\right)+b"
+      }
+     ]
+    },
+    "includeFunctionParametersInRandomSeed": true,
+    "doNotMigrate3dLineWidthZero": true,
+    "doNotMigrateMovablePointStyle": true,
+    "backmigrated": 15
+   }
+  },
+  "6": {
+   "id": "6",
+   "type": "graph-cell",
+   "calculatorState": {
+    "version": 11,
+    "randomSeed": "1d53e38e24da0924ca3d9cca0182e678",
+    "graph": {
+     "viewport": {
+      "xmin": -10,
+      "ymin": -5,
+      "xmax": 10,
+      "ymax": 5
+     },
+     "showGrid": false,
+     "showXAxis": false,
+     "showYAxis": false,
+     "degreeMode": true,
+     "product": "geometry-calculator",
+     "measureAnglesInDegrees": true,
+     "__v12ViewportLatexStash": {
+      "xmin": "-10",
+      "xmax": "10",
+      "ymin": "-5",
+      "ymax": "5"
+     }
+    },
+    "expressions": {
+     "list": [
+      {
+       "type": "folder",
+       "id": "**dcg_geo_folder**",
+       "title": "geometry",
+       "secret": true
+      },
+      {
+       "type": "expression",
+       "id": "1",
+       "color": "#c74440",
+       "latex": "y=ax"
+      }
+     ]
+    },
+    "includeFunctionParametersInRandomSeed": true,
+    "doNotMigrateMovablePointStyle": true,
+    "backmigrated": 15
+   }
+  },
+  "7": {
+   "id": "7",
+   "type": "expression-cell",
+   "latex": "k+1",
+   "color": "#2d70b3"
+  },
+  "8": {
+   "id": "8",
+   "type": "expression-cell",
+   "latex": "y=x",
+   "color": "#2d70b3"
+  }
+ },
+ "doc": {
+  "type": "doc",
+  "content": [
+   {
+    "type": "row",
+    "content": [
+     {
+      "type": "column",
+      "content": [
+       {
+        "type": "paragraph",
+        "attrs": {
+         "alignment": "left",
+         "format": "p"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "plain "
+         },
+         {
+          "type": "text",
+          "marks": [
+           {
+            "type": "strong"
+           }
+          ],
+          "text": "bold "
+         },
+         {
+          "type": "text",
+          "marks": [
+           {
+            "type": "strong"
+           },
+           {
+            "type": "em"
+           }
+          ],
+          "text": "both"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "type": "row",
+    "content": [
+     {
+      "type": "column",
+      "content": [
+       {
+        "type": "paragraph",
+        "attrs": {
+         "alignment": "left",
+         "format": "p"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "- one"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "type": "row",
+    "content": [
+     {
+      "type": "column",
+      "content": [
+       {
+        "type": "paragraph",
+        "attrs": {
+         "alignment": "left",
+         "format": "p"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "two"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "type": "row",
+    "content": [
+     {
+      "type": "column",
+      "content": [
+       {
+        "type": "paragraph",
+        "attrs": {
+         "alignment": "left",
+         "format": "title"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "big"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "type": "row",
+    "content": [
+     {
+      "type": "column",
+      "content": [
+       {
+        "type": "paragraph",
+        "attrs": {
+         "alignment": "left",
+         "format": "p"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "formula "
+         },
+         {
+          "type": "mq",
+          "attrs": {
+           "latex": "x^{2}"
+          }
+         },
+         {
+          "type": "text",
+          "text": " here"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "type": "row",
+    "content": [
+     {
+      "type": "column",
+      "content": [
+       {
+        "type": "expression-cell",
+        "attrs": {
+         "id": "0"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "type": "row",
+    "content": [
+     {
+      "type": "column",
+      "content": [
+       {
+        "type": "expression-cell",
+        "attrs": {
+         "id": "1"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "type": "row",
+    "content": [
+     {
+      "type": "column",
+      "content": [
+       {
+        "type": "expression-cell",
+        "attrs": {
+         "id": "2"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "type": "row",
+    "content": [
+     {
+      "type": "column",
+      "content": [
+       {
+        "type": "graph-cell",
+        "attrs": {
+         "id": "3"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "type": "row",
+    "content": [
+     {
+      "type": "column",
+      "content": [
+       {
+        "type": "graph-cell",
+        "attrs": {
+         "id": "4"
+        }
+       }
+      ]
+     },
+     {
+      "type": "column",
+      "content": [
+       {
+        "type": "graph-cell",
+        "attrs": {
+         "id": "5"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "type": "row",
+    "content": [
+     {
+      "type": "column",
+      "content": [
+       {
+        "type": "graph-cell",
+        "attrs": {
+         "id": "6"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "type": "row",
+    "content": [
+     {
+      "type": "column",
+      "content": [
+       {
+        "type": "expression-cell",
+        "attrs": {
+         "id": "7"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "type": "row",
+    "content": [
+     {
+      "type": "column",
+      "content": [
+       {
+        "type": "expression-cell",
+        "attrs": {
+         "id": "8"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ }
+}

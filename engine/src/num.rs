@@ -225,9 +225,10 @@ impl Num {
     }
 }
 
-/// e^x is asked as exp(x): the same number, but often another last digit
-fn power(a: f64, x: f64) -> f64 {
-    if a == std::f64::consts::E { crate::js::exp(x) } else { crate::js::pow(a, x) }
+/// e^x is asked as exp(x): the same number, but often another last digit. A square is the browser's to the last digit (tried with 20 million
+/// numbers), which isn't so for other powers.
+pub fn power(a: f64, x: f64) -> f64 {
+    if a == std::f64::consts::E { crate::js::exp(x) } else if x == 2.0 { a * a } else { crate::js::pow(a, x) }
 }
 
 fn whole_power(x: f64, k: i32) -> f64 {
@@ -259,8 +260,47 @@ fn whole(x: f64) -> bool {
 }
 
 /// sin(pi) is 0, cos(pi/2) too, tan(pi/2) infinite
+/// The length of (x, y), the number that is nearest to it, as `hypot` gives it in a page. That one works with `fma`, which a browser's processor isn't asked for: it is
+/// put together from a hundred steps there.
+pub fn long(x: f64, y: f64) -> f64 {
+    let (x, y) = (x.abs(), y.abs());
+    let (a, b) = if x < y { (y, x) } else { (x, y) };
+    // it adds less than half of the last digit
+    if b < a * 1e-9 {
+        return a;
+    }
+    if !(a < 1e140 && b > 1e-140) || b < a * 1e-7 {
+        return x.hypot(y);
+    }
+    // what a product loses when it is rounded
+    let square = |v: f64| { let (s, t) = (v * v, v * 134217729.0); let h = t - (t - v); let l = v - h; (s, ((h * h - s) + 2.0 * h * l) + l * l) };
+    let ((p, p2), (q, q2)) = (square(a), square(b));
+    let s = p + q;
+    let s2 = (p - s + q) + (p2 + q2);
+    let r = s.sqrt();
+    let (t, t2) = square(r);
+    let more = ((s - t) + (s2 - t2)) / (2.0 * r);
+    // so near the middle between two numbers that this isn't enough to tell which is nearer
+    let (low, high) = (r + (more - r * 1e-28), r + (more + r * 1e-28));
+    if low == high { low } else { x.hypot(y) }
+}
 pub fn sin(x: f64) -> f64 {
     if whole(x / PI) { 0.0 } else { crate::js::sin(x) }
+}
+/// one of these four for a whole row, as `sin` and `cos` here and the browser's `exp` and `ln`
+pub fn row(f: crate::js::Row, a: &mut [f64]) {
+    use crate::js::Row;
+    let mut was = [0.0; 256];
+    for a in a.chunks_mut(256) {
+        let was = &mut was[..a.len()];
+        was.copy_from_slice(a);
+        crate::js::row(f, a);
+        match f {
+            Row::Sin => a.iter_mut().zip(was).for_each(|(y, x)| if whole(*x / PI) { *y = 0.0 }),
+            Row::Cos => a.iter_mut().zip(was).for_each(|(y, x)| if whole(*x / PI - 0.5) { *y = 0.0 }),
+            _ => {}
+        }
+    }
 }
 pub fn cos(x: f64) -> f64 {
     if whole(x / PI - 0.5) { 0.0 } else { crate::js::cos(x) }

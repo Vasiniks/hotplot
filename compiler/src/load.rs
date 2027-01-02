@@ -1,15 +1,16 @@
 //! The files of a project -> every declaration of its source, in order, with what a name means settled.
 use crate::build::Refused;
-use crate::declaration::{Decl, Field, Kind, Var};
+use crate::declaration::{Decl, Field, Kind, Place, Var};
 use crate::fragile::is_fragile;
+use crate::graphs::{Product, SURFACE, product};
 use crate::groups::{apart, joined_path};
 use crate::json::Object;
 use crate::parts::{Parts, all_of, put_in_place};
-use crate::project::Project;
+use crate::project::{NOTEBOOK, Project};
 use crate::room;
 use crate::settings;
 use crate::syntax::{COLORS, OWN, colored, read, yields};
-use crate::tree::{Held, Names, Node, Str, Tree, any, bound_in, grouped, is_action, name, op, over, transposed, with_bound};
+use crate::tree::{Held, Names, Node, Sign, Str, Tree, any, bound_in, compare, grouped, is_action, name, op, over, transposed, with_bound};
 use Node::*;
 use serde_json::json;
 
@@ -33,10 +34,17 @@ pub fn load(project: &Project) -> Result<Source, Refused> {
     words.dedup();
     let defined = given_names(&items);
     given_back(&mut items, &defined);
+    let built: Vec<Place> = items.iter().filter(|d| d.is_construction()).map(|d| d.at.clone()).collect();
+    if let [first, second, ..] = &built[..] {
+        return Err(Refused(format!("{second}: a second construction (Desmos has one; the first: {first})")));
+    }
     let (items, mut parts) = put_in_place(items).map_err(Refused::from)?;
     (parts.loops, parts.words) = (loops, words);
     let (mut decls, mut ticker) = (vec![], None);
     in_order(items.into_iter().flat_map(|d| apart(d, &[])).collect(), None, &mut decls, &mut ticker)?;
+    if in_notebook(project) {
+        decls = without_twice(decls);
+    }
     let mut all: Vec<&mut Decl> = decls.iter_mut().chain(&mut ticker).collect();
     settle_names(&mut all);
     let rest = match project.json("graph.json")? {
@@ -48,7 +56,40 @@ pub fn load(project: &Project) -> Result<Source, Refused> {
         let told = settings::read(&text).map_err(|(line, what)| Refused(format!("{}:{line}: {what}", settings::FILE)))?;
         settings::put(&mut rest, told);
     }
+    let of = product(&rest);
+    if of == Some(Product::Space) {
+        decls.iter_mut().for_each(surface);
+    }
+    if let (Some(at), true) = (built.first(), of != Some(Product::Geometry)) {
+        let (word, file) = (settings::GEOMETRY, settings::FILE);
+        return Err(Refused(format!("{at}: a construction is for Desmos Geometry: write `product: \"{word}\"` in {file} (a folder with this name: folder \"construction\")")));
+    }
     Ok(Source { decls, ticker, rest, parts })
+}
+
+/// z = x * y: in a graph in space that is a surface, and no definition of z
+fn surface(d: &mut Decl) {
+    let is_enum = d.group.as_ref().is_some_and(|(kind, ..)| *kind == Kind::Enum);
+    if d.is(Kind::Define) && SURFACE.contains(&&**d.name()) && d.bare && !d.has_params() && !is_enum {
+        let left = name(d.name().clone());
+        d.body = d.body.take().map(|x| compare(left, Sign::Equal, x));
+        (d.kind, d.name, d.surface, d.bare, d.var) = (Kind::Draw, None, true, false, Var::No);
+    }
+}
+
+/// is this one of the graphs of a notebook?
+fn in_notebook(project: &Project) -> bool {
+    project.text("../notebook.json").is_some()
+}
+
+/// a name of the page that this graph defines once more is its own here
+fn without_twice(decls: Vec<Decl>) -> Vec<Decl> {
+    let Some(page) = decls.iter().position(|d| d.is(Kind::Folder) && &**d.name() == NOTEBOOK) else { return decls };
+    let of_page = |d: &Decl| d.home == Some(page);
+    let own: Names = decls.iter().filter(|d| d.is_named() && !of_page(d)).map(|d| d.name().clone()).collect();
+    let stays: Vec<bool> = decls.iter().map(|d| !of_page(d) || d.is_named() && !own.contains(d.name())).collect();
+    let new: Vec<usize> = stays.iter().scan(0, |n, stays| { let at = *n; *n += usize::from(*stays); Some(at) }).collect();
+    decls.into_iter().zip(&stays).filter(|(_, stays)| **stays).map(|(mut d, _)| { d.home = d.home.map(|h| new[h]); d }).collect()
 }
 
 /// the declarations of a file and those it includes
@@ -58,11 +99,19 @@ fn file(project: &Project, name: &str, asked: &str, seen: &mut Vec<String>, out:
     }
     let Some(text) = project.text(name) else { return Err(Refused(format!("{asked}: no such file: {name}"))) };
     seen.push(name.into());
+    let (in_notebook, of_page) = (in_notebook(project), name.starts_with("../"));
     for d in read(&text, &name.into())? {
-        if d.is(Kind::Include) {
-            file(project, d.name(), &d.at.to_string(), seen, out)?;
-        } else {
+        if !d.is(Kind::Include) {
             out.push(d);
+        } else if of_page || !in_notebook || !d.name().starts_with("../") {
+            let name = if in_notebook && of_page { format!("../{}", d.name()) } else { d.name().to_string() };
+            file(project, &name, &d.at.to_string(), seen, out)?;
+        } else {
+            // the names of its page
+            let mut around = read(&format!("folder \"{NOTEBOOK}\"\n    p = 0\n"), &d.at.file)?.remove(0);
+            (around.items, around.at) = (vec![], d.at.clone());
+            file(project, d.name(), &d.at.to_string(), seen, &mut around.items)?;
+            out.push(around);
         }
     }
     Ok(())

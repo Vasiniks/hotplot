@@ -3,7 +3,7 @@
 //! Only names change: every other character of every formula stays. A name nobody knows stops it.
 use crate::build::Refused;
 use crate::formula::{Kind, scan, split_define, with_braces};
-use crate::graphs::{formula_of, formulas_of, items, items_mut, labels, spots, text_of, ticker_spots};
+use crate::graphs::{ONLY_THERE, Product, formula_of, formulas_of, items, items_mut, labels, product, spots, text_of, ticker_spots};
 use crate::json::Object;
 use crate::names::{Locals, desmos};
 use crate::project::NamesOf;
@@ -63,7 +63,8 @@ impl Renamer {
 /// prefix: how notes start that keep a definition
 pub fn rename(state: &Object, names: &IndexMap<Str, Str>, locals: &NamesOf, ids: &[(Str, Str)], prefix: Option<&str>) -> Result<Object, Refused> {
     let turned = |key: &Str| locals.get(key).into_iter().flatten().map(|(new, old)| (old.clone(), new.clone())).collect::<IndexMap<Str, Str>>();
-    let all: IndexMap<Str, Str> = names.iter().map(|(new, old)| (old.clone(), desmos(new))).collect();
+    let all: IndexMap<Str, Str> = names.iter().map(|(new, old)| (old.clone(), if old.starts_with(crate::signs::OBJECT) { old.clone() } else { desmos(new) })).collect();
+    let space = product(state) == Some(Product::Space); // z = x * y defines nothing there
     let mut own: IndexMap<Str, IndexMap<Str, Str>> = ids.iter().map(|(key, id)| (id.clone(), turned(key))).collect();
     own.insert("ticker".into(), turned(&"ticker".into()));
     let mut any = HashMap::new();
@@ -75,7 +76,7 @@ pub fn rename(state: &Object, names: &IndexMap<Str, Str>, locals: &NamesOf, ids:
     for e in items(state).iter().filter_map(Value::as_object) {
         let columns = e.get("columns").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_object);
         let defined = columns.map(|c| format!("{}=", text_of(c, "latex"))).chain([formula_of(e, prefix).into()]);
-        unknown.extend(defined.filter_map(|latex| split_define(&latex).name).filter(|n| !all.contains_key(n)));
+        unknown.extend(defined.filter_map(|latex| split_define(&latex).name).filter(|n| !all.contains_key(n) && !(space && ONLY_THERE.contains(&&**n))));
     }
     if !unknown.is_empty() {
         unknown.sort();

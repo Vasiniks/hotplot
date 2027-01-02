@@ -29,7 +29,7 @@ const TYPES = 'num|number|numbers|list|point|points|color|colors|shape|shapes|pa
 const HEAD = new RegExp(`^(?:draw +)?(?:var +|fcn +|action +|(?:${TYPES}) +(?=[^=]*=))?(${WORD}) *(\\([^()]*\\))? *(=(?!=)|$)`);
 const TITLE = new RegExp(`^(?:"(?:[^"\\\\]|\\\\.)*"|${WORD}(?: +\\w+)*)$`);
 const NO_TITLE = /^(?:(?:ticker|every|if|then|else|with|for|action|when|match|table|record|enum|image|sequence|part|include|raw)\b|quote$)/;
-const OPTION = /^[A-Za-z]+ *:(?!:)/;
+const OPTION = /^[A-Za-z]+(?:3D[a-z]+)? *:(?!:)/;
 const TOKEN = /#.*$|"(?:[^"\\]|\\.)*"?|(?:[A-Za-z]|[\u0370-\u03ff])[A-Za-z0-9_]*|\d+(?:\.\d+)?|./gm;
 
 const depth = (line: string) => line.search(/\S/);

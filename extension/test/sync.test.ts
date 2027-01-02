@@ -1,6 +1,7 @@
 // The sync against the real compiler (python -m, one process for all questions) and a stand-in for Desmos.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +9,7 @@ import type { Files, Program, Told, WrittenBack } from '../src/compiler/client.t
 import type { Loose, Saved, Status } from '../src/editor/sync.ts';
 import { Sync } from '../src/editor/sync.ts';
 import type { Graph, Item } from '../src/shared/graph.ts';
-import { merged } from '../src/shared/graph.ts';
+import { CONSTRUCTION, merged } from '../src/shared/graph.ts';
 
 const python = spawn('python', ['-X', 'utf8', '-u', '-c', 'import sys, json\nfrom hotplot.service import call\nfor q in sys.stdin: print(json.dumps(call(json.loads(q))), flush=True)'], { cwd: fileURLToPath(new URL('../../', import.meta.url)), stdio: ['pipe', 'pipe', 'inherit'] });
 const answers = createInterface({ input: python.stdout })[Symbol.asyncIterator]();
@@ -205,4 +206,65 @@ test('moved by hand while a change of the code is on its way: the answer brings 
   assert.equal(t.files[SETTINGS], 'viewport: x 5 to 9, y -1 to 1\nshowGrid: yes\nrandomSeed: "abc"\n');
   assert.equal(t.text, 'num a = 3\nnum b = 2\n'); assert.equal(t.graph.graph.showGrid, true);
   assert.deepEqual(t.latex(), ['a=3', 'b=2']);
+});
+
+// ---- the other calculators of Desmos: graphs made with the real tools (tests/graphs)
+const recorded = (name: string): Graph => JSON.parse(readFileSync(new URL(`../../tests/graphs/${name}.json`, import.meta.url), 'utf8'));
+const CONSTRUCTING = { viewport: { xmin: -10, xmax: 10, ymin: -8, ymax: 8 }, showGrid: false, showXAxis: false, showYAxis: false, degreeMode: true, product: 'geometry-calculator', measureAnglesInDegrees: true };
+const paperOnly = (): Graph => ({ version: 11, graph: structuredClone(CONSTRUCTING), expressions: { list: [{ type: 'folder', id: CONSTRUCTION, title: 'geometry', secret: true }, { type: 'expression', id: '1', color: '#c74440' }] } });
+
+for (const name of ['geometry-tools', 'geometry-moves', 'space']) test(`a graph of another calculator becomes code and stays as it is: ${name}`, async () => {
+  const t = new Table(recorded(name)), was = structuredClone(t.graph);
+  void t.sync.opened(t.graph, null); await t.sync.rest();
+  assert.equal(t.status.is, 'same');
+  assert.match(t.files['graph.settings']!, new RegExp(`^product: "${was.graph.product}"\n`));
+  assert.equal(t.applies.length, 0);
+  await t.type(t.text + '\nquote "one more"\n');
+  assert.equal(t.applies.length, 1);
+  assert.deepEqual(t.graph.expressions.list.filter(e => e.text !== 'one more').map(e => [e.id, e.latex]), was.expressions.list.filter(e => e.latex || e.type !== 'expression').map(e => [e.id, e.latex]));
+});
+
+test('an empty page of Desmos Geometry: code, and what the tools make', async () => {
+  const t = await table('', paperOnly());
+  assert.equal(t.text, ''); assert.match(t.files['graph.settings']!, /^product: "geometry-calculator"\nviewport: /);
+  await t.type('construction\n    point A = (0, 0)\n    point B = (3, 0)\n    var side = segment(A, B)\n');
+  assert.equal(t.status.is, 'same');
+  const drawn = t.graph.expressions.list.filter(e => e.folderId === CONSTRUCTION);
+  assert.equal(drawn.length, 3);
+  // a point set with the tool
+  await t.edit((_, list) => list.push({ type: 'expression', id: '77', latex: '\\token{77}=\\left(1,2\\right)', color: '#6042a6', folderId: CONSTRUCTION }));
+  assert.match(t.text, /\n {4}point point77 = \(1, 2\)\n/);
+  assert.deepEqual(t.loose, []);
+  // and taken away
+  await t.edit((_, list) => list.splice(list.findIndex(e => e.id === '77'), 1));
+  assert.doesNotMatch(t.text, /point77/);
+  assert.equal(t.graph.graph.product, 'geometry-calculator');
+});
+
+test('a deleted settings file doesn’t make another calculator’s program of it', async () => {
+  const t = await table('', paperOnly());
+  t.files = { 'main.plot': '' };
+  await t.type('construction\n    point A = (0, 0)\n    var ring = circle(A, 2)\n');
+  assert.equal(t.status.is, 'same');
+  assert.equal(t.graph.graph.product, 'geometry-calculator');
+});
+
+test('a program for another calculator is refused', async () => {
+  const t = await table('point A = (1, 2)\n', paperOnly()), was = structuredClone(t.graph);
+  t.files = { ...t.files, 'graph.settings': 'showGrid: yes\n' };
+  await t.type('point A = (1, 3)\n');
+  assert.equal(t.status.is, 'refused'); assert.match((t.status as { why: string }).why, /product: "geometry-calculator"/);
+  assert.deepEqual(t.graph, was);
+});
+
+test('turning a graph in space is a line of its settings', async () => {
+  const t = await table('z = x * y\n', { version: 11, graph: { viewport: { xmin: -5, xmax: 5, ymin: -5, ymax: 5, zmin: -5, zmax: 5 }, product: 'graphing-3d', threeDMode: true }, expressions: { list: [] } });
+  assert.equal(t.status.is, 'same'); assert.deepEqual(t.latex(), ['z=x\\cdot y']);
+  assert.match(t.files['graph.settings']!, /^viewport: x -5 to 5, y -5 to 5, z -5 to 5$/m);
+  await t.edit(() => { t.graph.graph.worldRotation3D = [1, 0, 0, 0, 0.70710678118, -0.70710678118, 0, 0.70710678118, 0.70710678118]; });
+  assert.match(t.files['graph.settings']!, /^worldRotation3D: 1, 0, 0, 0, 0.707107, -0.707107, 0, 0.707107, 0.707107$/m);
+  const n = t.applies.length;
+  await t.edit(() => {}); assert.equal(t.applies.length, n);
+  await t.type('z = x * y + 1\n');
+  assert.equal(t.graph.graph.worldRotation3D![4 as never], 0.70710678118);
 });

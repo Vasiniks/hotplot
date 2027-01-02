@@ -86,12 +86,20 @@ impl Locals {
 
 /// a source name for a graph name nobody has named: R_{oundMoney} -> roundMoney, J_{Owned} -> jOwned
 pub fn guess(old: &str) -> String {
+    if old.starts_with(crate::signs::OBJECT) {
+        return guess_object(old, "object");
+    }
     let letters: Vec<char> = old.chars().collect();
     let name = match letters[..] {
         [first, _, ..] => first.to_lowercase().chain(letters.get(3..letters.len() - 1).unwrap_or(&[]).iter().copied()).collect(),
         _ => old.to_string(),
     };
     if is_reserved(&name) || is_fragile(&name) { name + "Value" } else { name }
+}
+
+/// \token{12}, a point: point12
+pub fn guess_object(old: &str, what: &str) -> String {
+    format!("{what}{}", old.trim_start_matches(crate::signs::OBJECT).trim_start_matches("_{").trim_end_matches('}'))
 }
 
 /// the same for a parameter or loop name, without the number `Locals` gave it: s_{lot12} -> slot

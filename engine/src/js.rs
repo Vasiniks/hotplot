@@ -34,3 +34,31 @@ functions! {
     pow pow(x, y) x.powf(y);
     hypot hypot(x, y) libm::hypot(x, y);
 }
+
+/// One of these for a whole row. Each call out of WebAssembly costs more than a sine: this way there is one for all of them.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Row { Sin, Cos, Exp, Ln }
+pub fn row(f: Row, a: &mut [f64]) {
+    #[cfg(target_arch = "wasm32")]
+    match f { Row::Sin => page::sines(a), Row::Cos => page::cosines(a), Row::Exp => page::powers(a), Row::Ln => page::logarithms(a) }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let f = match f { Row::Sin => sin, Row::Cos => cos, Row::Exp => exp, Row::Ln => ln };
+        a.iter_mut().for_each(|x| *x = f(*x));
+    }
+}
+#[cfg(target_arch = "wasm32")]
+mod page {
+    #[wasm_bindgen::prelude::wasm_bindgen(inline_js = "
+export function sines(a) { for (let i = 0; i < a.length; i++) a[i] = Math.sin(a[i]); }
+export function cosines(a) { for (let i = 0; i < a.length; i++) a[i] = Math.cos(a[i]); }
+export function powers(a) { for (let i = 0; i < a.length; i++) a[i] = Math.exp(a[i]); }
+export function logarithms(a) { for (let i = 0; i < a.length; i++) a[i] = Math.log(a[i]); }
+")]
+    extern "C" {
+        pub fn sines(a: &mut [f64]);
+        pub fn cosines(a: &mut [f64]);
+        pub fn powers(a: &mut [f64]);
+        pub fn logarithms(a: &mut [f64]);
+    }
+}

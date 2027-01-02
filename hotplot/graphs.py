@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .formula import normal, proper, read, show, split_define
 from .fragile import FRAGILE
+from .signs import OBJECT
 from .tree import called, children, names_in
 
 # fields of an item that hold a formula
@@ -13,7 +14,8 @@ FORMULAS = ("center", "width", "height", "angle", "opacity", "mask", "colorLatex
             "pointOpacity", "pointSize", "movablePointSize", "labelSize", "labelAngle")
 # formulas one level further down
 INSIDE = {"clickableInfo": ("latex",), "slider": ("min", "max", "step", "animationPeriod"), "domain": ("min", "max"),
-          "parametricDomain": ("min", "max"), "polarDomain": ("min", "max"), "cdf": ("min", "max"),
+          "parametricDomain": ("min", "max"), "polarDomain": ("min", "max"), "parametricDomain3Du": ("min", "max"), "parametricDomain3Dv": ("min", "max"),
+          "parametricDomain3Dr": ("min", "max"), "parametricDomain3Dphi": ("min", "max"), "cdf": ("min", "max"),
           "vizProps": ("binAlignment", "breadth", "axisOffset")}
 IN_LABEL = re.compile(r"\$\{([A-Za-z])_(?:\{([A-Za-z0-9]+)\}|([A-Za-z0-9]+))\}|\$\{([A-Za-z])\}")
 RADIUS = re.compile(r"(?:\\ |\s)*r(?:\\ |\s)*=")
@@ -21,6 +23,10 @@ PICTURE = re.compile(r"data:image/([a-z+]+);base64,")
 
 
 def load(path):
+    return whole(opened(path))
+
+
+def opened(path):
     """a graph file: its JSON, or that JSON as a quoted string (what copying Calc.getState() out of a console gives)"""
     text = Path(path).read_text("utf-8").strip()
     if text[:1] in "'\"" and text[:1] == text[-1:]:
@@ -28,7 +34,7 @@ def load(path):
             text = json.loads(text)
         except ValueError:
             text = re.sub(r"\\(['\"\\])", r"\1", text[1:-1]) if "\\\\" in text else text[1:-1]
-    return whole(json.loads(text))
+    return json.loads(text)
 
 
 UNSAID = {"center": "\\left(0,0\\right)", "width": "10", "height": "10"}
@@ -137,6 +143,57 @@ def labels(text, f):
     return IN_LABEL.sub(g, text)
 
 
+# a construction of Desmos Geometry: the folder its objects are in, what each function makes, and the color Desmos gives that
+CONSTRUCTION = "**dcg_geo_folder**"
+GEOMETRY, SPACE = "geometry-calculator", "graphing-3d"        # what Desmos calls the products a graph belongs to
+TURNS = ("translate", "rotate", "dilate", "reflect")          # give what they are given, elsewhere
+MAKES = {"midpoint": "point", "glider": "point", "intersection": "point", "strictintersection": "point", "center": "point", "start": "point", "end": "point",
+         **{f: f for f in ("segment", "line", "ray", "vector", "polygon", "circle", "arc", "angle")}, "parallel": "line", "perpendicular": "line",
+         "anglebisector": "ray", "directedangle": "angle", "coterminal": "angle", "supplement": "angle"}
+TINTS = {"point": "#6042a6", "circle": "#388c46", "arc": "#388c46", "angle": "#000000", "move": "#aaaaaa"}      # everything else: LINES
+LINES = "#2d70b3"
+
+
+SURFACE = ("z", "ρ", "r")                                     # z = x * y is a surface in space, as y = x^2 is a curve everywhere
+ONLY_THERE = {"z", "ρ", "φ"}                                  # letters that mean something in space, and can't be defined there
+OF_SURFACES = {"u", "v"}                                      # (u, v, u * v) is a surface, too, unless they are defined
+
+
+def letters(rest, defined=()):
+    """the letters that mean something by themselves in this product, beside those of every graph"""
+    return ONLY_THERE | OF_SURFACES - set(defined) if product(rest) == SPACE else set()
+
+
+def product(state):
+    """GEOMETRY, SPACE, or None: the graphing calculator"""
+    p = ((state or {}).get("graph") or {}).get("product")
+    return p if p in (GEOMETRY, SPACE) else None
+
+
+def object_of(x, trees, params, seen=()):
+    """what a formula of a construction makes: "point", "segment", "circle" ...; a number: what it is given at this place; None: not known"""
+    x = called(x)
+    k, given = x[0], params.get(seen[-1]) if seen else None
+    if k == "group":
+        return "point" if len(x[1]) == 2 else None
+    if k == "name" and given and x[1] in given:
+        return given.index(x[1])
+    if k == "name" and x[1] in trees and x[1] not in seen:
+        return object_of(trees[x[1]], {**trees, x[1]: x}, {**params, x[1]: None}, (*seen, x[1])) if params.get(x[1]) is None else None
+    if k == "call" and x[1][0] == "\\":
+        f = x[1][1:]
+        return object_of(x[2][0], trees, params, seen) if f in TURNS and x[2] else MAKES.get(f)
+    if k == "call" and x[1] in trees and x[1] not in seen:
+        made = object_of(trees[x[1]], trees, params, (*seen, x[1]))
+        return made if not isinstance(made, int) else object_of(x[2][made], trees, params, seen) if made < len(x[2]) else None
+    return MAKES.get(x[2]) if k == "member" else None
+
+
+def tint(name, trees, params):
+    """the color Desmos gives a new object of a construction"""
+    return TINTS["move"] if params.get(name) is not None else TINTS.get(object_of(trees[name], trees, params), LINES)
+
+
 class Kinds:
     """what the definitions are: "number", "point", "shape", "color", "action", "equation" (or lists of them)"""
     FIRST = {"join", "sort", "shuffle", "unique", "random", "mean", "total", "repeat", "max", "min", "median"}
@@ -144,10 +201,14 @@ class Kinds:
             "arc": "shape", "triangle": "shape", "rgb": "color", "hsv": "color", "okhsv": "color", "oklab": "color",
             "oklch": "color", "lab": "color", "midpoint": "point", "histogram": "shape", "dotplot": "shape",
             "boxplot": "shape", "rotate": "shape", "dilate": "shape", "translate": "shape", "reflect": "shape",
-            "transpose": "matrix", "rref": "matrix", "rows": "matrix", "columns": "matrix"}
+            "parallel": "shape", "perpendicular": "shape", "anglebisector": "shape", "glider": "point", "intersection": "point", "center": "point",
+            "start": "point", "end": "point", "vertices": "point", "segments": "shape",
+            "transpose": "matrix", "rref": "matrix", "rows": "matrix", "columns": "matrix", "sphere": "shape"}
 
-    def __init__(self, trees, params):
-        self.trees, self.params, self.known = trees, params, {}
+    PARTS = {"center", "start", "end", "vertices", "segments"}      # of an object: ball.center
+
+    def __init__(self, trees, params, space=False):
+        self.trees, self.params, self.known, self.space = trees, params, {}, space
         self.asked, self.lists, self.cut = {}, {}, 0
 
     def of(self, name):
@@ -178,8 +239,8 @@ class Kinds:
             return "matrix"
         if k == "at" and x[2][0:1] and x[2][0][0] == "cell" and all(len(ys) == 1 and not self.several(ys[0], own) for ys in x[2][0][1:]):
             return "number"
-        if k == "member" and self.MADE.get(x[2]) == "matrix":
-            return "matrix"
+        if k == "member" and (self.MADE.get(x[2]) == "matrix" or x[2] in self.PARTS):
+            return self.MADE[x[2]]
         if k in ("neg", "at"):
             return self.kind(x[1], own)
         if k == "list":
@@ -187,7 +248,7 @@ class Kinds:
         if k == "range":
             return "number"
         if k == "group":
-            return "action" if any(self.kind(y, own) == "action" for y in x[1]) else "point" if len(x[1]) == 2 else "number"
+            return "action" if any(self.kind(y, own) == "action" for y in x[1]) else "point" if len(x[1]) == 2 or self.space and len(x[1]) == 3 else "number"
         if k == "when":
             vs = [v for _, v in x[1]] + ([x[2]] if x[2] else [])
             return next((s for s in (self.kind(v, own) for v in vs) if s != "number"), "number")
@@ -205,6 +266,7 @@ class Kinds:
     ONE = {"total", "length", "count", "mean", "median", "max", "min", "stdev", "stdevp", "var", "varp", "mad", "cov", "covp", "corr", "spearman", "polygon",
            "discretedist", "ztest", "ttest", "zproptest", "chisqtest", "chisqgof", "tscore"}
     MATRICES = {"rows", "columns"}                            # give a list of matrices
+    PIECES = {"vertices", "segments", "angles", "directedangles"}      # of a polygon
 
     def listed(self, name, seen):
         """is this definition a list, by itself?"""
@@ -249,7 +311,7 @@ class Kinds:
                 return False
             if f == "random":                                 # random(list) picks one, random(3) and random(list, 1) make a list
                 return len(x[2]) > 1 or len(x[2]) == 1 and not go(x[2][0])
-            return f in self.LISTS | self.MATRICES or f not in self.ONE and any(go(y) for y in x[2])
+            return f in self.LISTS | self.MATRICES | self.PIECES or f not in self.ONE and any(go(y) for y in x[2])
         if k == "with":
             return self.many(x[1], {**(own if isinstance(own, dict) else dict.fromkeys(own, False)), **{n: go(v) for n, v in x[2]}}, seen)
         if k == "at":
@@ -257,7 +319,7 @@ class Kinds:
         if k == "grid":
             return False
         if k == "member":
-            return x[2] in self.MATRICES or x[2] not in self.ONE | {"random"} and go(x[1])
+            return x[2] in self.MATRICES | self.PIECES or x[2] not in self.ONE | {"random"} and go(x[1])
         if k == "when":
             return any(go(c) or go(v) for c, v in x[1]) or bool(x[2]) and go(x[2])
         return any(go(y) for y in children(x))
@@ -280,6 +342,10 @@ class Kinds:
     def draws(self, x, params, complex_=False):
         """does Desmos draw this when it isn't hidden? Of functions those that make a number out of one number, whatever that is called"""
         kind = self.kind(x, set(params or ()))
+        if params is None and object_of(x, self.trees, self.params) == "angle":
+            return True
+        if self.space:                                        # functions of x, y or both are surfaces there; formulas behind a name are not
+            return kind == "number" and set(params) in ({"x"}, {"y"}, {"x", "y"}) if params is not None else kind in ("point", "shape", "equation")
         if params is not None:
             return len(params) == 1 and kind == "number" and (params == ["x"] or not complex_) and not self.opens(x, params[0])
         free = {"x", "y", "t", "\\theta", *(["i"] if complex_ else [])} - set(self.trees)

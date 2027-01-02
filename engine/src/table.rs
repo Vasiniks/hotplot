@@ -114,6 +114,7 @@ impl Graph {
             for p in PARTS {
                 if let Some(l) = c[p].as_str().filter(|l| !l.is_empty()) {
                     let l = l.to_string();
+                    self.writing = format!("id{id}::tr0::tc{k}::{}{k}", match p { "colorLatex" => "cl", "pointSize" => "ps", "pointOpacity" => "po", "lineWidth" => "lw", _ => "lo" });
                     column.parts.push((p, self.add_formula(&format!("table {id} column {k} {p}"), &l, at)));
                 }
             }
@@ -121,6 +122,7 @@ impl Graph {
                 let again = !local && list.iter().enumerate().any(|(j, _)| j != k && heads[j] == heads[k]);
                 let mut cells = vec![];
                 for (row, text) in typed(c).into_iter().enumerate() {
+                    self.writing = format!("id{id}::tr{}::tc{k}", row + 1);
                     let (cell, d) = self.read_cell(text, &format!("table {id} column {k} row {row} "), n, &locals, at);
                     cells.push(cell);
                     column.cells.push(d);
@@ -149,6 +151,7 @@ impl Graph {
                 } else if split_define(latex).is_some_and(|s| s.1.is_some()) {
                     wrong(format!("{HEADER} Function definitions are not allowed."))
                 } else {
+                    self.writing = format!("id{id}::tr0::tc{k}");
                     match self.read(latex) {
                         Err(e) if e.unknown => Err(e),
                         Err(_) => wrong(generic()),

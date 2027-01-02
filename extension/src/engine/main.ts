@@ -20,7 +20,7 @@ interface Running extends Filmed, Measured {
 }
 interface Engine { default(): Promise<unknown>; pictures_from(f: (url: string) => Promise<ImageBitmap | null>): void; start(canvas: HTMLCanvasElement, state: string, options: string): Promise<Running> }
 
-const NUMBER = 1, POINT = 3, NUMBERS = 7, POINTS = 9;         // engine/src/print.rs
+const NUMBER = 1, POINT = 3, NUMBERS = 7, POINTS = 9, SPACE_POINT = 100, SPACE_POINTS = 101;         // engine/src/print.rs
 const NAME = /^\s*((?:\\[A-Za-z]+|[A-Za-z])(?:_(?:\{[A-Za-z0-9]+\}|[A-Za-z0-9]))?)\s*=/;
 const pictures = new Map<number, (picture: ImageBitmap | null) => void>();
 let asked = 0;
@@ -101,9 +101,9 @@ function values(engine: Running, ids: string[]) {
     try {
       const { type, value: v } = JSON.parse(engine.value(name)) as { type: number; value: unknown };
       if (type === NUMBER) out[id] = { text: digits(v) };
-      else if (Array.isArray(v) && type === POINT) out[id] = { text: `(${v.map(digits).join(', ')})` };
+      else if (Array.isArray(v) && (type === POINT || type === SPACE_POINT)) out[id] = { text: `(${v.map(digits).join(', ')})` };
       else if (Array.isArray(v) && type === NUMBERS) out[id] = { text: listed(v) };
-      else if (Array.isArray(v) && type === POINTS) out[id] = { text: `${v.length} points` };
+      else if (Array.isArray(v) && (type === POINTS || type === SPACE_POINTS)) out[id] = { text: `${v.length} points` };
     } catch { /* a function or an action has no value */ }
   }
   return out;

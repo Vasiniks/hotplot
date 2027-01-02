@@ -40,6 +40,8 @@ pub enum Ink {
     Sign { icon: Icon, size: f32 },
     /// the same, turned by so many degrees to the right
     Turned { icon: Icon, size: f32, by: u16 },
+    /// parts written while the program runs (tokens.rs), in a square so wide; its upper left corner is the place
+    Drawing { which: u16, round: u16, size: f32 },
     /// the same, cut to the coloured circle it stands in
     InCircle { icon: Icon },
     Box { w: f32, h: f32 },
@@ -217,6 +219,7 @@ const SHAPES: u8 = 254;
 pub(crate) const CORNERS: u8 = 253;
 pub(crate) const SHADOWS: u8 = 252;
 const THUMBS: u8 = 251;
+const DRAWINGS: u8 = 250;
 
 type Fonts = Vec<Option<AnyFont>>;
 fn fonts() -> &'static Fonts {
@@ -285,6 +288,18 @@ pub fn trace_letter(face: Face, c: char, size: f32, tall: f32, x: f32, y: f32, b
         let s = size / f.units_per_em().unwrap_or(1000.0);
         letter(f, g, |p| (x + p.x * s, y - p.y * s * tall), b);
     }
+}
+/// a letter with its foot at nothing, by its place in a font
+pub fn trace_own(font_: u8, g: GlyphId, size: f32, b: &mut PathBuilder) {
+    if let Some(f) = font(font_) {
+        let s = size / f.units_per_em().unwrap_or(1000.0);
+        letter(f, g, |p| (p.x * s, -p.y * s), b);
+    }
+}
+/// which font has it, if any
+pub fn which(face: Face, c: char) -> Option<(u8, GlyphId)> {
+    let (k, g, _) = find(face, c);
+    (g.0 != u16::MAX && font(k).is_some()).then_some((k, g))
 }
 /// The outlines of marks, `s` times as large. `level`: letters stand on whole pixels.
 pub fn trace(marks: &[Mark], s: f32, at: [f32; 2], level: bool, b: &mut PathBuilder) {
@@ -368,6 +383,8 @@ impl Glyphs {
             boxes::corner(size, key.tall as f32 / 4.0)
         } else if key.font == SHADOWS {
             boxes::shadow(size, key.tall as f32 / 4.0)
+        } else if key.font == DRAWINGS {
+            crate::tokens::drawn(key.glyph, key.tall).and_then(|p| icons::draw_text(&p, size, [(key.part % 4) as f32 / 4.0, (key.part / 4) as f32 / 4.0]))
         } else if key.font == THUMBS {
             self.thumbs.get(key.glyph as usize).and_then(|(w, h, p)| boxes::thumb(*w, *h, p, size, part * 4.0))
         } else {
@@ -457,6 +474,10 @@ impl Glyphs {
                         (px, part) = (px + 1.0, 0);
                     }
                     (Key { font, glyph: glyph.0, size: (size * s * 4.0).round() as u16, part, tall: (tall * 64.0).round() as u16 }, px, my.round())
+                }
+                Ink::Drawing { which, round, size } => {
+                    let ((px, right), (py, lower)) = (quarter(mx), quarter(my));
+                    (Key { font: DRAWINGS, glyph: which, size: (size * s * 4.0).round() as u16, part: (right + 4 * lower) as u8, tall: round }, px, py)
                 }
                 Ink::InCircle { icon } => {
                     let size = (35.0 * s).round();

@@ -98,6 +98,8 @@ enum Held {
     Stretch(P, Area, [bool; 2]),
     /// a movable point, how far its middle is from the mouse, and whether it has moved
     Point(usize, P, bool),
+    /// an object of the geometry calculator, where the mouse took it, and whether it has moved
+    Carry(usize, P, bool),
     /// a handle of a picture, the same
     Grip(Grip, P, bool),
     /// a picture, and how often the mouse moved since: it goes on as `Paper`
@@ -183,6 +185,8 @@ impl Hand {
 
     /// Before every picture. The grey points are worked out again if a curve or the view changed.
     pub fn marks(&mut self, g: &mut Graph) -> Marks {
+        // the paper of the 3D calculator is a box: spin.rs
+        if g.space.is_some() { return Marks::default() }
         self.bring_up(g, true);
         let unit = [(g.viewport[1] - g.viewport[0]) / g.size.0, (g.viewport[3] - g.viewport[2]) / g.size.1];
         let wide = [g.viewport[1] - g.viewport[0], g.viewport[3] - g.viewport[2]];
@@ -227,10 +231,10 @@ impl Hand {
             (self.hover, self.known) = (None, Some(key));
             self.search = (g.options["pointsOfInterest"] != false).then(|| (crate::interest::Search::new(g, i), self.now));
         }
-        // what takes long waits until nothing moves
-        let Some((search, since)) = self.search.as_mut().filter(|s| !g.live || picture && !(self.slow && self.now - s.1 < 0.1)) else { return };
+        // what takes long waits until nothing moves (the next step of a wheel comes within 20 ms, a frame of a slow screen too)
+        let Some((search, since)) = self.search.as_mut().filter(|s| !g.live || picture && !(self.slow && self.now - s.1 < 0.025)) else { return };
         let begun = web_time::Instant::now();
-        if !search.go(g, g.live.then(|| begun + web_time::Duration::from_millis(3))) {
+        if !search.go(g, g.live.then(|| begun + web_time::Duration::from_millis(if self.slow && self.now - *since > 0.05 { 8 } else { 4 }))) {
             self.slow = true;
             return;
         }
@@ -299,6 +303,7 @@ impl Hand {
     // ---------------------------------------------------------------- the button
 
     pub fn press(&mut self, g: &mut Graph, at: P, shift: bool) -> Did {
+        if g.space.is_some() { return Did::default() }
         self.way = None;
         self.nothing = false;
         self.bring_up(g, false);
@@ -315,6 +320,7 @@ impl Hand {
         }
         let trace = g.options["trace"] != false;
         let place = v.under(at[0], at[1]);
+        g.carried = None;
         self.held = if self.boxed(at) {
             Held::Done
         } else if let Some(i) = g.grab(place[0], place[1]) {
@@ -340,7 +346,11 @@ impl Hand {
         } else if let Some((i, k)) = g.hit(place[0], place[1]).filter(|h| !trace || g.items[h.0].kind != Kind::Image || curve_near(g, &v, at).is_none()) {
             self.over = Some((i, k - 1, true));
             Held::Click(i, k)
-        } else if let Some(p) = point_near(g, &v, at) {
+        } else if let Some(c) = g.carries(place[0], place[1]) {
+            let i = c.item;
+            g.carried = Some(c);
+            Held::Carry(i, place, false)
+        } else if let Some(p) = point_near(g, &v, at).filter(|_| !g.names.geometry) {
             match self.points.iter().position(|q| *q == p) {
                 Some(k) => { self.points.remove(k); }
                 // one with a label has said it already
@@ -373,6 +383,7 @@ impl Hand {
 
     /// the mouse is somewhere else, with the button held or not
     pub fn moved(&mut self, g: &mut Graph, at: P, shift: bool) -> Did {
+        if g.space.is_some() { return Did::default() }
         let mut did = Did::default();
         let v = View::new(g, 1.0);
         // a number right between two shorter ones becomes the one to the right or below, as in Desmos
@@ -387,6 +398,11 @@ impl Hand {
                     did.drag = Some((i, to));
                     self.held = Held::Point(i, off, true);
                 }
+            }
+            Held::Carry(i, from, _) => {
+                let p = v.under(at[0], at[1]);
+                did.drag = Some((i, [p[0] - from[0] + tie[0], p[1] - from[1] + tie[1]]));
+                self.held = Held::Carry(i, from, true);
             }
             Held::Grip(grip, off, _) => {
                 let p = v.under(at[0], at[1]);
@@ -422,7 +438,7 @@ impl Hand {
         if self.hover.is_some() && hover.is_none() {
             (self.hover, did.cursor) = (None, Cursor::Plain);
         }
-        if matches!(held, Held::Point(_, _, true) | Held::Grip(_, _, true) | Held::Picture(_)) {
+        if matches!(held, Held::Point(_, _, true) | Held::Carry(_, _, true) | Held::Grip(_, _, true) | Held::Picture(_)) {
             did.cursor = Cursor::Plain;
             if !matches!(held, Held::Point(..)) {
                 self.grow(None);
@@ -457,6 +473,7 @@ impl Hand {
                 self.grow(Some((h.item, Some(h.side))));
                 return Cursor::Move;
             }
+            Held::Carry(..) => return Cursor::Plain,
             Held::Click(..) => return Cursor::Hand,
             Held::Paper(..) | Held::Picture(_) | Held::Trace => return Cursor::Plain,
             Held::Nothing | Held::Done => {}
@@ -563,6 +580,58 @@ pub fn to_line(v: &View, lines: &[Vec<P>], at: P) -> Option<(f64, P)> {
     best
 }
 
+/// The curves of an item that the mouse can take hold of here. None where lines are everywhere: whoever presses there wants to move the paper, and
+/// there would be no place left to do it (\gcd(x,y)<2 seen as a whole).
+fn around(g: &mut Graph, i: usize, v: &View, at: P) -> Option<std::sync::Arc<Vec<crate::curves::Drawn>>> {
+    let all = if g.large.contains(&i) {
+        g.curves_at(i, v.under(at[0], at[1]), 64.0)?
+    } else {
+        g.show(i);
+        match g.shown[i].as_ref().map(|s| &s.what) { Some(What::Curves(all)) => all.clone(), _ => return None }
+    };
+    // (a function of x can always be taken hold of, as in Desmos, and each curve of a list is looked at alone)
+    let plane = g.items[i].curve.as_ref().is_some_and(|c| c.shape == Shape::Plane);
+    if plane && all.iter().any(|d| crowded(v, d, at)) {
+        return None;
+    }
+    Some(all)
+}
+/// is there so much line around a pixel, or so many small pieces, that every place is near one?
+fn crowded(v: &View, d: &crate::curves::Drawn, at: P) -> bool {
+    // half of a square; a line right through it counts 1
+    const HALF: f64 = 20.0;
+    const DENSE: f64 = 5.0;
+    // and half of a larger one for the pieces
+    const WIDE: f64 = 60.0;
+    const PIECES: usize = 6;
+    let (mut long, mut pieces) = (0.0, 0);
+    for l in &d.lines {
+        let there = |p: &P| { let q = v.pixel(*p); (q[0] - at[0]).abs() < WIDE && (q[1] - at[1]).abs() < WIDE };
+        pieces += l.iter().any(there) as usize;
+        let Some(first) = l.first() else { continue };
+        let mut a = v.pixel(*first);
+        for q in &l[1..] {
+            let b = v.pixel(*q);
+            // the part of it inside the square
+            let (mut from, mut to) = (0.0f64, 1.0f64);
+            for k in 0..2 {
+                let (d, low, high) = (b[k] - a[k], at[k] - HALF - a[k], at[k] + HALF - a[k]);
+                if d == 0.0 {
+                    if low > 0.0 || high < 0.0 { to = -1.0 }
+                } else {
+                    let (s, t) = (low / d, high / d);
+                    (from, to) = (from.max(s.min(t)), to.min(s.max(t)));
+                }
+            }
+            if to > from {
+                long += (to - from) * (b[0] - a[0]).hypot(b[1] - a[1]);
+            }
+            a = b;
+        }
+    }
+    pieces >= PIECES || long / (2.0 * HALF) >= DENSE
+}
+
 /// The curve a click chooses: the topmost whose line is really there, else the nearest. Polar and parametric ones can't be chosen.
 fn curve_near(g: &mut Graph, v: &View, at: P) -> Option<usize> {
     let mut nearest: Option<(f64, usize)> = None;
@@ -570,9 +639,8 @@ fn curve_near(g: &mut Graph, v: &View, at: P) -> Option<usize> {
         if g.items[i].hidden || g.formula_of_item(i).is_none() {
             continue;
         }
-        g.show(i);
         let width = g.part_value(i, "lineWidth").map_or(2.5, |w| w.at(0).num().v());
-        let Some(What::Curves(all)) = g.shown[i].as_ref().map(|s| &s.what) else { continue };
+        let Some(all) = around(g, i, v, at) else { continue };
         let Some(off) = all.iter().filter_map(|d| to_line(v, &d.lines, at)).map(|b| b.0).min_by(f64::total_cmp) else { continue };
         if off <= width / 2.0 + 3.0 && off <= NEAR_CURVE {
             return Some(i);
@@ -606,8 +674,7 @@ fn point_near(g: &mut Graph, v: &View, at: P) -> Option<(usize, u32)> {
 
 /// The point of a curve nearest to a pixel, its x (or y, of a curve of y) with as many digits as can be seen.
 fn traced(g: &mut Graph, i: usize, v: &View, at: P, near: f64) -> Option<P> {
-    g.show(i);
-    let Some(What::Curves(all)) = g.shown[i].as_ref().map(|s| &s.what) else { return None };
+    let all = around(g, i, v, at)?;
     let (_, k, p) = all.iter().filter_map(|d| to_line(v, &d.lines, at).map(|(off, p)| (off, d.index, p))).filter(|b| b.0 <= near).min_by(|a, b| a.0.total_cmp(&b.0))?;
     let f = g.formula_of(i, k as usize)?;
     let q = v.pixel(p);
@@ -719,6 +786,53 @@ mod tests {
     use super::*;
     use serde_json::{json, Value as Json};
 
+    /// tests/along.json: points whose coordinates hang on numbers in ways of their own, and what those numbers were after each step in Desmos
+    #[test]
+    fn points_along_a_line() {
+        let cases: Vec<Json> = serde_json::from_str(include_str!("../tests/along.json")).unwrap();
+        let (mut asked, mut wrong) = (0, vec![]);
+        for c in &cases {
+            let state = json!({ "graph": { "viewport": { "xmin": -10, "xmax": 10, "ymin": -6, "ymax": 6 } }, "expressions": { "list": c["list"] } });
+            let mut g = Graph::load(&state, (1000.0, 600.0)).unwrap();
+            let scene = crate::scene::Scene::new(&g, (vec![[None; 3]; g.items.len()], vec![]), 1.0);
+            let mut p = Player::new(scene);
+            p.picture(&mut g);
+            let mut looks = c["values"].as_array().unwrap().iter();
+            for s in c["steps"].as_array().unwrap() {
+                if s[0] != "look" {
+                    p.step(&mut g, s);
+                    continue;
+                }
+                for (id, want) in looks.next().unwrap().as_object().unwrap() {
+                    let Some((_, want)) = want.as_str().unwrap().split_once('=').filter(|w| w.1.parse::<f64>().is_ok()) else { continue };
+                    let i = g.items.iter().position(|i| i.id == *id).unwrap();
+                    let d = g.items[i].def.unwrap();
+                    g.fresh(d);
+                    let (ours, want) = (g.defs[d as usize].val.num().v(), want.parse::<f64>().unwrap());
+                    asked += 1;
+                    // (Desmos searches in another way, and stops a little earlier or later)
+                    if !((ours - want).abs() < 4e-3 * want.abs().max(1.0)) {
+                        wrong.push(format!("{} item {id}: {ours}, Desmos {want}", c["name"]));
+                    }
+                }
+            }
+        }
+        assert!(asked > 50 && wrong.is_empty(), "{} of {asked} differ:\n{}", wrong.len(), wrong.join("\n"));
+    }
+    /// f(1)=(2,3), where a recursion begins, is no point to draw; with complex numbers only functions of x or y are curves
+    #[test]
+    fn what_is_not_drawn() {
+        let drawn = |complex: bool, l: &[&str]| -> String {
+            let list: Vec<Json> = l.iter().enumerate().map(|(k, l)| json!({ "type": "expression", "id": k.to_string(), "color": "#c74440", "latex": l })).collect();
+            let mut g = Graph::load(&json!({ "graph": { "complex": complex }, "expressions": { "list": list } }), (800.0, 500.0)).unwrap();
+            (0..l.len()).map(|i| { g.show(i); if g.items[i].curve.is_some() || !matches!(g.shown[i].as_ref().unwrap().what, crate::frame::What::Nothing) { 'x' } else { '-' } }).collect()
+        };
+        assert_eq!(drawn(false, &["f(n)=f(n-1)+(1,0)", "f(1)=(2,3)", "(1,1)"]), "--x");
+        assert_eq!(drawn(false, &["f(1)=[(2,3),(4,3)]", "f(n)=f(n-1)"]), "--");
+        let functions = ["f(z)=10/z", "g(x)=x^2", "h(t)=t+1", "y=x-1", "k(y)=y^2"];
+        assert_eq!((drawn(false, &functions), drawn(true, &functions)), ("xxxxx".into(), "-x-xx".into()));
+    }
+
     /// everything the boxes, dots, cursors, views and choices of Desmos's paper were at the same steps
     #[test]
     fn as_in_desmos() {
@@ -785,6 +899,39 @@ mod tests {
         wrong.retain(|w| !["trace 7 ", "trace 8 ", "trace 12 ", "circle 3 "].iter().any(|k| w.starts_with(k)));
         wrong.iter().for_each(|w| eprintln!("{w}"));
         assert!(wrong.is_empty());
+    }
+    /// Whether a press takes hold of a line or of the paper: as Desmos did, on lines and where there are lines everywhere
+    #[test]
+    fn lines_or_paper() {
+        // half the height of the paper, the formula, and the places with whether the paper moved
+        type Case<'a> = (f64, &'a str, [([f64; 2], bool); 2]);
+        let near = |on: bool, off: bool| [([-6.0, 0.0], on), ([-3.0, 3.0], off)];
+        let far = |h: f64| [([-0.64 * h, 0.38 * h], true), ([0.064 * h, -0.24 * h], true)];
+        let cases: [Case; 13] = [
+            (10.0, r"x^{2}+y^{2}<36", near(false, true)),
+            (10.0, r"x^{2}+y^{2}=36", near(false, true)),
+            (10.0, r"x^{2}+y^{2}<36\left\{x<3\right\}", near(false, true)),
+            (10.0, r"y=x+6", near(false, false)),
+            (10.0, r"y>x+6", near(false, false)),
+            (10.0, r"r=6", near(true, true)),
+            (10.0, r"y=x+\left[-60...60\right]\cdot0.2", near(false, false)),
+            (10.0, r"x^{2}+y^{2}=\left[1...60\right]", near(false, false)),
+            (10.0, r"y=9\sin\left(40x\right)", near(false, false)),
+            (10.0, r"\sin\left(9x\right)=\cos\left(9y\right)", near(true, true)),
+            (60.0, r"\gcd\left(x,y\right)=3", far(60.0)),
+            (40.0, r"\gcd\left(x,y\right)<2", far(40.0)),
+            (100000.0, r"\gcd\left(x,y\right)<2", far(100000.0)),
+        ];
+        for (h, latex, places) in cases {
+            for (at, moves) in places {
+                let state = json!({ "graph": { "viewport": { "xmin": -1.6 * h, "xmax": 1.6 * h, "ymin": -h, "ymax": h } }, "expressions": { "list": [{ "type": "expression", "id": "1", "color": "#c74440", "latex": latex }] } });
+                let mut g = Graph::load(&state, (1600.0, 1000.0)).unwrap();
+                let at = View::new(&g, 1.0).pixel(at);
+                let mut hand = Hand::default();
+                hand.press(&mut g, at, false);
+                assert_eq!(matches!(hand.held, Held::Paper(..)), moves, "{latex} at {at:?}");
+            }
+        }
     }
     /// Pictures that are chosen, moved and stretched: what is written then, the chosen item, the cursor, the view, the frames and the handles
     #[test]

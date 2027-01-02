@@ -5,7 +5,7 @@ use crate::code::Code;
 use crate::flat::Plan;
 use crate::graph::{names_in, Graph, Kind};
 use crate::parse::{Ast, Cmp, Name};
-use crate::tiles::{joined, tile, Grid, Tile, BLOCK, SIDE};
+use crate::tiles::{joined, log10, power10, tile, Grid, Tile, BLOCK, SIDE};
 use crate::value::{Ty, Val};
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
@@ -55,7 +55,7 @@ impl Graph {
         self.grow();
         self.connect();
         for i in 0..self.items.len() {
-            if !matches!(self.items[i].kind, Kind::Formula | Kind::NotYet(_)) {
+            if !matches!(self.items[i].kind, Kind::Formula | Kind::NotYet(_)) || self.space.as_ref().is_some_and(|s| s.forms.contains_key(&i) || s.verdicts.get(&i).is_some_and(|v| !v.drawn)) {
                 continue;
             }
             let Some(d) = self.items[i].def else { continue };
@@ -64,7 +64,8 @@ impl Graph {
             let on = |g: &mut Graph, a: &Ast, v: Name| {
                 let mut all = HashSet::new();
                 names_in(a, &mut vec![], &mut all);
-                free(g, v) && (all.contains(&v) || all.iter().any(|&n| g.hangs_on(n, v)))
+                // (a function that is called may give v a value where it is read)
+                free(g, v) && (all.contains(&v) || all.iter().any(|&n| g.hangs_on(n, v)) && g.free_names(a, &[]).contains(&v))
             };
             let minus = |a: &Ast, b: &Ast| Ast::Op(crate::parse::Op::Sub, Box::new(a.clone()), Box::new(b.clone()));
             // a=z^2 and y=z^2 are drawn over z, whatever that one free name is; lists only over x
@@ -76,6 +77,8 @@ impl Graph {
             // (shape, functions with their variables)
             let (shape, bodies): (Shape, Vec<(Ast, Vec<Name>, Cmp)>) = match (&*ast, params) {
                 // f(x)=...: the letter doesn't matter, but g(y) lies on its side
+                // (with complex numbers only over x and y: f(z) is for them)
+                (_, Some(p)) if self.names.complex && !p.iter().all(|p| [x, y].contains(p)) => continue,
                 (a, Some(p)) if p.len() == 1 => {
                     let known = self.instance(d, &p, &[Ty::Num], &[]);
                     if !matches!(known, Ok((_, t)) if matches!(t.element(), Ty::Num | Ty::Thing(crate::value::Thing::Complex))) {
@@ -105,7 +108,7 @@ impl Graph {
                     }
                     // of a chain only y or x between two bounds: 1<x+y<3 is refused
                     let solved = |g: &mut Graph| sides.len() == 3 && [x, y].into_iter().any(|n| named(&sides[1], n) && !on(g, &sides[0], n) && !on(g, &sides[2], n));
-                    if sides.len() > 2 && !solved(self) {
+                    if sides.len() > 2 && !solved(self) && (self.space.is_none() || how.contains(&Cmp::Eq)) {
                         continue;
                     }
                     match found {
@@ -210,6 +213,7 @@ impl Graph {
             self.tasks.insert(i, t);
             return Some(self.drawn.get(&i).cloned().unwrap_or_default());
         }
+        self.answer(i, &mut t, None, used);
         t.go(None);
         let (drawn, kept) = t.done();
         self.kept.extend(kept.map(|k| (i, k)));
@@ -217,21 +221,51 @@ impl Graph {
     }
     /// In a window what is shown may be behind, or drawn by the card alone: then the curves as they are now, so many pixels around a place.
     pub fn curves_at(&mut self, i: usize, at: [f64; 2], around: f64) -> Option<Arc<Vec<Drawn>>> {
-        if !self.busy.contains(&i) && !self.tasks.contains_key(&i) {
+        if !self.busy.contains(&i) && !self.tasks.contains_key(&i) && !self.large.contains(&i) {
             return None;
         }
         let v = crate::scene::View::new(self, 1.0);
         let p = v.pixel(at);
         let ([left, top], [right, bottom]) = (v.under(p[0] - around, p[1] - around), v.under(p[0] + around, p[1] + around));
-        let whole = (self.viewport, self.size, self.kept.remove(&i));
+        let whole = (self.viewport, self.size, self.kept.remove(&i), self.slowly.remove(&i));
         (self.viewport, self.size) = ([left, right, bottom, top], (2.0 * around, 2.0 * around));
-        let task = self.to_trace(i, &mut vec![], 0.0);
+        // what was there around the last place: mostly the same tiles
+        let last = self.close.take().filter(|c| c.0 == i);
+        if let Some((_, kept, slow)) = last {
+            self.kept.insert(i, kept);
+            self.slowly.extend(slow.map(|s| (i, s)));
+        }
+        let mut task = self.to_trace(i, &mut vec![], 0.0);
+        // the mouse never waits for it: what isn't there in time isn't there
+        let until = Some(web_time::Instant::now() + std::time::Duration::from_millis(10));
+        let answered = task.as_mut().is_none_or(|t| self.answer(i, t, until, &mut vec![]) == Some(true));
         (self.viewport, self.size) = (whole.0, whole.1);
         self.kept.remove(&i);
         self.kept.extend(whole.2.map(|k| (i, k)));
-        let mut task = task?;
-        task.go(None);
-        Some(task.done().0)
+        let slow = self.slowly.remove(&i);
+        self.slowly.extend(whole.3.map(|s| (i, s)));
+        let mut task = task.filter(|_| answered)?;
+        if !task.go(until) {
+            // the next time it goes on from there
+            self.close = task.so_far().map(|k| (i, k, slow));
+            return None;
+        }
+        let (drawn, kept) = task.done();
+        self.close = kept.map(|k| (i, k, slow));
+        Some(drawn)
+    }
+    /// The same for a quarter of the pixels each way: a sixteenth of the work, for a first look. And what was read for it.
+    pub fn coarsely(&mut self, i: usize) -> Option<(Task, Vec<u32>)> {
+        let whole = (self.size, self.kept.remove(&i), self.slowly.remove(&i));
+        let mut used = vec![];
+        self.size = (whole.0.0 / 4.0, whole.0.1 / 4.0);
+        let task = self.to_trace(i, &mut used, 0.0);
+        self.size = whole.0;
+        self.kept.remove(&i);
+        self.kept.extend(whole.1.map(|k| (i, k)));
+        self.slowly.remove(&i);
+        self.slowly.extend(whole.2.map(|s| (i, s)));
+        Some((task?, used))
     }
     /// the functions of a curve and what they give; None if there is nothing to draw
     fn functions(&mut self, c: &Curve) -> Option<Vec<(Rc<Code>, Ty)>> {
@@ -268,13 +302,14 @@ impl Graph {
         let fs = self.functions(&c)?;
         // the same functions, and everything they read is as it was: a graph that was opened anew has others
         if let Some(s) = before {
-            if s.degrees == self.degrees && s.codes.len() == fs.len() && s.codes.iter().zip(&fs).all(|(a, b)| Rc::ptr_eq(a, &b.0)) && !self.changed(&s.used, s.built) {
+            let fits = !s.maker.plans.iter().any(|p| p.flat.rough) || self.near_enough.iter().any(|n| Rc::ptr_eq(&n.code, &s.codes[0]) && n.fits(self.viewport, self.moving));
+            if fits && s.degrees == self.degrees && s.codes.len() == fs.len() && s.codes.iter().zip(&fs).all(|(a, b)| Rc::ptr_eq(a, &b.0)) && !self.changed(&s.used, s.built) {
                 return Some(s.clone());
             }
         }
         let (state, mut used) = (self.begin_reading(), vec![]);
         let many = self.how_many(&fs, 2);
-        let maker = self.maker(&fs, 2, many, before.map_or(&[][..], |s| &s.maker.plans));
+        let maker = self.maker(c.shape, &fs, 2, many, before.map_or(&[][..], |s| &s.maker.plans));
         self.end_reading(state, &mut used);
         Some(Steps { maker: Arc::new(maker?), many, codes: fs.into_iter().map(|f| f.0).collect(), used: used.into(), built: self.now, degrees: self.degrees })
     }
@@ -284,7 +319,7 @@ impl Graph {
         let fs = self.functions(&c)?;
         // on an axis with equal steps for equal factors the unit is a power of ten
         let log = self.log_axes();
-        let on = |v: f64, k: usize| if log[k] { v.log10() } else { v };
+        let on = |v: f64, k: usize| if log[k] { log10(v) } else { v };
         let [left, right, bottom, top] = self.viewport;
         let unit = [self.size.0 / (on(right, 0) - on(left, 0)), self.size.1 / (on(top, 1) - on(bottom, 1))];
         let beyond = |v: f64, k: usize, by: f64| if more == 0.0 { v } else if log[k] { v * 10f64.powf(by / unit[k]) } else { v + by / unit[k] };
@@ -297,15 +332,15 @@ impl Graph {
         let vars = if c.shape == Shape::Plane { 2 } else { 1 };
         let many = self.how_many(&fs, vars);
         let kept = self.kept.remove(&i);
-        let maker = self.maker(&fs, vars, many, kept.as_ref().and_then(|k| k.of.as_ref()).map_or(&[][..], |m| &m.plans));
+        let maker = self.maker(c.shape, &fs, vars, many, kept.as_ref().and_then(|k| k.of.as_ref()).map_or(&[][..], |m| &m.plans));
         self.kept.extend(kept.map(|k| (i, k)));
-        let task = if c.shape == Shape::Plane { self.planes(i, &c, &fs, maker, many, sight, before.2, used) } else { self.lines(i, &c, &fs, maker, many, sight) };
+        let task = if c.shape == Shape::Plane { self.planes(i, &c, &fs, maker, many, sight, used) } else { self.lines(i, &c, maker, many, sight) };
         self.end_reading(before, used);
         Some(task)
     }
 
     /// the flat form of the functions of a curve; None: the evaluator has to do it
-    fn maker(&mut self, fs: &[(Rc<Code>, Ty)], vars: usize, many: usize, before: &[Arc<Plan>]) -> Option<Maker> {
+    fn maker(&mut self, shape: Shape, fs: &[(Rc<Code>, Ty)], vars: usize, many: usize, before: &[Arc<Plan>]) -> Option<Maker> {
         let codes: Vec<Rc<Code>> = fs.iter().map(|f| f.0.clone()).collect();
         let s = self.stretches(&codes, vars, many)?;
         let wide = s.flat.outs.len() / s.from.len();
@@ -313,14 +348,93 @@ impl Graph {
         let plans = (0..s.from.len()).map(|n| {
             let f = if one { s.flat.clone() } else { s.flat.only(&(n * wide..(n + 1) * wide).collect::<Vec<_>>()) };
             match before.get(n) { Some(p) => p.with(f), None => Arc::new(Plan::new(f)) }
-        }).collect();
+        }).collect::<Vec<_>>();
+        if s.flat.rough && !(one && codes.len() == 1 && shape != Shape::Path && self.is_near(shape, &codes[0], &plans[0])) {
+            return None;
+        }
         Some(Maker { plans, from: s.from })
     }
 
-    fn lines(&mut self, i: usize, c: &Curve, fs: &[(Rc<Code>, Ty)], maker: Option<Maker>, many: usize, sight: Sight) -> Task {
+    /// the same for a form in space (space.rs); what is only nearly right isn't taken
+    pub fn maker_in_space(&mut self, codes: &[Rc<Code>], vars: usize, many: usize) -> Option<Maker> {
+        let s = self.stretches(codes, vars, many)?;
+        if s.flat.rough || s.from.is_empty() {
+            return None;
+        }
+        let wide = s.flat.outs.len() / s.from.len();
+        let plans = (0..s.from.len()).map(|n| Arc::new(Plan::new(s.flat.only(&(n * wide..(n + 1) * wide).collect::<Vec<_>>())))).collect();
+        Some(Maker { plans, from: s.from })
+    }
+
+    /// Integrals in the flat form are only nearly right: are they, for the part of the paper that is seen? The evaluator is asked at some places.
+    fn is_near(&mut self, shape: Shape, code: &Rc<Code>, plan: &Plan) -> bool {
+        let flat = &plan.flat;
+        if let Some(n) = self.near_enough.iter().find(|n| Rc::ptr_eq(&n.code, code) && n.fits(self.viewport, self.moving) && n.flat.same(flat)) {
+            return n.near;
+        }
+        let log = self.log_axes();
+        let [left, right, bottom, top] = self.viewport;
+        let on = |v: f64, k: usize| if log[k] { log10(v) } else { v };
+        let grid = Grid { from: [left, top], unit: [self.size.0 / (on(right, 0) - on(left, 0)), self.size.1 / (on(top, 1) - on(bottom, 1))], log, shaken: false };
+        let half = if self.degrees { 180.0 } else { PI };
+        // values for the steps, and those that belong to a place
+        let values = |places: &[[f64; 2]]| {
+            let (xs, ys): (Vec<f64>, Vec<f64>) = places.iter().map(|p| (p[0], p[1])).unzip();
+            let (mut out, none) = (vec![], vec![0.0; xs.len()]);
+            plan.all(&mut plan.desk(), &if shape == Shape::Plane { vec![&xs[..], &ys, &none] } else { vec![&xs[..], &none] }, &mut out);
+            out.chunks_exact(flat.outs.len()).map(|v| v[0]).collect::<Vec<f64>>()
+        };
+        // a long formula is asked at fewer
+        let first: Vec<[f64; 2]> = crate::shade::spread(12, [self.size.0, self.size.1]).iter().map(|p| grid.between(p[0], p[1])).collect();
+        let (xs, ys): (Vec<f64>, Vec<f64>) = first.iter().map(|p| (p[0], p[1])).unzip();
+        let work = plan.work(&if shape == Shape::Plane { vec![&xs[..], &ys, &[0.0; 12]] } else { vec![&xs[..], &[0.0; 12]] }, crate::shade::MOST_WORK);
+        let near = work <= crate::shade::MOST_WORK && {
+            let places = if work < 30_000.0 { 24 } else { 12 };
+            let at = crate::shade::spread(places, [self.size.0, self.size.1]);
+            let around = [[0.0, 0.0], [0.5, 0.0], [-0.5, 0.0], [0.0, 0.5], [0.0, -0.5]];
+            let all: Vec<[f64; 2]> = match shape {
+                Shape::Plane => around.iter().flat_map(|d| at.iter().map(move |p| grid.between(p[0] + d[0], p[1] + d[1]))).collect(),
+                Shape::Up => at.iter().map(|p| grid.between(p[0], 0.0)).collect(),
+                Shape::Across => at.iter().map(|p| { let p = grid.between(0.0, p[1]); [p[1], 0.0] }).collect(),
+                _ => at.iter().map(|p| [p[0] / self.size.0 * 4.0 * half, 0.0]).collect(),
+            };
+            let value = values(&all);
+            let (begun, mut asked, mut bad) = (web_time::Instant::now(), 0, 0);
+            self.for_a_picture(|g| for n in 0..places {
+                if asked >= 8 && begun.elapsed().as_secs_f64() > 0.006 {
+                    break;
+                }
+                asked += 1;
+                let v = plainly(g.run_with(code, &all[n][..if shape == Shape::Plane { 2 } else { 1 }]), false);
+                let (a, b) = (if code.tys[code.root as usize].is_list() { if v.len() > 0 { v.at(0).num().v() } else { f64::NAN } } else { v.num().v() }, value[n]);
+                if a.is_nan() && b.is_nan() || a == b {
+                    continue;
+                }
+                let off = (a - b).abs();
+                bad += !if shape == Shape::Plane {
+                    let [right, left, over, under] = [1, 2, 3, 4].map(|d| value[n + d * places]);
+                    let slope = (right - left).hypot(over - under);
+                    // a fraction of a pixel, or far from every border
+                    off <= 0.3 * slope || a.signum() == b.signum() && a.abs() > off + 40.0 * slope
+                } else {
+                    let k = (shape == Shape::Up) as usize;
+                    off <= 1e-4 * a.abs() || !log[k] && off * grid.unit[k] <= 0.2
+                } as usize;
+            });
+            bad * 12 <= asked
+        };
+        self.near_enough.retain(|n| !Rc::ptr_eq(&n.code, code));
+        if self.near_enough.len() > 50 {
+            self.near_enough.clear();
+        }
+        self.near_enough.push(Near { code: code.clone(), flat: flat.clone(), view: self.viewport, near, heavy: work > HEAVY });
+        near
+    }
+
+    fn lines(&mut self, i: usize, c: &Curve, maker: Option<Maker>, many: usize, sight: Sight) -> Task {
         let Sight { sides, size, unit, log } = sight;
         let [left, right, bottom, top] = sides;
-        let on = |v: f64, k: usize| if log[k] { v.log10() } else { v };
+        let on = |v: f64, k: usize| if log[k] { log10(v) } else { v };
         let how = c.parts[0].1;
         let bounds = |g: &mut Graph, from: f64, to: f64| [("from", from), ("to", to)].map(|(part, or)| match g.part_value(i, part) { Some(Val::Num(n)) if n.v().is_finite() => n.v(), _ => or }).into();
         // the axis that x of f(x) lies on, and x from its place there
@@ -347,46 +461,19 @@ impl Graph {
             return Task::Ready(Arc::default());
         }
         let line = Line { shape: c.shape, screen: Screen { sides, unit, log }, own, turn, from, to, steps, whole: how != Cmp::Eq || dashed || self.items[i].json["fill"] == true, how };
-        if let Some(maker) = maker {
-            return Task::Lines { maker, line, many, out: vec![] };
-        }
-        let (code, list) = (&fs[0].0, fs[0].1.is_list());
-        // the same places are asked for each element
-        let mut known: HashMap<u64, Val> = HashMap::new();
-        Task::Ready(Arc::new((0..many).map(|k| {
-            let lines = line.followed(&mut |xs, out| for &x in xs {
-                let v = match known.get(&x.to_bits()) {
-                    Some(v) => v.at(k),
-                    None => {
-                        let v = self.run_with(code, &[x]);
-                        let one = if list { v.at(k) } else { v.clone() };
-                        if list && known.len() < 20_000 {
-                            known.insert(x.to_bits(), v);
-                        }
-                        one
-                    }
-                };
-                out.push(match v {
-                    Val::Num(n) => [n.v(), 0.0],
-                    Val::Point(p) => [p[0].v(), p[1].v()],
-                    v => { let z = crate::complex::of(&v); [z.0, z.1] }
-                });
-            });
-            line.drawn(k, lines)
-        }).collect()))
+        Task::Lines { ask: maker.is_none().then(Ask::default), maker, line, many, out: vec![], said: vec![] }
     }
 
     /// Areas and lines of formulas in x and y. Their tiles are kept: when only the paper moves, those that stay in sight are there already.
     #[allow(clippy::too_many_arguments)]
-    fn planes(&mut self, i: usize, c: &Curve, fs: &[(Rc<Code>, Ty)], maker: Option<Maker>, many: usize, sight: Sight, read: usize, used: &mut Vec<u32>) -> Task {
+    fn planes(&mut self, i: usize, c: &Curve, fs: &[(Rc<Code>, Ty)], maker: Option<Maker>, many: usize, sight: Sight, used: &mut Vec<u32>) -> Task {
         let Sight { sides: [left, _, _, top], size, unit, log } = sight;
         let line_only = c.parts[0].1 == Cmp::Eq;
-        let n = c.parts.len();
         // inside is above zero
         let turned: Vec<bool> = c.parts.iter().map(|p| matches!(p.1, Cmp::Lt | Cmp::Le)).collect();
         let mut kept = self.kept.remove(&i).filter(|k| k.turned == turned && k.line_only == line_only).unwrap_or_default();
         let [x, y] = kept.grid.away([left, top], unit, log).unwrap_or_else(|| {
-            kept.grid = Grid { from: [left, top], unit, log };
+            kept.grid = Grid { from: [left, top], unit, log, shaken: false };
             kept.tiles.clear();
             [0.0; 2]
         });
@@ -407,30 +494,132 @@ impl Graph {
         let mut missing: Vec<At> = all.iter().filter(|t| !kept.tiles.contains_key(t)).copied().collect();
         // where the values of each condition begin, and whether there are two
         let own: Vec<(usize, bool)> = fs.iter().scan(0, |at, f| { let (from, two) = (*at, f.1.element() != Ty::Num); *at += 1 + two as usize; Some((from, two)) }).collect();
-        if maker.is_none() {
-            for (k, x, y) in missing.drain(..) {
-                let t = tile(&mut |xs, ys, out| {
-                    for p in xs.iter().zip(ys) {
-                        for (code, ty) in fs {
-                            let v = self.run_with(code, &[*p.0, *p.1]);
-                            out.push(plainly(if ty.is_list() { v.at(k as usize) } else { v }, false).num().v());
-                        }
-                    }
-                    kept.turn(out);
-                }, &kept.grid, [x, y], n, line_only);
-                kept.tiles.insert((k, x, y), Arc::new(t));
-            }
+        let ask = maker.is_none().then(|| {
             // what was read for the tiles that stay counts too
-            let mut all: Vec<u32> = slow.filter(|_| same).map_or(vec![], |s| s.1);
-            for &d in &self.reading[read..] {
-                if !all.contains(&d) { all.push(d) }
+            let reads = slow.as_ref().filter(|_| same).map_or(vec![], |s| s.1.clone());
+            used.extend(&reads);
+            if missing.is_empty() {
+                self.slowly.extend(slow.map(|s| (i, s)));
             }
-            used.extend(&all);
-            self.slowly.insert(i, (fs.iter().map(|f| f.0.clone()).collect(), all, self.now));
-        }
+            // all elements of a tile are asked for together
+            missing.sort_by_key(|t| (t.1, t.2, t.0));
+            Ask { reads, ..Ask::default() }
+        });
         kept.of = maker;
-        let t = Task::Planes { kept, own, many, all, range, missing, open: matches!(c.parts[0].1, Cmp::Lt | Cmp::Gt) };
-        if t.is_slow() { let (d, kept) = t.done(); self.kept.extend(kept.map(|k| (i, k))); Task::Ready(d) } else { t }
+        let now = all.iter().filter_map(|t| kept.tiles.get(t)).map(|t| pieces(t)).sum();
+        Task::Planes { kept, own, many, all, range, missing, open: matches!(c.parts[0].1, Cmp::Lt | Cmp::Gt), ask, said: vec![], size: Size { now, most: MOST_PIECES, over: false } }
+    }
+
+    /// What only the evaluator can do for a task, until then or to the end. Some(false): something is left; what it has said is remembered, and
+    /// with that the way to where it was is short. None: this isn't the curve of the task anymore.
+    pub fn answer(&mut self, i: usize, task: &mut Task, until: Option<web_time::Instant>, used: &mut Vec<u32>) -> Option<bool> {
+        self.for_a_picture(|g| g.answer_all(i, task, until, used))
+    }
+    fn answer_all(&mut self, i: usize, task: &mut Task, until: Option<web_time::Instant>, used: &mut Vec<u32>) -> Option<bool> {
+        if !task.asks() {
+            return Some(true);
+        }
+        let c = self.items[i].curve.clone()?;
+        let fs = self.functions(&c)?;
+        let plane = c.shape == Shape::Plane;
+        let before = self.begin_reading();
+        let mut e = Asked { g: self, fs: &fs, many: task.many(), until, new: 0, stopped: false };
+        let ask = match task {
+            Task::Lines { line, many, out, ask: Some(ask), .. } if !plane => {
+                while out.len() < *many && !e.stopped {
+                    let k = out.len();
+                    let lines = line.followed([false; 2], &mut |xs, out| out.extend(xs.iter().map(|&x| e.value(&mut ask.known, &[x], k, 0))));
+                    if !e.stopped {
+                        out.push(line.drawn(k, lines));
+                    }
+                }
+                ask
+            }
+            Task::Planes { kept, missing, own, ask: Some(ask), .. } if plane && own.len() == fs.len() => {
+                while let Some(&at) = missing.last().filter(|_| !e.stopped) {
+                    let (k, x, y) = at;
+                    if ask.tile != Some([x, y]) {
+                        ask.known.clear();
+                        ask.tile = Some([x, y]);
+                    }
+                    let t = tile(&mut |xs, ys, out| {
+                        for p in xs.iter().zip(ys) {
+                            for f in 0..fs.len() {
+                                let v = e.value(&mut ask.known, &[*p.0, *p.1], k as usize, f);
+                                out.push(if v[1] == 0.0 { v[0] } else { f64::NAN });
+                            }
+                        }
+                        kept.turn(out);
+                    }, &kept.grid, [x, y], fs.len(), kept.line_only);
+                    if !e.stopped {
+                        kept.tiles.insert(at, Arc::new(t));
+                        missing.pop();
+                    }
+                }
+                ask
+            }
+            _ => return None,
+        };
+        let done = !e.stopped;
+        self.end_reading(before, &mut ask.reads);
+        ask.reads.sort_unstable();
+        ask.reads.dedup();
+        if done {
+            used.extend(&ask.reads);
+            if plane {
+                self.slowly.insert(i, (fs.iter().map(|f| f.0.clone()).collect(), std::mem::take(&mut ask.reads), self.now));
+            }
+        }
+        Some(done)
+    }
+}
+
+/// what the evaluator still has to say about a curve, and has said
+#[derive(Default)]
+pub struct Ask {
+    /// for each place all functions of the first element, then of the second ...
+    known: HashMap<[u64; 2], Box<[P]>>,
+    tile: Option<[i32; 2]>,
+    reads: Vec<u32>,
+}
+/// so many values are remembered; with more it isn't interrupted
+const MOST_KNOWN: usize = 4_000_000;
+struct Asked<'a> {
+    g: &'a mut Graph,
+    fs: &'a [(Rc<Code>, Ty)],
+    many: usize,
+    until: Option<web_time::Instant>,
+    new: usize,
+    stopped: bool,
+}
+impl Asked<'_> {
+    /// of an element at a place; undefined once the time is over
+    fn value(&mut self, known: &mut HashMap<[u64; 2], Box<[P]>>, at: &[f64], k: usize, f: usize) -> P {
+        let key = [at[0].to_bits(), at.get(1).map_or(0, |y| y.to_bits())];
+        let n = k * self.fs.len() + f;
+        if let Some(v) = known.get(&key) {
+            return v[n];
+        }
+        let full = known.len() * self.many * self.fs.len() >= MOST_KNOWN;
+        // one answer at the least, or it would never end
+        self.stopped |= !full && self.new > 0 && self.until.is_some_and(|u| web_time::Instant::now() >= u);
+        if self.stopped {
+            return [f64::NAN; 2];
+        }
+        self.new += 1;
+        let values: Vec<Val> = self.fs.iter().map(|f| self.g.run_with(&f.0, at)).collect();
+        let one = |k: usize, f: usize| match if self.fs[f].1.is_list() { values[f].at(k) } else { values[f].clone() } {
+            Val::Num(n) => [n.v(), 0.0],
+            Val::Point(p) => [p[0].v(), p[1].v()],
+            v => { let z = crate::complex::of(&v); [z.0, z.1] }
+        };
+        if full {
+            return one(k, f);
+        }
+        let all: Box<[P]> = (0..self.many).flat_map(|k| (0..self.fs.len()).map(move |f| (k, f))).map(|(k, f)| one(k, f)).collect();
+        let v = all[n];
+        known.insert(key, all);
+        v
     }
 }
 
@@ -449,6 +638,26 @@ pub struct Maker {
     plans: Vec<Arc<Plan>>,
     /// the first element of each
     from: Vec<usize>,
+}
+/// steps of a formula whose checks take milliseconds
+pub const HEAVY: f64 = 10_000.0;
+/// whether the flat form of a formula with integrals is good enough for a view, and those like it
+pub struct Near {
+    code: Rc<Code>,
+    flat: crate::flat::Flat,
+    view: [f64; 4],
+    near: bool,
+    /// looking takes so long that it would be felt while the paper moves
+    heavy: bool,
+}
+impl Near {
+    fn fits(&self, v: [f64; 4], moving: bool) -> bool {
+        if moving && self.heavy {
+            return true;
+        }
+        let (w, h) = (self.view[1] - self.view[0], self.view[3] - self.view[2]);
+        (0.4..2.5).contains(&((v[1] - v[0]) / w)) && (v[0] - self.view[0]).abs() < w && (v[2] - self.view[2]).abs() < h
+    }
 }
 /// the steps of an item for so many elements, and what they were made of
 #[derive(Clone)]
@@ -486,12 +695,13 @@ impl Kept {
             values.chunks_exact_mut(self.turned.len()).for_each(|v| v.iter_mut().zip(&self.turned).for_each(|(v, t)| if *t { *v = -*v }));
         }
     }
-    fn tile(&self, own: &[(usize, bool)], (k, x, y): At) -> Tile {
+    /// None: it isn't done yet. `parts`: all values so far, and whether the time is over
+    fn tile(&self, own: &[(usize, bool)], (k, x, y): At, mut parts: Option<(&mut Vec<f64>, &dyn Fn() -> bool)>) -> Option<Tile> {
         let plan = self.of.as_ref().unwrap().of(k as usize);
         let mut desk = plan.desk();
         let wide = plan.flat.outs.len();
         let (mut ks, mut both) = (vec![], vec![]);
-        tile(&mut |xs, ys, out| {
+        let mut values = |xs: &[f64], ys: &[f64], out: &mut Vec<f64>| {
             ks.resize(xs.len(), k as f64);
             if wide == own.len() {
                 plan.all(&mut desk, &[xs, ys, &ks], out);
@@ -503,20 +713,76 @@ impl Kept {
                     out.extend(own.iter().map(|&(at, two)| if !two || v[at + 1] == 0.0 { v[at] } else { f64::NAN }));
                 }
             }
+        };
+        let (mut at, mut new, mut stopped, part) = (0, false, false, in_a_part(plan));
+        let tile = tile(&mut |xs, ys, out| {
+            match &mut parts {
+                None => values(xs, ys, out),
+                Some((said, late)) => for (xs, ys) in xs.chunks(part).zip(ys.chunks(part)) {
+                    let many = xs.len() * own.len();
+                    if at + many > said.len() {
+                        // something new every time, or it would never end
+                        stopped |= new && late();
+                        if stopped {
+                            out.extend(std::iter::repeat_n(f64::NAN, many));
+                            continue;
+                        }
+                        new = true;
+                        values(xs, ys, said);
+                    }
+                    out.extend_from_slice(&said[at..at + many]);
+                    at += many;
+                }
+            }
             self.turn(out);
-        }, &self.grid, [x, y], own.len(), self.line_only)
+        }, &self.grid, [x, y], own.len(), self.line_only);
+        (!stopped).then_some(tile)
     }
 }
+/// so many places are worked out without a look at the clock
+fn in_a_part(p: &Plan) -> usize {
+    if p.flat.work() > 1000.0 || p.flat.rough { crate::flat::WIDE / 8 } else { 2 * crate::flat::WIDE }
+}
 
-/// What has to be done for a curve, by whoever has the time: it needs nothing of the graph anymore.
+/// What has to be done for a curve, by whoever has the time: once the evaluator has answered what it `asks`, it needs nothing of the graph anymore.
 pub enum Task {
     Ready(Arc<Vec<Drawn>>),
-    Lines { maker: Maker, line: Line, many: usize, out: Vec<Drawn> },
-    Planes { kept: Kept, own: Vec<(usize, bool)>, many: usize, all: Vec<At>, range: [i32; 4], missing: Vec<At>, open: bool },
+    Lines { maker: Option<Maker>, line: Line, many: usize, out: Vec<Drawn>, ask: Option<Ask>, said: Vec<P> },
+    Planes { kept: Kept, own: Vec<(usize, bool)>, many: usize, all: Vec<At>, range: [i32; 4], missing: Vec<At>, open: bool, ask: Option<Ask>, said: Vec<f64>, size: Size },
+}
+/// triangles and places on lines: how many there are, how many there may be, and whether that wasn't enough
+#[derive(Clone, Copy)]
+pub struct Size {
+    pub now: usize,
+    pub most: usize,
+    pub over: bool,
+}
+/// of all elements together: more has no room in the memory of a page
+const MOST_PIECES: usize = if cfg!(target_arch = "wasm32") { 4_000_000 } else { 12_000_000 };
+/// ... if they are only there for the mouse
+pub const FOR_THE_MOUSE: usize = 100_000;
+fn pieces(t: &Tile) -> usize {
+    t.area.len() + t.lines.iter().map(|l| l.0.len()).sum::<usize>()
 }
 impl Task {
-    fn is_slow(&self) -> bool {
-        matches!(self, Task::Planes { kept, .. } if kept.of.is_none())
+    /// only the evaluator can go on (`Graph::answer`)
+    pub fn asks(&self) -> bool {
+        match self { Task::Ready(_) => false, Task::Lines { ask, out, many, .. } => ask.is_some() && out.len() < *many, Task::Planes { ask, missing, .. } => ask.is_some() && !missing.is_empty() }
+    }
+    /// so many pieces and no more; `over`: that wasn't enough
+    pub fn limit(&mut self, most: usize) {
+        if let Task::Planes { size, .. } = self { size.most = most }
+    }
+    pub fn over(&self) -> bool {
+        matches!(self, Task::Planes { size, .. } if size.over)
+    }
+    /// what it has read so far
+    pub fn reads(&self) -> &[u32] {
+        match self { Task::Lines { ask: Some(a), .. } | Task::Planes { ask: Some(a), .. } => &a.reads, _ => &[] }
+    }
+    /// how much there is still to do for what is done already, as far as that can be told
+    pub fn rest(&self) -> Option<f64> {
+        match self { Task::Planes { all, missing, .. } => Some(missing.len() as f64 / (all.len() - missing.len().min(all.len())) as f64), _ => None }
     }
     /// how many elements there will be
     pub fn many(&self) -> usize {
@@ -527,34 +793,61 @@ impl Task {
         let late = || until.is_some_and(|u| web_time::Instant::now() >= u);
         match self {
             Task::Ready(_) => true,
-            Task::Lines { maker, line, many, out } => {
-                while out.len() < *many {
+            Task::Lines { maker, line, many, out, said, .. } => {
+                while let Some(maker) = maker.as_ref().filter(|_| out.len() < *many) {
                     let from = out.len();
-                    out.extend(crate::crew::all(if until.is_some() { 1 } else { *many - from }, |k| line.of(maker.of(from + k), from + k)));
+                    if until.is_none() {
+                        out.extend(crate::crew::all(*many - from, |k| line.of(maker.of(from + k), from + k)));
+                    } else {
+                        // one line may take long: what its formula has given is kept in order, and the next time the way goes on from there
+                        let Some(d) = line.in_parts(maker.of(from), from, said, &late) else { break };
+                        said.clear();
+                        out.push(d);
+                    }
                     if late() { break }
                 }
                 out.len() == *many
             }
-            Task::Planes { kept, own, missing, .. } => {
-                while !missing.is_empty() {
-                    let some = missing.split_off(missing.len() - if until.is_some() { 1 } else { missing.len() });
-                    let new = crate::crew::all(some.len(), |t| Arc::new(kept.tile(own, some[t])));
-                    kept.tiles.extend(some.into_iter().zip(new));
+            Task::Planes { kept, own, missing, said, size, .. } => {
+                while kept.of.is_some() && !missing.is_empty() {
+                    if size.now > size.most {
+                        size.over = true;
+                        missing.clear();
+                        break;
+                    }
+                    if until.is_none() {
+                        let some = missing.split_off(missing.len().saturating_sub(512));
+                        let new = crate::crew::all(some.len(), |t| Arc::new(kept.tile(own, some[t], None).unwrap()));
+                        size.now += new.iter().map(|t| pieces(t)).sum::<usize>();
+                        kept.tiles.extend(some.into_iter().zip(new));
+                        continue;
+                    }
+                    let at = *missing.last().unwrap();
+                    let Some(t) = kept.tile(own, at, Some((said, &late))) else { break };
+                    said.clear();
+                    missing.pop();
+                    size.now += pieces(&t);
+                    kept.tiles.insert(at, Arc::new(t));
                     if late() { break }
                 }
                 missing.is_empty()
             }
         }
     }
+    /// the tiles that are there already
+    fn so_far(self) -> Option<Kept> {
+        match self { Task::Planes { kept, .. } => Some(kept), Task::Lines { maker, .. } => maker.filter(|m| m.plans.iter().any(|p| p.keeps())).map(|m| Kept { of: Some(m), ..Kept::default() }), _ => None }
+    }
     /// what came out
     pub fn done(self) -> (Arc<Vec<Drawn>>, Option<Kept>) {
         match self {
             Task::Ready(d) => (d, None),
-            Task::Lines { out, .. } => (Arc::new(out), None),
+            // what its formula has given is known the next time
+            Task::Lines { out, maker, .. } => (Arc::new(out), maker.filter(|m| m.plans.iter().any(|p| p.keeps())).map(|m| Kept { of: Some(m), ..Kept::default() })),
             Task::Planes { mut kept, many, all, range, open, .. } => {
                 let one = (all.len() / many.max(1)).max(1);
                 let out = crate::crew::all(many, |k| {
-                    let tiles: Vec<&Arc<Tile>> = all[k * one..(k + 1) * one].iter().map(|t| &kept.tiles[t]).collect();
+                    let tiles: Vec<&Arc<Tile>> = all[k * one..(k + 1) * one].iter().filter_map(|t| kept.tiles.get(t)).collect();
                     Drawn { index: k as u32, lines: joined(tiles.iter().copied()), area: tiles.iter().flat_map(|t| &t.area).copied().collect(), open }
                 });
                 if kept.tiles.len() > all.len() * 3 + 200 {
@@ -585,7 +878,7 @@ impl Line {
     fn of(&self, plan: &Plan, k: usize) -> Drawn {
         let (work, wide) = (plan.flat.work(), plan.flat.outs.len());
         let mut desk = plan.desk();
-        self.drawn(k, self.followed(&mut |xs, out| {
+        self.drawn(k, self.followed([plan.keeps(), plan.flat.rough], &mut |xs, out| {
             let ks = vec![k as f64; xs.len()];
             let mut values = vec![];
             if (xs.len() as f64) * work < 100_000.0 {
@@ -602,6 +895,29 @@ impl Line {
             }
             out.extend(values.chunks_exact(wide).map(|v| [v[0], v.get(1).copied().unwrap_or(0.0)]));
         }))
+    }
+    /// None: it isn't done yet. `said`: all values so far
+    fn in_parts(&self, plan: &Plan, k: usize, said: &mut Vec<P>, late: &dyn Fn() -> bool) -> Option<Drawn> {
+        let part = in_a_part(plan);
+        let (mut desk, wide) = (plan.desk(), plan.flat.outs.len());
+        let (mut at, mut new, mut stopped, mut values) = (0, false, false, vec![]);
+        let lines = self.followed([plan.keeps(), plan.flat.rough], &mut |xs, out| for xs in xs.chunks(part) {
+            if at + xs.len() > said.len() {
+                // something new every time, or it would never end
+                stopped |= new && late();
+                if stopped {
+                    out.extend(xs.iter().map(|_| [f64::NAN; 2]));
+                    continue;
+                }
+                new = true;
+                values.clear();
+                plan.all(&mut desk, &[xs, &[k as f64; 2 * crate::flat::WIDE][..xs.len()]], &mut values);
+                said.extend(values.chunks_exact(wide).map(|v| [v[0], v.get(1).copied().unwrap_or(0.0)]));
+            }
+            out.extend(&said[at..at + xs.len()]);
+            at += xs.len();
+        });
+        (!stopped).then(|| self.drawn(k, lines))
     }
     /// with the area on one side of it
     fn drawn(&self, k: usize, lines: Vec<Vec<P>>) -> Drawn {
@@ -628,7 +944,8 @@ impl Line {
         d
     }
     /// `f`: the values for many x: a number or a point; a number's second part is nothing if it is real
-    fn followed(&self, f: &mut dyn FnMut(&[f64], &mut Vec<P>)) -> Vec<Vec<P>> {
+    /// `fixed`: what is known of the last picture is worth using again, so the places lie still on the paper; `rough`: there are integrals in it
+    fn followed(&self, [fixed, rough]: [bool; 2], f: &mut dyn FnMut(&[f64], &mut Vec<P>)) -> Vec<Vec<P>> {
         let log = self.screen.log;
         let mut to = self.to;
         let mut steps = self.steps;
@@ -645,7 +962,7 @@ impl Line {
         let mut places = |at: &[f64], out: &mut Vec<Option<P>>| {
             xs.clear();
             vs.clear();
-            xs.extend(at.iter().map(|&x| if self.own { 10f64.powf(x) } else { x }));
+            xs.extend(at.iter().map(|&x| if self.own { power10(x) } else { x }));
             f(&xs, &mut vs);
             out.extend(xs.iter().zip(&vs).map(|(&x, &v)| {
                 let n = if v[1] == 0.0 { v[0] } else { f64::NAN };
@@ -659,10 +976,25 @@ impl Line {
             }));
         };
         let mut steps = steps.clamp(16.0, 20_000.0) as usize;
-        if matches!(self.shape, Shape::Up | Shape::Across) && hasty(&mut places, self.from, to, steps, &self.screen) {
+        let plain = matches!(self.shape, Shape::Up | Shape::Across);
+        let axis = (self.shape == Shape::Across) as usize;
+        // a power of two, from 2 to 4 pixels: its multiples are exact, and closer up the places of now are among those of then
+        let mut one = (4.0 / self.screen.unit[axis]).log2().floor().exp2();
+        if fixed && plain && one > 0.0 && (to - self.from) / one > 64.0 && self.from.abs().max(to.abs()) / one < 1e8 {
+            let within = |one: f64, by: i64| ((self.from / one / by as f64).ceil() as i64..=(to / one / by as f64).floor() as i64).map(move |j| (j * by) as f64 * one);
+            if hasty(&mut places, &within(one, 64).filter(|x| x + one <= to).collect::<Vec<_>>(), one, &self.screen) {
+                one /= 16.0;
+            }
+            let mut at = vec![self.from];
+            at.extend(within(one, 1).filter(|x| *x > self.from && *x < to));
+            at.push(to);
+            return follow(&mut places, at, &self.screen, self.whole, rough);
+        }
+        let one = (to - self.from) / steps as f64;
+        if plain && hasty(&mut places, &(0..12).map(|k| self.from + one * (steps * (2 * k + 1) / 24) as f64).collect::<Vec<_>>(), one, &self.screen) {
             steps *= 13;
         }
-        follow(&mut places, self.from, to, steps, &self.screen, self.whole)
+        follow(&mut places, evenly(self.from, to, steps), &self.screen, self.whole, rough)
     }
 }
 
@@ -679,12 +1011,12 @@ impl Graph {
     /// a function over a part of the screen as one line, with [NAN, NAN] where it is broken
     pub fn sampled(&mut self, f: &dyn Fn(f64) -> f64, ends: &[f64]) -> Vec<P> {
         let ([left, right, bottom, top], log) = (self.viewport, self.log_axes());
-        let on = |v: f64, k: usize| if log[k] { v.log10() } else { v };
+        let on = |v: f64, k: usize| if log[k] { log10(v) } else { v };
         let screen = Screen { sides: self.viewport, unit: [self.size.0 / (on(right, 0) - on(left, 0)), self.size.1 / (on(top, 1) - on(bottom, 1))], log };
         let mut out: Vec<P> = vec![];
         for e in ends.windows(2).filter(|e| e[1] > e[0]) {
             let steps = ((e[1] - e[0]) * screen.unit[0] / 3.0).clamp(4.0, 20_000.0) as usize;
-            for piece in follow(&mut |xs, out| out.extend(xs.iter().map(|&x| Some([x, f(x)]).filter(|p| p[1].is_finite()))), e[0], e[1], steps, &screen, true) {
+            for piece in follow(&mut |xs, out| out.extend(xs.iter().map(|&x| Some([x, f(x)]).filter(|p| p[1].is_finite()))), evenly(e[0], e[1], steps), &screen, true, false) {
                 match out.last() {
                     Some(l) if *l == piece[0] => out.extend(&piece[1..]),
                     Some(_) => { out.push([f64::NAN; 2]); out.extend(piece) }
@@ -724,7 +1056,7 @@ struct Screen {
 impl Screen {
     /// from one place to another, in pixels
     fn way(&self, a: P, b: P) -> P {
-        [0, 1].map(|k| if self.log[k] { (b[k] / a[k]).log10() } else { b[k] - a[k] } * self.unit[k])
+        [0, 1].map(|k| if self.log[k] { log10(b[k] / a[k]) } else { b[k] - a[k] } * self.unit[k])
     }
     /// both on the same far side: whatever lies between can't be seen
     fn away(&self, a: P, b: P) -> bool {
@@ -736,9 +1068,9 @@ impl Screen {
 }
 
 /// Whether the line goes up and down within the steps, so that places as far apart as these see nothing of it (y=\sin(500x)).
-fn hasty(f: Places, from: f64, to: f64, steps: usize, s: &Screen) -> bool {
-    let one = (to - from) / steps as f64;
-    let at: Vec<f64> = (0..12).flat_map(|k| [0.0, 0.381, 0.823, 1.0].map(|part| from + one * (steps * (2 * k + 1) / 24) as f64 + one * part)).collect();
+/// `at`: some of the steps, by where they begin; `one`: how long a step is
+fn hasty(f: Places, at: &[f64], one: f64, s: &Screen) -> bool {
+    let at: Vec<f64> = at.iter().flat_map(|x| [0.0, 0.381, 0.823, 1.0].map(|part| x + one * part)).collect();
     let mut p = vec![];
     f(&at, &mut p);
     p.chunks(4).any(|p| {
@@ -753,14 +1085,19 @@ fn hasty(f: Places, from: f64, to: f64, steps: usize, s: &Screen) -> bool {
 /// where the line is for each of many x
 type Places<'a> = &'a mut dyn FnMut(&[f64], &mut Vec<Option<P>>);
 
+fn evenly(from: f64, to: f64, steps: usize) -> Vec<f64> {
+    (0..=steps).map(|k| if k == steps { to } else { from + (to - from) * k as f64 / steps as f64 }).collect()
+}
 /// The pieces of a line: as many places as it takes to be right to a quarter of a pixel, broken where it jumps or isn't there; `whole`: also what
-/// is out of sight. All parts are halved together, so that many places are asked for at once.
-fn follow(f: Places, from: f64, to: f64, steps: usize, s: &Screen, whole: bool) -> Vec<Vec<P>> {
+/// is out of sight. All parts are halved together, so that many places are asked for at once. `rough`: nothing is looked for in the middle of where
+/// it isn't there: nowhere does an integral take as long.
+fn follow(f: Places, at: Vec<f64>, s: &Screen, whole: bool, rough: bool) -> Vec<Vec<P>> {
     type Part = (f64, Option<P>, f64, Option<P>);
-    let at: Vec<f64> = (0..=steps).map(|k| if k == steps { to } else { from + (to - from) * k as f64 / steps as f64 }).collect();
+    let steps = at.len() - 1;
     let mut p = vec![];
     f(&at, &mut p);
-    let mut parts: Vec<Part> = (0..steps).map(|k| (at[k], p[k], at[k + 1], p[k + 1])).collect();
+    let there = |k: usize| p[k.saturating_sub(1)..(k + 3).min(steps + 1)].iter().any(|p| p.is_some());
+    let mut parts: Vec<Part> = (0..steps).filter(|&k| !rough || there(k)).map(|k| (at[k], p[k], at[k + 1], p[k + 1])).collect();
     // a line of random numbers is never right: it ends all the same
     let mut left = 100_000;
     // the parts that are right, by where they begin

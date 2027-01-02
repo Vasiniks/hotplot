@@ -1,5 +1,6 @@
 //! Working out values. A definition is only computed when something needs it, and again only when something it READ last time
 //! has a new value (`Graph::fresh`): a picture that is hidden never asks for its size, so nothing behind the size runs.
+use crate::chance::Dice;
 use crate::row::{Part, Row};
 use crate::code::{Bin, Code, Draw, Fold, Id, Map, Node, Run, Un};
 use crate::graph::Graph;
@@ -7,6 +8,7 @@ use crate::num::{self, float, Num, NAN, ONE, ZERO};
 use crate::parse::{Big, Cmp};
 use crate::things::Rows;
 use crate::value::{Data, Fact, Point, Ty, Val, NO_POINT};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 pub const LONGEST: usize = 10_000;
@@ -22,6 +24,30 @@ pub struct Waits {
     around: usize,
 }
 
+/// What a function that calls itself gave, and all its calls of others in it: good for everybody who asks as long as `now` is the same,
+/// so f(10), f(20) and f(30) in three items go the way once. `reads` are the names it hung on: who takes a value from here hangs on them too.
+#[derive(Default)]
+pub struct Shared {
+    pub now: u64,
+    /// it reads under a number of its own
+    pub reader: u64,
+    reads: Vec<u32>,
+    /// who was told of `reads` last
+    told: u64,
+    gave: HashMap<(u32, Vec<u64>), Val, Quick>,
+    /// How far those got that count up (abreast.rs): where each began, where it is, and what it gave there.
+    pub stood: HashMap<(u32, Vec<u64>), (f64, f64, Vec<Num>), Quick>,
+    /// so many numbers are kept here
+    pub size: usize,
+    /// the lists that were given, so that no other one comes to lie in their place
+    given: Vec<Val>,
+}
+impl Shared {
+    pub fn begun(now: u64, reader: u64) -> Shared { Shared { now, reader, ..Shared::default() } }
+}
+/// with more than this it begins anew
+pub const SHARED: usize = 1 << 22;
+
 /// what is given back where counting in floats only ends (num.rs)
 trait Settle: Sized {
     fn settled(self) -> Self { self }
@@ -34,6 +60,56 @@ impl Settle for Num {
 impl Settle for Point {
     fn settled(self) -> Self { self.map(Num::settled) }
 }
+/// A quick hash for numbers that nobody chose to be bad for it: the usual one took longer than what it remembers.
+#[derive(Clone, Copy, Default)]
+pub struct Quick;
+pub struct Mixed(u64);
+impl std::hash::BuildHasher for Quick {
+    type Hasher = Mixed;
+    fn build_hasher(&self) -> Mixed { Mixed(0) }
+}
+impl std::hash::Hasher for Mixed {
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes.chunks(8) {
+            let mut all = [0; 8];
+            all[..b.len()].copy_from_slice(b);
+            self.write_u64(u64::from_le_bytes(all));
+        }
+    }
+    fn write_u64(&mut self, n: u64) {
+        // (the numbers of a grid differ in their upper digits only)
+        let x = (self.0.rotate_left(26) ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        self.0 = x ^ x >> 32;
+    }
+    fn write_u32(&mut self, n: u32) { self.write_u64(n as u64) }
+    fn write_usize(&mut self, n: usize) { self.write_u64(n as u64) }
+    fn finish(&self) -> u64 { self.0.wrapping_mul(0xd6e8_feb8_6659_fd93) }
+}
+
+/// a list of numbers, points or points in space
+pub fn is_row(t: Ty) -> bool {
+    matches!(t, Ty::Nums | Ty::Points | Ty::Things(crate::value::Thing::Space))
+}
+/// Stands for the numbers in such a list, 128 bits long: two lists with the same one are the same. (The numbers themselves would fill the memory: a function
+/// that calls itself 1000 times with a list of 1000 points remembers them each time.)
+fn digest(v: &Val) -> [u64; 3] {
+    let mut h = [0x9e37_79b9_7f4a_7c15u64, 0xc2b2_ae3d_27d4_eb4f];
+    let mut add = |x: u64| {
+        for (h, k) in h.iter_mut().zip([0xa076_1d64_78bd_642fu64, 0xe703_7ed1_a0b4_28db]) {
+            let y = (*h ^ x) as u128 * (k ^ x.rotate_left(32)) as u128;
+            *h = (y as u64 ^ (y >> 64) as u64).wrapping_add(h.rotate_left(23));
+        }
+    };
+    match v {
+        Val::Nums(l) => l.iter().for_each(|n| add(n.v().to_bits())),
+        Val::Points(l) => l.iter().flatten().for_each(|n| add(n.v().to_bits())),
+        Val::Things(l) => l.iter().flat_map(|d| d.space().unwrap_or([NAN; 3])).for_each(|n| add(n.v().to_bits())),
+        _ => {}
+    }
+    add(v.len() as u64);
+    [h[0], h[1], v.len() as u64]
+}
+
 impl Settle for Val {
     fn settled(self) -> Self { counted(self, Num::is_plain, Num::settled) }
 }
@@ -114,16 +190,18 @@ pub fn bin(op: Bin, a: Num, b: Num) -> Num {
             if !(x + y < num::MAX) {
                 return NAN;
             }
-            let (mut p, mut q) = (x, y);
-            while q != 0.0 {
-                (p, q) = (q, p % q);
+            // (below 2^53 whole numbers give the same, faster)
+            let (mut p, mut q) = (x as u64, y as u64);
+            while q != 0 {
+                (p, q) = if p >> 32 == 0 && q >> 32 == 0 { (q, (p as u32 % q as u32) as u64) } else { (q, p % q) };
             }
+            let p = p as f64;
             float(if op == Bin::Gcd { p } else if p == 0.0 { 0.0 } else { x / p * y })
         }
     }
 }
 
-fn place_in(i: Num) -> usize {
+pub fn place_in(i: Num) -> usize {
     let k = i.floor().n;
     if k >= 1.0 && k < 1e9 { k as usize - 1 } else { usize::MAX }
 }
@@ -143,34 +221,18 @@ enum Held {
     Own(Val),
 }
 
-/// a generator of our own: Desmos doesn't say how it draws
-struct Dice(u64);
-impl Dice {
-    fn mix(&mut self, x: u64) {
-        self.0 = (self.0 ^ x).wrapping_mul(0x9E3779B97F4A7C15);
-        self.0 ^= self.0 >> 29;
-    }
-    fn next(&mut self) -> f64 {
-        self.0 = self.0.wrapping_add(0x9E3779B97F4A7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
-        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
-    }
-    fn mix_value(&mut self, v: &Val) {
-        match v {
-            Val::Num(n) => self.mix(n.v().to_bits()),
-            Val::Point(p) => p.iter().for_each(|n| self.mix(n.v().to_bits())),
-            Val::Nums(l) => l.iter().for_each(|n| self.mix(n.v().to_bits())),
-            Val::Points(l) => l.iter().flatten().for_each(|n| self.mix(n.v().to_bits())),
-            v => self.mix(v.len() as u64),
-        }
-    }
-}
-
 impl Graph {
     // ---------------------------------------------------------------- definitions
 
+    /// `fresh`, but what takes long is left off when the time is over, to go on from there the next time. False: it isn't done, and d has its earlier value.
+    pub fn fresh_until(&mut self, d: u32, until: web_time::Instant) -> bool {
+        self.until = Some(until);
+        self.fresh(d);
+        self.until = None;
+        let stopped = std::mem::take(&mut self.halt);
+        if !stopped { self.halted.clear() }
+        !stopped
+    }
     /// bring definition d up to date
     pub fn fresh(&mut self, d: u32) {
         let k = d as usize;
@@ -181,6 +243,13 @@ impl Graph {
             self.defs[k].checked = self.now;
             return;
         }
+        // (only the value that was asked for, not one that it reads)
+        let halts = (self.until.take(), std::mem::take(&mut self.halt));
+        self.renew_value(d, halts.0);
+        (self.until, self.halt) = (halts.0, self.halt || halts.1);
+    }
+    fn renew_value(&mut self, d: u32, until: Option<web_time::Instant>) {
+        let k = d as usize;
         self.ready(d);
         if !matches!(self.defs[k].val, Val::None) {
             let since = self.defs[k].checked;
@@ -206,12 +275,13 @@ impl Graph {
             return;
         };
         self.count += 1;
-        let before = (self.reader, self.failed.take(), self.reading.len(), self.loop_key, std::mem::take(&mut self.acting), std::mem::take(&mut self.plain));
+        let before = (self.reader, self.failed.take(), self.reading.len(), self.go_in(), std::mem::take(&mut self.acting), std::mem::take(&mut self.plain));
         let calls = (std::mem::take(&mut self.depth), std::mem::take(&mut self.too_deep), std::mem::take(&mut self.around), self.waits.take());
         self.reader = self.count;
-        self.loop_key = 0;
         let start = self.watch.then(|| (web_time::Instant::now(), std::mem::take(&mut self.inside)));
+        self.until = until;
         let v = self.run(&code, &[]);
+        self.until = None;
         let failed = self.failed.take();
         let def = &mut self.defs[k];
         if let Some((s, before)) = start {
@@ -220,22 +290,27 @@ impl Graph {
             def.runs += 1;
             self.inside = before + all;
         }
-        let v = if failed.is_some() { Val::undefined(def.ty) } else { v };
-        if def.val != v || def.failed != failed {
-            def.val = v;
-            def.failed = failed;
-            def.changed = self.now;
+        if self.halt {
+            self.reading.truncate(before.2);
+        } else {
+            let v = if failed.is_some() { Val::undefined(def.ty) } else { v };
+            if def.val != v || def.failed != failed {
+                def.val = v;
+                def.failed = failed;
+                def.changed = self.now;
+            }
+            def.checked = self.now;
+            def.reads.clear();
+            def.reads.extend(self.reading.drain(before.2..));
         }
-        def.checked = self.now;
-        def.reads.clear();
-        def.reads.extend(self.reading.drain(before.2..));
-        (self.reader, self.failed, self.loop_key, self.acting, self.plain) = (before.0, before.1, before.3, before.4, before.5);
+        self.go_out(before.3);
+        (self.reader, self.failed, self.acting, self.plain) = (before.0, before.1, before.4, before.5);
         (self.depth, self.too_deep, self.around, self.waits) = calls;
     }
 
     /// d is read by what is being worked out now
     #[inline]
-    fn touch(&mut self, d: u32) {
+    pub fn touch(&mut self, d: u32) {
         let k = d as usize;
         if self.defs[k].reader != self.reader {
             self.fresh(d);
@@ -304,9 +379,15 @@ impl Graph {
         if !(of.remember || self.step < DEEPEST) {
             return None;
         }
+        if self.depth == 0 && !self.acting {
+            return self.shared(c, code, args);
+        }
+        // it calls itself once: then it is enough to remember some of what it gives on the way, the same ones each time
+        let some = of.once;
         let deepest = DEEPEST + of.last as usize;
         let ty = of.tys[of.root as usize];
-        let mut key = Vec::with_capacity(args.len() * 2);
+        let mut key = std::mem::take(&mut self.key);
+        key.clear();
         for &a in args {
             match c.tys[a as usize] {
                 Ty::Num => {
@@ -315,12 +396,7 @@ impl Graph {
                 }
                 Ty::Point => key.extend(self.point(c, a).iter().flat_map(|n| [n.v().to_bits(), 0])),
                 Ty::Thing(crate::value::Thing::Space) => key.extend(self.val(c, a).space().iter().flat_map(|n| [n.v().to_bits(), 0])),
-                // lists only where the stack asks for it
-                Ty::Nums if self.step < DEEPEST => {
-                    let v = self.val(c, a);
-                    key.push(v.len() as u64);
-                    key.extend(v.nums().iter().flat_map(|n| [n.v().to_bits(), 0]));
-                }
+                t if is_row(t) => key.extend(digest(&self.val(c, a))),
                 _ => return None,
             }
         }
@@ -329,8 +405,14 @@ impl Graph {
             self.known_for = self.reader;
         }
         let key = (code, key);
-        if let Some(v) = self.known.get(&key) {
-            return Some(if self.plain { v.clone() } else { v.clone().settled() });
+        let kept = !some || std::hash::BuildHasher::hash_one(&Quick, &key) >> 60 == 0;
+        // (the first one may be what the last call from outside gave, and the last one what it waited for)
+        if kept || self.depth <= 1 || self.depth >= self.step {
+            if let Some(v) = self.known.get(&key) {
+                let v = if self.plain { v.clone() } else { v.clone().settled() };
+                self.key = key.1;
+                return Some(v);
+            }
         }
         if self.step < DEEPEST && self.depth >= self.step && self.around + self.depth < deepest {
             if !std::mem::replace(&mut self.too_deep, true) {
@@ -339,16 +421,148 @@ impl Graph {
             }
             return Some(Val::undefined(ty));
         }
+        let key = if kept || self.depth == 0 { Some(key) } else { self.key = key.1; None };
         let draws = self.draws;
         let mut v = self.call(c, code, args, Val::undefined(ty), |g, c| g.val(c, c.root));
         if self.depth == 0 && self.waits.is_some() {
             let args = args.iter().map(|&a| self.val(c, a)).collect();
-            v = self.inner_first(Waits { code, args, key: key.1.clone(), around: 0 }, draws);
+            v = self.inner_first(Waits { code, args, key: key.as_ref().unwrap().1.clone(), around: 0 }, draws);
         }
-        if self.draws == draws && self.known_for == self.reader && !self.too_deep {
-            self.known.insert(key, v.clone());
+        if let Some(key) = key.filter(|_| self.draws == draws && self.known_for == self.reader && !self.too_deep) {
+            self.note(key, &v);
         }
         Some(v)
+    }
+    /// ... and the outermost call, which others may have asked for before (`Shared`)
+    fn shared(&mut self, c: &Code, code: u32, args: &[Id]) -> Option<Val> {
+        let of = self.codes[code as usize].clone();
+        let ty = of.tys[of.root as usize];
+        if !args.iter().all(|&a| matches!(c.tys[a as usize], Ty::Num | Ty::Point | Ty::Thing(crate::value::Thing::Space)) || is_row(c.tys[a as usize])) {
+            return None;
+        }
+        let (mut given, mut key) = (Vec::with_capacity(args.len()), Vec::with_capacity(args.len() * 2));
+        for &a in args {
+            let v = self.val(c, a);
+            match &v {
+                Val::Num(n) => key.extend([n.v().to_bits(), 0]),
+                Val::Point(p) => p.iter().for_each(|n| key.extend([n.v().to_bits(), 0])),
+                v if is_row(c.tys[a as usize]) => key.extend(digest(v)),
+                v => v.space().iter().for_each(|n| key.extend([n.v().to_bits(), 0])),
+            }
+            given.push(if !self.plain || matches!(v, Val::Num(_) | Val::Point(_)) { counted(v, |n| !n.is_plain(), Num::plain) } else { v });
+        }
+        let mut s = self.shares.remove(&code).unwrap_or_default();
+        if s.now != self.now || s.size > SHARED {
+            self.count += 1;
+            *s = Shared { now: self.now, reader: self.count, ..Shared::default() };
+        }
+        let key = (code, key);
+        if let Some(v) = s.gave.get(&key) {
+            let v = v.clone();
+            self.tell(&mut s, &[]);
+            self.shares.insert(code, s);
+            return Some(if self.plain { v } else { v.settled() });
+        }
+        // it reads for itself, and remembers in `s`
+        let outer = (std::mem::replace(&mut self.reader, s.reader), std::mem::replace(&mut self.known_for, s.reader),
+            std::mem::replace(&mut self.known, std::mem::take(&mut s.gave)), std::mem::replace(&mut self.known_size, s.size));
+        let (from, failed, draws, plain) = (self.reading.len(), self.failed.take(), self.draws, std::mem::replace(&mut self.plain, true));
+        let again = (self.step < DEEPEST).then(|| given.clone());
+        (self.depth, self.too_deep) = (1, false);
+        let (at, inside) = (self.slots.len(), self.go_in());
+        self.slots.extend(given);
+        let mut v = self.framed(&of, at, |g, c| g.val(c, c.root));
+        self.go_out(inside);
+        self.depth = 0;
+        if self.too_deep {
+            v = Val::undefined(ty);
+        }
+        if let Some(args) = again.filter(|_| self.waits.is_some()) {
+            v = self.inner_first(Waits { code, args, key: key.1.clone(), around: 0 }, draws);
+        }
+        let fine = self.known_for == s.reader && !self.too_deep && self.failed.is_none();
+        if self.draws == draws && fine {
+            self.note(key, &v);
+        }
+        (self.reader, self.known_for, self.plain) = (outer.0, outer.1, plain);
+        (s.gave, s.size) = (std::mem::replace(&mut self.known, outer.2), std::mem::replace(&mut self.known_size, outer.3));
+        self.failed = self.failed.take().or(failed);
+        let new: Vec<u32> = self.reading.drain(from..).collect();
+        self.tell(&mut s, &new);
+        // (what goes wrong is said by working it out)
+        if fine {
+            self.shares.insert(code, s);
+        }
+        let v = if plain { v } else { v.settled() };
+        Some(v)
+    }
+    /// a function that gives a list for a list, and nothing but numbers and points beside it
+    fn lists_go_in(&self, c: &Code, code: u32, args: &[Id]) -> bool {
+        let tys = || args.iter().map(|&a| c.tys[a as usize]);
+        !self.codes[code as usize].again && tys().any(|t| matches!(t, Ty::Nums | Ty::Points)) && tys().all(|t| matches!(t, Ty::Num | Ty::Point | Ty::Nums | Ty::Points))
+    }
+    /// What it gives for the same lists is worked out once (`Shared`). They are the same if they lie in the same place.
+    fn shared_list(&mut self, c: &Code, code: u32, args: &[Id]) -> Val {
+        let given: Vec<Val> = args.iter().map(|&a| self.val(c, a)).collect();
+        let mut key = vec![self.plain as u64];
+        for v in &given {
+            match v {
+                Val::Nums(l) => key.extend(l.place()),
+                Val::Points(l) => key.extend(l.place()),
+                Val::Point(p) => key.extend(p.iter().flat_map(|n| [n.n.to_bits(), n.d.to_bits()])),
+                v => { let n = v.num(); key.extend([n.n.to_bits(), n.d.to_bits()]) }
+            }
+        }
+        let mut s = self.shares.remove(&code).unwrap_or_default();
+        if s.now != self.now || s.size > SHARED {
+            self.count += 1;
+            *s = Shared { now: self.now, reader: self.count, ..Shared::default() };
+        }
+        let key = (code, key);
+        if let Some(v) = s.gave.get(&key) {
+            let v = v.clone();
+            self.tell(&mut s, &[]);
+            self.shares.insert(code, s);
+            return v;
+        }
+        let (outer, from, failed, draws) = (std::mem::replace(&mut self.reader, s.reader), self.reading.len(), self.failed.take(), self.draws);
+        let (of, at, inside) = (self.codes[code as usize].clone(), self.slots.len(), self.go_in());
+        self.slots.extend(given.iter().cloned());
+        let v = self.framed(&of, at, |g, c| g.val(c, c.root));
+        self.go_out(inside);
+        self.reader = outer;
+        let fine = self.failed.is_none();
+        self.failed = self.failed.take().or(failed);
+        let new: Vec<u32> = self.reading.drain(from..).collect();
+        self.tell(&mut s, &new);
+        if fine {
+            if self.draws == draws {
+                s.size += v.len() + given.iter().map(Val::len).sum::<usize>();
+                s.given.extend(given);
+                s.gave.insert(key, v.clone());
+            }
+            self.shares.insert(code, s);
+        }
+        v
+    }
+    /// who works something out now hangs on all that `s` hangs on; `new` was read for it just now
+    pub fn tell(&mut self, s: &mut Shared, new: &[u32]) {
+        let known = s.reads.len();
+        for &d in new {
+            if !s.reads.contains(&d) {
+                s.reads.push(d);
+            }
+        }
+        let told = if s.told == self.reader { known } else { 0 };
+        self.reading.extend_from_slice(&s.reads[told..]);
+        for &d in new.iter().chain(&s.reads[told..]) {
+            self.defs[d as usize].reader = self.reader;
+        }
+        s.told = self.reader;
+    }
+    fn note(&mut self, key: (u32, Vec<u64>), v: &Val) {
+        self.known_size += v.len().max(1);
+        self.known.insert(key, v.clone());
     }
     /// The call `first` met another one too deep in it, which waits: that one is worked out before, or what it waits for, and remembered.
     fn inner_first(&mut self, first: Waits, draws: u64) -> Val {
@@ -371,7 +585,7 @@ impl Graph {
                         self.known.clear();
                         self.known_for = self.reader;
                     }
-                    self.known.insert((w.code, w.key), v);
+                    self.note((w.code, w.key), &v);
                 }
             }
         }
@@ -380,10 +594,11 @@ impl Graph {
     }
     /// what a function gives for these values: nothing around it plays a part
     pub fn of_itself(&mut self, code: &Rc<Code>, args: Vec<Val>) -> Val {
-        let (from, key, plain) = (self.slots.len(), std::mem::take(&mut self.loop_key), std::mem::replace(&mut self.plain, true));
+        let (from, key, plain) = (self.slots.len(), self.go_in(), std::mem::replace(&mut self.plain, true));
         self.slots.extend(args.into_iter().map(|v| counted(v, |n| !n.is_plain(), Num::plain)));
         let v = self.framed(code, from, |g, c| g.val(c, c.root));
-        (self.loop_key, self.plain) = (key, plain);
+        self.go_out(key);
+        self.plain = plain;
         v
     }
     /// the value of a definition that is a number
@@ -404,10 +619,11 @@ impl Graph {
             self.slots.push(v);
         }
         let code = self.codes[code as usize].clone();
-        let key = std::mem::take(&mut self.loop_key);
+        let key = self.go_in();
         self.plain = plain || again;
         let v = self.framed(&code, from, f);
-        (self.loop_key, self.plain) = (key, plain);
+        self.go_out(key);
+        self.plain = plain;
         v
     }
 
@@ -577,9 +793,12 @@ impl Graph {
     fn slot(&self, s: u32) -> &Val {
         &self.slots[self.base + s as usize]
     }
-    fn lazy(&mut self, c: &Code, s: u32, n: Id) -> usize {
+    pub fn lazy(&mut self, c: &Code, s: u32, n: Id) -> usize {
         let k = self.base + s as usize;
         if matches!(self.slots[k], Val::None) {
+            for n in c.beneath(n, |_, s| !matches!(self.slots[self.base + s as usize], Val::None)) {
+                self.val(c, n);
+            }
             let draws = self.draws;
             let v = self.val(c, n);
             self.slots[k] = v;
@@ -678,6 +897,11 @@ impl Graph {
             },
             Node::Val(v) => v.num(),
             Node::Fitted(d, k, name) => self.fitted_value(*d, *k, *name).num(),
+            Node::Missing(name) => {
+                let text = self.free_text(*name);
+                self.fail(&text);
+                NAN
+            }
             Node::Slider(p) => {
                 let [Some(v), least, most, step] = p.map(|x| x.map(|x| self.num(c, x))) else { return NAN };
                 if [least, most, step].iter().flatten().any(|x| x.v().is_nan()) {
@@ -851,6 +1075,11 @@ impl Graph {
                 let ix = self.ix;
                 let n = self.open(c, m);
                 let mut s = Folding::new(f);
+                let all = self.map_abreast(c, m, n).and_then(|a| self.numbers_abreast(c, &a, n, m.body));
+                if let Some(all) = all {
+                    all.into_iter().for_each(|x| s.take(x));
+                    return s.done(n);
+                }
                 for i in 0..n {
                     self.ix = i;
                     let x = self.num(c, m.body);
@@ -936,6 +1165,7 @@ impl Graph {
             }
             Node::Call(code, args) => match self.value_of(c, *code, args) {
                 Some(v) => v,
+                None if matches!(ty, Ty::Nums | Ty::Points) && self.depth == 0 && !self.acting && self.lists_go_in(c, *code, args) => self.shared_list(c, *code, args),
                 None => self.call(c, *code, args, Val::undefined(c.tys[n as usize]), |g, c| g.val(c, c.root)),
             },
             Node::At(l, i) => {
@@ -944,7 +1174,10 @@ impl Graph {
                     return self.one_of(c, m, i, |g, b| g.val(c, b)).unwrap_or(Val::undefined(ty));
                 }
                 let h = self.held(c, *l);
-                self.look(&h).at(i)
+                match self.look(&h).at(i) {
+                    Val::Polygon(p) if p.is_empty() && ty == Ty::Segment => Val::undefined(ty),
+                    v => v,
+                }
             }
             Node::MakePolygon(ps) => {
                 let mut v = Vec::with_capacity(ps.len());
@@ -1023,6 +1256,11 @@ impl Graph {
             Node::Map(m) => {
                 let ix = self.ix;
                 let n = self.open(c, m);
+                if matches!(ty, Ty::Nums | Ty::Points | Ty::Things(crate::value::Thing::Space)) {
+                    if let Some(v) = self.map_abreast(c, m, n).and_then(|a| self.gather_abreast(c, &a, ty, n, m.body)) {
+                        return v;
+                    }
+                }
                 let v = self.gather(c, ty.element(), n, m.body, |g, i| g.ix = i);
                 self.ix = ix;
                 v
@@ -1033,7 +1271,13 @@ impl Graph {
                 if n > LONGEST {
                     return self.fail("Lists may not have more than 10,000 elements.");
                 }
-                let key = self.loop_key;
+                if matches!(ty, Ty::Nums | Ty::Points | Ty::Things(crate::value::Thing::Space)) {
+                    if let Some(v) = self.for_abreast(c, f, &lists, n).and_then(|a| self.gather_abreast(c, &a, ty, n, f.body)) {
+                        return v;
+                    }
+                }
+                let round = self.trail.len();
+                self.trail.push((true, 0.0));
                 let v = self.gather(c, ty.element(), n, f.body, |g, i| {
                     let mut rest = i;
                     for (k, l) in lists.iter().enumerate() {
@@ -1047,19 +1291,24 @@ impl Graph {
                         let s = g.base + s as usize;
                         g.slots[s] = Val::None;
                     }
-                    g.loop_key = key.wrapping_mul(0x100000001B3) ^ (i as u64 + 1);
+                    g.trail[round].1 = (i + 1) as f64;
                 });
-                self.loop_key = key;
+                self.trail.truncate(round);
                 v
             }
             Node::Filter(m, slot) => {
                 let ix = self.ix;
                 let n = self.open(c, m);
                 let mut keep = vec![];
-                for i in 0..n {
-                    self.ix = i;
-                    if self.cond(c, m.body) {
-                        keep.push(i);
+                let all = self.map_abreast(c, m, n).and_then(|a| self.conds_abreast(c, &a, n, m.body));
+                if let Some(all) = all {
+                    keep.extend((0..n).filter(|&i| all[i]));
+                } else {
+                    for i in 0..n {
+                        self.ix = i;
+                        if self.cond(c, m.body) {
+                            keep.push(i);
+                        }
                     }
                 }
                 self.ix = ix;
@@ -1167,11 +1416,7 @@ impl Graph {
             Node::Shuffle(d) => {
                 let l = self.val(c, d.from.unwrap());
                 let mut dice = self.dice(c, d);
-                let mut by: Vec<usize> = (0..l.len()).collect();
-                for i in (1..by.len()).rev() {
-                    by.swap(i, (dice.next() * (i + 1) as f64) as usize);
-                }
-                choose(&l, &by)
+                choose(&l, &dice.order(l.len()))
             }
             Node::Big(b) => self.big(c, b, n),
             Node::Extra(..) => self.extra(c, n),
@@ -1183,26 +1428,37 @@ impl Graph {
     fn big(&mut self, c: &Code, b: &Run, n: Id) -> Val {
         let ty = c.tys[n as usize];
         let (from, to) = (self.num(c, b.from).v(), self.num(c, b.to).v());
-        let key = self.loop_key;
-        let set = |g: &mut Self, x: Num, i: u64| {
+        let round = self.trail.len();
+        // (an integral is no loop: one number for all of it)
+        self.trail.push((false, f64::NAN));
+        let set = |g: &mut Self, x: Num, _: u64| {
             let k = g.base + b.slot as usize;
             g.slots[k] = Val::Num(if b.kind == Big::Integral { x } else { x.plain() });
             for &s in &b.lazy {
                 let k = g.base + s as usize;
                 g.slots[k] = Val::None;
             }
-            g.loop_key = key.wrapping_mul(0x100000001B3) ^ (i + 1);
+            if b.kind != Big::Integral {
+                g.trail[round].1 = x.v();
+            }
         };
         let y = if b.kind == Big::Integral {
             // every coordinate, every element on its own
             let one = |g: &mut Self, pick: &dyn Fn(&Val) -> f64| {
-                float(crate::extra::integral(from, to, &mut |x| {
-                    set(g, float(x), 0);
-                    pick(&g.val(c, b.body))
+                float(crate::extra::integral_in_rows(from, to, &mut |xs, out| {
+                    // (all places at once where that can be)
+                    let all = if ty == Ty::Num && xs.len() > 8 { g.run_abreast(c, b, xs.iter().map(|&x| float(x)).collect()) } else { None };
+                    match all {
+                        Some(all) => out.extend(all.iter().map(|y| y.v())),
+                        None => out.extend(xs.iter().map(|&x| {
+                            set(g, float(x), 0);
+                            pick(&g.val(c, b.body))
+                        })),
+                    }
                 }))
             };
             match ty {
-                Ty::Num => Val::Num(one(self, &|v| v.num().v())),
+                Ty::Num => Val::Num(match self.quick_integral(c, b, from, to) { Some(y) => float(y), None => one(self, &|v| v.num().v()) }),
                 Ty::Point => Val::Point([0, 1].map(|k| one(self, &|v| v.point()[k].v()))),
                 Ty::Thing(crate::value::Thing::Complex) => {
                     let (a, b) = (one(self, &|v| crate::complex::of(v).0), one(self, &|v| crate::complex::of(v).1));
@@ -1246,10 +1502,15 @@ impl Graph {
                 Val::Num(if product { x.pow(count) } else { x.mul(count) })
             } else if ty == Ty::Num {
                 let mut y = if product { ONE } else { ZERO };
-                for i in 0..count {
-                    set(self, float(from + i as f64), i);
-                    let x = self.num(c, b.body);
-                    y = join(y, x);
+                let all = if (crate::abreast::LEAST as u64..100_000).contains(&count) { self.run_abreast(c, b, (0..count).map(|i| float(from + i as f64).plain()).collect()) } else { None };
+                if let Some(all) = all {
+                    y = all.into_iter().fold(y, join);
+                } else {
+                    for i in 0..count {
+                        set(self, float(from + i as f64), i);
+                        let x = self.num(c, b.body);
+                        y = join(y, x);
+                    }
                 }
                 Val::Num(y)
             } else {
@@ -1279,7 +1540,8 @@ impl Graph {
                     set(self, float(from + i as f64), i);
                     let x = self.val(c, b.body);
                     if y.as_ref().is_some_and(|y| y.len() != x.len()) {
-                        (self.loop_key, self.plain) = (key, plain);
+                        self.trail.truncate(round);
+                        self.plain = plain;
                         return self.fail(&format!("Can't sum a list whose length depends on summation index '{}'.", b.name));
                     }
                     y = Some(match (y, x) {
@@ -1290,7 +1552,8 @@ impl Graph {
                         (Some(a @ Val::Thing(_)), x) => match crate::things::joined(&a, &x, product) {
                             Ok(v) => v,
                             Err(e) => {
-                                (self.loop_key, self.plain) = (key, plain);
+                                self.trail.truncate(round);
+                                self.plain = plain;
                                 return self.fail(&e);
                             }
                         },
@@ -1305,7 +1568,7 @@ impl Graph {
             self.plain = plain;
             if plain { counted(y, |n| !n.is_plain(), Num::plain) } else { y.settled() }
         };
-        self.loop_key = key;
+        self.trail.truncate(round);
         y
     }
 
@@ -1326,6 +1589,15 @@ impl Graph {
         }
     }
 
+    fn gather_abreast(&mut self, c: &Code, a: &crate::abreast::Around, ty: Ty, n: usize, body: Id) -> Option<Val> {
+        if ty == Ty::Points {
+            return Some(Val::Points(Row::new(self.points_abreast(c, a, n, body)?)));
+        }
+        if matches!(ty, Ty::Things(_)) {
+            return Some(Val::collect(ty.element(), self.spaces_abreast(c, a, n, body)?.into_iter().map(Val::of_space)));
+        }
+        Some(Val::Nums(Row::new(self.numbers_abreast(c, a, n, body)?)))
+    }
     /// the body n times as a list
     fn gather(&mut self, c: &Code, ty: Ty, n: usize, body: Id, mut step: impl FnMut(&mut Self, usize)) -> Val {
         match ty {
@@ -1378,22 +1650,35 @@ impl Graph {
 
     // ---------------------------------------------------------------- random
 
+    /// what is worked out from here on has its own loops
+    fn go_in(&mut self) -> usize {
+        std::mem::replace(&mut self.trail_from, self.trail.len())
+    }
+    fn go_out(&mut self, before: usize) {
+        self.trail.truncate(self.trail_from);
+        self.trail_from = before;
+    }
+    /// all that a random number hangs on, in Desmos's order: the graph, the place, the values of the function's parameters, the rounds of the loops, the click or tick, and the seed that is written there
     fn dice(&mut self, c: &Code, d: &Draw) -> Dice {
-        let mut dice = Dice(self.seed ^ (d.place as u64) << 32);
-        dice.mix(self.loop_key);
-        if self.acting {
-            self.draws += 1;
-            if d.seed.is_none() {
-                dice.mix(self.draws);
-            }
-        }
+        let mut dice = Dice::new(format!("{}::{}", self.seed, self.draw_places[d.place as usize - 1]));
         for &p in &d.params {
             let v = self.val(c, p);
-            dice.mix_value(&v);
+            dice.mix("fc", crate::chance::value(&v, c.tys[p as usize]));
+        }
+        for k in d.loops.0..d.loops.1 {
+            let (list, round) = self.trail[self.trail_from + k as usize];
+            if round.is_nan() {
+                continue;
+            }
+            dice.mix(if list { "li" } else { "ro" }, crate::chance::written(round));
+        }
+        if self.acting {
+            self.draws += 1;
+            dice.mix("ec", self.event + 1); // (the one that is being done)
         }
         if let Some(s) = d.seed {
-            let s = self.num(c, s);
-            dice.mix_value(&Val::Num(s));
+            let s = self.num(c, s).v();
+            dice.mix("us", crate::chance::written(s));
         }
         dice
     }
@@ -1406,42 +1691,34 @@ impl Graph {
         if count.is_some_and(|n| n > LONGEST as f64) {
             return self.fail("Lists may not have more than 10,000 elements.");
         }
+        let from = d.from.map(|l| self.val(c, l));
         let mut dice = self.dice(c, d);
-        let Some(from) = d.from else {
-            return match count {
-                None => Val::Num(float(dice.next())),
-                Some(n) => Val::Nums(Row::new((0..n as usize).map(|_| float(dice.next())).collect())),
-            };
+        let numbers = |dice: &mut Dice, one: &dyn Fn(&mut Dice) -> f64| match count {
+            None => Val::Num(float(one(dice))),
+            Some(n) => Val::Nums(Row::new((0..n as usize).map(|k| float(one(&mut dice.of(k)))).collect())),
         };
-        let l = self.val(c, from);
+        let Some(l) = from else { return numbers(&mut dice, &|d| d.number()) };
         if let Some(s) = crate::things::spread_in(&l) {
-            let s = s.clone();
-            return match count {
-                None => Val::Num(float(s.inverse(dice.next()))),
-                Some(n) => Val::Nums(Row::new((0..n as usize).map(|_| float(s.inverse(dice.next()))).collect())),
-            };
+            return numbers(&mut dice, &|d| s.drawn(d));
         }
         let n = l.len();
+        let place = |d: &Dice| if n == 0 { usize::MAX } else { (d.number() * n as f64) as usize };
         match count {
-            None => l.at(if n == 0 { usize::MAX } else { (dice.next() * n as f64) as usize }),
-            Some(k) => {
-                if matches!(l, Val::Nums(_)) && n == 0 {
-                    return Val::Nums(Row::new(vec![NAN; k as usize]));
-                }
-                let at: Vec<usize> = (0..k as usize).map(|_| if n == 0 { usize::MAX } else { (dice.next() * n as f64) as usize }).collect();
-                choose(&l, &at)
-            }
+            None => l.at(place(&dice)),
+            Some(k) if matches!(l, Val::Nums(_)) && n == 0 => Val::Nums(Row::new(vec![NAN; k as usize])),
+            Some(k) => choose(&l, &(0..k as usize).map(|k| place(&dice.of(k))).collect::<Vec<_>>()),
         }
     }
 }
 
-struct Folding(Fold, Num, f64);
+#[derive(Clone)]
+pub struct Folding(Fold, Num, f64);
 impl Folding {
-    fn new(f: Fold) -> Folding {
+    pub fn new(f: Fold) -> Folding {
         Folding(f, ZERO, if f == Fold::Min { f64::INFINITY } else { f64::NEG_INFINITY })
     }
     #[inline]
-    fn take(&mut self, x: Num) {
+    pub fn take(&mut self, x: Num) {
         match self.0 {
             Fold::Min | Fold::Max => {
                 let x = x.v();
@@ -1454,7 +1731,7 @@ impl Folding {
             _ => self.1 = self.1.add(x),
         }
     }
-    fn done(self, n: usize) -> Num {
+    pub fn done(self, n: usize) -> Num {
         match self.0 {
             Fold::Total => self.1,
             Fold::Mean => self.1.div(num::int(n)),
@@ -1475,8 +1752,101 @@ pub fn choose(l: &Val, at: &[usize]) -> Val {
         Val::Points(l) => Val::Points(Row::new(at.iter().map(|&i| l.get(i).copied().unwrap_or(NO_POINT)).collect())),
         Val::Polygons(l) => Val::Polygons(Rc::new(at.iter().map(|&i| l.get(i).cloned().unwrap_or_default()).collect())),
         Val::Colors(_) => Val::collect(Ty::Color, at.iter().map(|&i| l.at(i))),
+        Val::Things(s) if s.first().is_some_and(|d| d.shape().is_some()) => Val::collect(Ty::Thing(s[0].shape().unwrap()), at.iter().map(|&i| l.at(i))),
         Val::Things(s) if s.first().is_some_and(|d| d.space().is_some()) => Val::collect(Ty::Thing(crate::value::Thing::Space), at.iter().map(|&i| l.at(i))),
         Val::Things(l) => Val::Things(Rc::new(at.iter().map(|&i| l.get(i).cloned().unwrap_or(Rc::new(crate::value::Data::None))).collect())),
         v => v.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::graph::Graph;
+    use crate::num::float;
+    use crate::value::{Ty, Val};
+    use serde_json::json;
+
+    fn load(list: &[&str]) -> Graph {
+        let list: Vec<_> = list.iter().enumerate().map(|(i, l)| json!({ "type": "expression", "id": i.to_string(), "latex": l, "color": "#c74440" })).collect();
+        Graph::load(&json!({ "expressions": { "list": list }, "graph": { "viewport": {} } }), (600.0, 600.0)).unwrap()
+    }
+    fn value(g: &mut Graph, i: usize) -> Val {
+        let d = g.items[i].def.unwrap();
+        g.fresh(d);
+        g.defs[d as usize].val.clone()
+    }
+    fn numbers(g: &mut Graph, i: usize) -> Vec<f64> {
+        match value(g, i) {
+            Val::Nums(l) => l.iter().map(|n| n.v()).collect(),
+            v => vec![v.num().v()],
+        }
+    }
+    fn set(g: &mut Graph, i: usize, x: f64) {
+        let d = g.items[i].def.unwrap();
+        g.now += 1;
+        g.set_value(d, Val::Num(float(x)), Ty::Num);
+    }
+
+    /// what one item has worked out the next one takes over, and both follow when a name behind it changes
+    #[test]
+    fn what_a_function_gave_is_shared() {
+        for step in [super::DEEPEST, 150] {
+            let mut g = load(&["a=1", "b=1", r"f\left(n\right)=\left\{n\le1:b,f\left(n-1\right)+af\left(n-2\right)\right\}", r"P=f\left(200\right)", r"Q=f\left(200\right)+f\left(300\right)",
+                r"R=f\left(\left[3,4,5\right]\right)", "S=7b"]);
+            g.step = step;
+            let slowly = |n: usize, a: f64, b: f64| { let (mut p, mut q) = (b, b); for _ in 1..n { (p, q) = (q, q + a * p) } q };
+            for (a, b) in [(1.0, 1.0), (0.5, 1.0), (0.5, 2.0), (0.25, 2.0), (0.25, 3.0), (1.0, 3.0)] {
+                set(&mut g, 0, a);
+                set(&mut g, 1, b);
+                // (the last is only asked for after others have worked it out)
+                for i in [4, 3, 5] {
+                    let want = match i { 3 => vec![slowly(200, a, b)], 4 => vec![slowly(200, a, b) + slowly(300, a, b)], _ => vec![3, 4, 5].into_iter().map(|n| slowly(n, a, b)).collect() };
+                    for (x, y) in numbers(&mut g, i).iter().zip(&want) {
+                        assert!((x - y).abs() <= y.abs() * 1e-12, "item {i}, a {a}, b {b}, {step} at once: {x}, not {y}");
+                    }
+                    let d = g.items[i].def.unwrap() as usize;
+                    let (pa, pb) = (g.items[0].def.unwrap(), g.items[1].def.unwrap());
+                    for p in [pa, pb] { assert_eq!(g.defs[d].reads.iter().filter(|r| **r == p).count(), 1, "item {i} reads each name once: {:?}", g.defs[d].reads); }
+                }
+            }
+        }
+    }
+    /// a name that only one way through the function needs isn't read by those who go another one; mistakes are everybody's own
+    #[test]
+    fn what_is_shared_keeps_its_mistakes() {
+        let mut g = load(&["a=1", r"f\left(n\right)=\left\{n\le1:a,f\left(n-1\right)+f\left(n-2\right)+\left[1...m\right]\left[1\right]\right\}", "m=3", r"P=f\left(5\right)", r"Q=f\left(5\right)+1", r"R=f\left(1\right)"]);
+        let fine = (numbers(&mut g, 3), numbers(&mut g, 4));
+        assert_eq!(fine.1[0], fine.0[0] + 1.0);
+        set(&mut g, 2, f64::NAN);
+        for i in [3, 4] {
+            assert!(numbers(&mut g, i)[0].is_nan());
+            let d = g.items[i].def.unwrap() as usize;
+            assert!(g.defs[d].failed.is_some(), "item {i} says what is wrong");
+        }
+        assert_eq!(numbers(&mut g, 5), [1.0]);
+        set(&mut g, 2, 3.0);
+        assert_eq!((numbers(&mut g, 3), numbers(&mut g, 4)), fine);
+    }
+    /// functions of lists: once for each list, and again when the list or a name behind the function changes
+    #[test]
+    fn what_a_function_gave_for_a_list_is_shared() {
+        let mut g = load(&["a=1", "b=2", r"f\left(l\right)=al+\operatorname{total}\left(l\right)", r"A=\left[1...40\right]", r"B=bA", r"P=f\left(A\right)+f\left(B\right)", r"Q=f\left(B\right)-f\left(A\right)", r"R=f\left(\left[1,2,b\right]\right)+f\left(\left[1,2,a\right]\right)"]);
+        for (a, b) in [(1.0, 2.0), (3.0, 2.0), (3.0, 5.0), (1.0, 5.0), (1.0, 2.0)] {
+            set(&mut g, 0, a);
+            set(&mut g, 1, b);
+            let f = |k: f64, i: usize| a * k * (i + 1) as f64 + k * 820.0;
+            assert_eq!(numbers(&mut g, 6), (0..40).map(|i| f(b, i) - f(1.0, i)).collect::<Vec<_>>());
+            assert_eq!(numbers(&mut g, 5), (0..40).map(|i| f(b, i) + f(1.0, i)).collect::<Vec<_>>());
+            assert_eq!(numbers(&mut g, 7), [1.0, 2.0].map(|k| 2.0 * a * k + 6.0 + a + b).into_iter().chain([a * (a + b) + 6.0 + a + b]).collect::<Vec<_>>());
+        }
+    }
+    /// chance: each place draws its own
+    #[test]
+    fn what_is_drawn_is_not_shared() {
+        let mut g = load(&[r"f\left(n\right)=\left\{n\le1:\operatorname{random}\left(\right),f\left(n-1\right)+f\left(n-2\right)\right\}", r"P=f\left(3\right)", r"Q=f\left(3\right)"]);
+        let first = (numbers(&mut g, 1), numbers(&mut g, 2));
+        let mut h = load(&[r"f\left(n\right)=\left\{n\le1:\operatorname{random}\left(\right),f\left(n-1\right)+f\left(n-2\right)\right\}", r"P=f\left(3\right)", r"Q=f\left(3\right)"]);
+        let second = (numbers(&mut h, 2), numbers(&mut h, 1));
+        assert_eq!((first.0, first.1), (second.1, second.0));
     }
 }

@@ -47,6 +47,24 @@ xAxisLabel: "seconds"
 | `restrictGridToFirstQuadrant` | `yes`: grid and axes only where x and y are above 0 |
 | `userLockedViewport` | `yes`: nobody can move or zoom the graph |
 | `randomSeed` | a text in quotes: with it, random numbers are the same each time the graph is opened |
+| `product` | `"geometry-calculator"`: a graph for [Desmos Geometry](geometry.md); `"graphing-3d"`: one for [Desmos 3D](space.md); left out: the graphing calculator |
+
+Only in Desmos Geometry:
+
+| Setting | |
+|---|---|
+| `measureAnglesInDegrees` | `yes`: measured angles are in degrees |
+
+Only in Desmos 3D, whose `viewport` has a third part, `z -5 to 5`:
+
+| Setting | |
+|---|---|
+| `worldRotation3D` | how the space is turned: nine numbers with commas, a matrix row by row |
+| `axis3D`, `speed3D` | around which axis it turns by itself (three numbers), and how fast (0: not at all) |
+| `perspectiveDistortion` | how much smaller things get far away: 0 not at all, 1 is usual |
+| `showAxis3D`, `showNumbers3D`, `showAxisLabels3D`, `showPlane3D`, `showBox3D` | `no`: without the axes, their numbers, their letters, the plane z = 0, the box. Without the box nothing is cut off at its sides, either |
+| `disableLighting` | `yes`: surfaces without light and shade |
+| `userLockedRotation` | `yes`: nobody can turn it |
 
 ## A graph that exists already
 
