@@ -24,7 +24,7 @@ Each line becomes one line in Desmos. Any graph can be turned into a program, to
 
 | | |
 | --- | --- |
-| **Chrome extension** | Adds two buttons to desmos.com/calculator (in Geometry and 3D only the first). *Code* puts an editor beside the graph, and each follows the other. *Engine* runs the graph in Hotplot's engine, which can also save it as a video or GIF. [More](docs/extension.md) |
+| **Chrome extension** | Adds two buttons to desmos.com/calculator, /geometry and /3d. *Code* puts an editor beside the graph, and each follows the other. *Engine* runs the graph in Hotplot's engine, which can also save it as a video or GIF. [More](docs/extension.md) |
 | **Language** | Full names, functions with several steps, conditions, tables, and parts to use many times. [Manual](plugin/skills/hotplot/SKILL.md), [why it is as it is](docs/design.md) |
 | **Compiler** | From a program to a graph and back, on the command line; notebooks, too. [More](docs/compiler.md) |
 | **Engine** | Loads the JSON of any Desmos graph and runs it without Desmos, in a window or in the browser. Geometry and 3D as well; no simulations. [More, with measured speed](docs/engine.md) |
